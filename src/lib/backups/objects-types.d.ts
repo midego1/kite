@@ -8,18 +8,58 @@ export type BackupObjectSource = "messages" | "attachments" | "bodies";
  */
 type RunBase = { step: number; leaseUntil?: number };
 
-export type BackupObjectsCopyRun = RunBase & {
-	run: "copy";
-	source: BackupObjectSource;
-	/** The last row id handled from `source`, null at its start. */
-	after: string | null;
-	/** The number of the next manifest part. */
-	part: number;
-	count: number;
-	size: number;
-	missing: number;
-	failed: number;
+/**
+ * Why a file is not in a backup, or did not come back from one: `unreachable` (the storage was out of reach, so the
+ * file may well exist), `failed` (reading or writing it failed) or `gone` (every store it can be in answered that it
+ * is not there).
+ */
+export type MissingFileReason = "unreachable" | "failed" | "gone";
+export type MissingFile = { key: string; why: MissingFileReason };
+
+/** What a copy knows about the files that are not in the backup. */
+export type BackupObjectsMark = {
+	/**
+	 * `missing` counts only files that are really gone. Copies made before this was recorded do not have it: they
+	 * also wrote a file down as missing when its storage was only out of reach.
+	 */
+	exact?: true;
+	/** How many of `failed` were out of reach. */
+	unreachable?: number;
+	/** A few of the files that are not in the backup, to name them. */
+	sample?: MissingFile[];
 };
+
+type CopyTotals = { count: number; size: number; missing: number; failed: number; unreachable: number };
+
+/**
+ * A pass over the manifest parts that copies what an earlier one could not. Its totals are counted afresh, so a
+ * delivery that runs twice never counts a file twice.
+ */
+export type BackupObjectsAgain = CopyTotals & {
+	/** How many times the copy has waited and tried again by itself. */
+	tries: number;
+	/** The manifest part to look at next. */
+	part: number;
+	/** Also look for the files written down as missing, for a copy that is not `exact`. */
+	recheck?: true;
+	sample: MissingFile[];
+};
+
+export type BackupObjectsCopyRun = RunBase &
+	BackupObjectsMark & {
+		run: "copy";
+		source: BackupObjectSource;
+		/** The last row id handled from `source`, null at its start. */
+		after: string | null;
+		/** The number of the next manifest part. */
+		part: number;
+		count: number;
+		size: number;
+		missing: number;
+		/** Every file that could not be copied, those out of reach included. */
+		failed: number;
+		again?: BackupObjectsAgain;
+	};
 
 export type BackupObjectsRestoreRun = RunBase & {
 	run: "restore";
@@ -28,6 +68,20 @@ export type BackupObjectsRestoreRun = RunBase & {
 	restored: number;
 	present: number;
 	failed: number;
+	/** Files not put back because a storage was out of reach. */
+	unreachable?: number;
+	/** Files that are not in this backup and not in storage either. */
+	absent?: number;
+	sample?: MissingFile[];
+	/** From the manifest when the restore started: its parts, and every file it names. */
+	parts?: number;
+	total?: number;
+	/** Manifest parts that could not be used; the files they name are counted as failed at the end. */
+	damaged?: number;
+	/** How often the restore waited for a storage that was out of reach. */
+	waits?: number;
+	/** What the copy knew, kept while the restore uses the cursor. */
+	copy?: BackupObjectsMark;
 };
 
 export type BackupObjectsRun = BackupObjectsCopyRun | BackupObjectsRestoreRun;
@@ -37,14 +91,17 @@ export type BackupObjectsRestoreResult = {
 	restored: number;
 	present: number;
 	failed: number;
+	unreachable?: number;
+	absent?: number;
+	sample?: MissingFile[];
 	finishedAt: string;
-	/** True when the restore stopped reporting progress and was ended by the stale check. */
+	/** True when the restore ended before it reached every file. */
 	interrupted?: boolean;
 };
 
 export type BackupObjectsCopyMessage = { kind: "backup.objects.copy"; backupId: string; step: number };
 export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore"; backupId: string; step: number };
-export type BackupObjectsDeleteMessage = { kind: "backup.objects.delete"; prefix: string };
+export type BackupObjectsDeleteMessage = { kind: "backup.objects.delete"; prefix: string; tries?: number };
 export type BackupObjectsMessage = BackupObjectsCopyMessage | BackupObjectsRestoreMessage | BackupObjectsDeleteMessage;
 
 /** One manifest part: the objects of one batch, by their own key. */
@@ -52,8 +109,10 @@ export type BackupObjectsManifestPart = {
 	objects: { key: string; size: number }[];
 	/** Keys the database names that no store held when the batch ran. */
 	missing: string[];
-	/** Keys whose copy failed (a read or write error). */
+	/** Keys that could not be copied. */
 	failed: string[];
+	/** Those of `failed` whose storage was out of reach. */
+	unreachable?: string[];
 };
 
 /** `manifest.json` at the root of a full backup's object prefix, written when the copy finished. */
@@ -69,7 +128,31 @@ export type BackupObjectsManifest = {
 	bytes: number;
 	missing: number;
 	failed: number;
+	unreachable?: number;
+	exact?: true;
 };
+
+/**
+ * What a backup holds. `complete`: everything it was asked to hold that still existed. `incomplete`: some mail files
+ * were not copied. `unknown`: it was made before Kite told a file that is gone from one that is out of reach.
+ * `unfinished`: its export failed, or it or its copy is still running.
+ */
+export type BackupCompleteness = "complete" | "incomplete" | "unknown" | "unfinished";
+
+/** What `GET /api/backups` adds to each row, in place of the cursor. */
+export type BackupObjectsView = {
+	completeness: BackupCompleteness;
+	/** How many of `objectsFailed` were out of reach. */
+	objectsUnreachable: number;
+	/** The copy waits to try the files again that it could not copy. */
+	objectsWaiting: boolean;
+	/** Why retention keeps this backup although it is older than the limit; `database`: for its database alone. */
+	kept: "complete" | "unknown" | "database" | null;
+};
+
+/** `GET /api/backups/[id]/objects`: files that are not in the backup, and that its last restore did not bring back. */
+export type NamedMissingFile = MissingFile & { name: string };
+export type BackupMissingFiles = { copy: NamedMissingFile[]; restore: NamedMissingFile[] };
 
 /** A rough size of the objects a full backup would copy, from the database alone. */
 export type BackupObjectsEstimate = { objects: number; bytes: number };

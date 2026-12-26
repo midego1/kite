@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { selectRow } from "@/lib/db/pending-columns";
+import { stopTryingAgain } from "./objects";
 import { isObjectsRunActive } from "./objects-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
 import { newId } from "@/lib/ids";
@@ -120,6 +121,7 @@ export async function startStoredRestore(
 	backupId: string,
 	userId: string | null,
 ): Promise<RestoreJob | null> {
+	await stopTryingAgain(env, backupId);
 	const backup = await selectRow(getDb(env), backups, eq(backups.id, backupId));
 	if (!backup?.r2Key || backup.status !== "completed") return null;
 	// Its row is written back as it is now, so a copy or restore of its mail files must not be moving it meanwhile.

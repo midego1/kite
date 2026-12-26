@@ -1,4 +1,5 @@
-import type { BackupHealth, BackupHealthRow } from "./health-types";
+import type { BackupHealth, BackupHealthObjectsRow, BackupHealthRow } from "./health-types";
+import { backupCompleteness, copyMark, parseObjectsRun } from "./objects-utils";
 
 function iso(date: Date | null): string | null {
 	return date ? date.toISOString() : null;
@@ -12,6 +13,7 @@ function iso(date: Date | null): string | null {
 export function summarizeBackupHealth(input: {
 	lastCompleted: BackupHealthRow | null;
 	lastFinished: BackupHealthRow | null;
+	lastAsked?: BackupHealthObjectsRow | null;
 	inProgress: boolean;
 	automatic: BackupHealth["automatic"];
 	restore?: BackupHealth["restore"];
@@ -38,14 +40,34 @@ export function summarizeBackupHealth(input: {
 					error: lastFinished.error,
 				}
 			: null;
+	const incomplete = incompleteBackup(input.lastAsked ?? null);
 	return {
-		level: lastFailure ? "failed" : lastSuccess ? "ok" : "none",
+		level: lastFailure ? "failed" : incomplete ? "incomplete" : lastSuccess ? "ok" : "none",
 		lastSuccess,
 		lastFailure,
+		incomplete,
 		inProgress: input.inProgress,
 		automatic: input.automatic,
 		restore: input.restore ?? null,
 	};
+}
+
+function incompleteBackup(row: BackupHealthObjectsRow | null): BackupHealth["incomplete"] {
+	if (!row || backupCompleteness(row) !== "incomplete") return null;
+	return {
+		id: row.id,
+		notCopied: row.objectsFailed ?? 0,
+		unreachable: copyMark(parseObjectsRun(row.objectsCursor)).unreachable ?? 0,
+		copyFailed: row.objectsStatus === "failed",
+	};
+}
+
+/** What is wrong with the latest backup, in one sentence. */
+export function incompleteBackupText(incomplete: NonNullable<BackupHealth["incomplete"]>): string {
+	if (incomplete.copyFailed) return "Copying its mail files stopped before it finished.";
+	const files = `${incomplete.notCopied.toLocaleString()} mail ${incomplete.notCopied === 1 ? "file is" : "files are"}`;
+	const away = incomplete.unreachable > 0;
+	return `${files} not in it${away ? " because the file storage could not be reached" : ""}.`;
 }
 
 /** "850 ms", "12 s", "3 min 5 s", "1 h 2 min". */

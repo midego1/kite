@@ -5,14 +5,24 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderInput, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { keptFullBackupCopies } from "@/lib/backups/objects-utils";
+import type { NamedMissingFile } from "@/lib/backups/objects-types";
+import {
+	copyLines,
+	hasMissingFiles,
+	keptLine,
+	restoreLine,
+	restoreWarning,
+	type BackupLine,
+} from "./objects-text-utils";
 import type { BackupItem, BackupSettings } from "./types";
 import {
+	fetchMissingFiles,
 	fetchObjectsEstimate,
 	formatBackupSize,
-	parseObjectsRestore,
 	restoreBackupObjects,
 	retryBackupObjects,
 } from "./utils";
@@ -79,44 +89,112 @@ export function BackupObjectsSetting({
 	);
 }
 
-function copyText(backup: BackupItem): { text: string; failed: boolean } | null {
-	const files = `${(backup.objectsCount ?? 0).toLocaleString()} mail files, ${formatBackupSize(backup.objectsSize ?? 0)}`;
-	// Pending on a finished export: the copy starts within minutes (from the five-minute check if not at once).
-	if (backup.objectsStatus === "pending" && backup.status === "completed")
-		return { text: "Waiting to copy the mail files", failed: false };
-	if (backup.objectsStatus === "copying") return { text: `Copying mail files: ${files} so far`, failed: false };
-	if (backup.objectsStatus === "restoring") return { text: `Restoring mail files (${files})`, failed: false };
-	if (backup.objectsStatus === "failed")
-		return { text: `Copying the mail files failed${backup.error ? `: ${backup.error}` : ""}`, failed: true };
-	if (backup.objectsStatus !== "completed") return null;
-	const missing = backup.objectsMissing ? `, ${backup.objectsMissing.toLocaleString()} missing` : "";
-	const failed = backup.objectsFailed ? `, ${backup.objectsFailed.toLocaleString()} could not be copied` : "";
-	return { text: `With ${files}${missing}${failed}`, failed: !!backup.objectsFailed };
-}
+const TONES: Record<BackupLine["tone"], string> = {
+	neutral: "text-neutral-500",
+	warning: "text-amber-700",
+	error: "text-red-700",
+};
 
-function restoreText(backup: BackupItem): { text: string; failed: boolean } | null {
-	const result = parseObjectsRestore(backup.objectsRestore);
-	if (!result || backup.objectsStatus === "restoring") return null;
-	const parts = [`${result.restored.toLocaleString()} restored`, `${result.present.toLocaleString()} already there`];
-	if (result.failed) parts.push(`${result.failed.toLocaleString()} failed`);
-	return {
-		text: `Last restore of mail files${result.interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}`,
-		failed: result.failed > 0 || !!result.interrupted,
-	};
-}
-
-/** What a full backup holds besides the database, and how its last restore of files went, under its file name. */
+/** What a full backup holds and misses, why it is still kept, and how its last restore of files went. */
 export function BackupObjectsSummary({ backup }: { backup: BackupItem }) {
-	const lines = [copyText(backup), restoreText(backup)].filter((line) => line !== null);
-	return lines.map((line) => (
-		<p
-			key={line.text}
-			title={line.text}
-			className={`truncate text-xs ${line.failed ? "text-red-700" : "text-neutral-500"}`}
-		>
-			{line.text}
-		</p>
-	));
+	const lines = [...copyLines(backup), keptLine(backup), restoreLine(backup)].filter((line) => line !== null);
+	return (
+		<>
+			{lines.map((line) => (
+				<p key={line.text} className={`break-words text-xs ${TONES[line.tone]}`}>
+					{line.text}
+				</p>
+			))}
+			{hasMissingFiles(backup) && <MissingFilesButton backup={backup} />}
+		</>
+	);
+}
+
+const REASONS: Record<NamedMissingFile["why"], string> = {
+	unreachable: "The file storage could not be reached",
+	failed: "Could not be read or copied",
+	gone: "Not in storage",
+};
+
+function MissingFilesList({ title, files }: { title: string; files: NamedMissingFile[] }) {
+	if (!files.length) return null;
+	return (
+		<section className="space-y-2">
+			<h3 className="text-sm font-medium text-neutral-900">{title}</h3>
+			<ul className="divide-y divide-neutral-200">
+				{files.map((file) => (
+					<li key={file.key} className="py-2">
+						<p className="break-words text-sm text-neutral-900">{file.name}</p>
+						<p className="text-xs text-neutral-500">{REASONS[file.why]}</p>
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}
+
+/** Names some of the files, asked for only when the dialog opens. */
+function MissingFilesButton({ backup }: { backup: BackupItem }) {
+	const [open, setOpen] = useState(false);
+	const files = useQuery({
+		queryKey: [
+			"backups",
+			"missing-files",
+			backup.id,
+			backup.objectsFailed,
+			backup.objectsMissing,
+			backup.objectsRestore,
+		],
+		queryFn: () => fetchMissingFiles(backup.id),
+		enabled: open,
+	});
+	const none = files.data && !files.data.copy.length && !files.data.restore.length;
+	return (
+		<>
+			<Button
+				type="button"
+				variant="ghost"
+				className="h-auto p-0 text-xs font-medium text-neutral-900 underline underline-offset-2 hover:bg-transparent"
+				onClick={() => setOpen(true)}
+			>
+				Show missing files
+			</Button>
+			<Dialog open={open} onOpenChange={setOpen}>
+				<DialogContent data-area="admin" className="max-h-[calc(100vh-4rem)] overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>Missing mail files</DialogTitle>
+						<DialogDescription>At most ten of each kind are listed.</DialogDescription>
+					</DialogHeader>
+					{files.isLoading && <p className="text-sm text-neutral-500">Loading...</p>}
+					{files.isError && (
+						<p role="alert" className="text-sm text-red-700">
+							The missing files could not be loaded.
+						</p>
+					)}
+					{none && <p className="text-sm text-neutral-500">Kite did not record which files these are.</p>}
+					{files.data && (
+						<div className="space-y-5">
+							<MissingFilesList title="Not in this backup" files={files.data.copy} />
+							<MissingFilesList title="Not back after the last restore" files={files.data.restore} />
+						</div>
+					)}
+				</DialogContent>
+			</Dialog>
+		</>
+	);
+}
+
+/** Asks before a restore, with what this backup cannot bring back first; the names are left out when they do not load. */
+export async function confirmRestoreFrom(
+	backup: BackupItem,
+	options: { title: string; description: string; confirmLabel: string },
+): Promise<boolean> {
+	const files = hasMissingFiles(backup) ? await fetchMissingFiles(backup.id).catch(() => null) : null;
+	const warning = restoreWarning(backup, files);
+	return requestConfirmation({
+		...options,
+		description: warning ? `${warning}\n\n${options.description}` : options.description,
+	});
 }
 
 export function RestoreObjectsButton({
@@ -128,15 +206,16 @@ export function RestoreObjectsButton({
 	disabled: boolean;
 	onRestore: (id: string) => void;
 }) {
-	if (backup.objectsStatus !== "completed" && backup.objectsStatus !== "restoring") return null;
+	if (backup.objectsStatus !== "completed" && backup.objectsStatus !== "restoring" && !backup.objectsWaiting)
+		return null;
 	return (
 		<Button
 			size="sm"
 			variant="ghost"
 			title="Restore mail files"
-			disabled={disabled || backup.objectsStatus !== "completed"}
+			disabled={disabled || (backup.objectsStatus !== "completed" && !backup.objectsWaiting)}
 			onClick={async () => {
-				const confirmed = await requestConfirmation({
+				const confirmed = await confirmRestoreFrom(backup, {
 					title: "Restore the mail files of this backup?",
 					description:
 						"Raw mail, attachments and message bodies that are missing from storage are copied back from this backup. Files that exist are left alone. Restore the database first if you are recovering this backup as a whole.",
@@ -150,7 +229,7 @@ export function RestoreObjectsButton({
 	);
 }
 
-/** Copies the files again after a failed copy, or one that finished with files it could not copy. */
+/** Tries again after a failed copy, one that is short of files, or an old one that may be. */
 export function RetryObjectsButton({
 	backup,
 	disabled,
@@ -161,7 +240,9 @@ export function RetryObjectsButton({
 	onRetry: (id: string) => void;
 }) {
 	const retryable =
-		backup.objectsStatus === "failed" || (backup.objectsStatus === "completed" && (backup.objectsFailed ?? 0) > 0);
+		backup.objectsStatus === "failed" ||
+		(backup.objectsStatus === "completed" &&
+			(backup.completeness === "incomplete" || backup.completeness === "unknown"));
 	if (!retryable) return null;
 	return (
 		<Button

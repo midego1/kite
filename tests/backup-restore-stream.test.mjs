@@ -41,7 +41,7 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export * from "./src/lib/backups/backup-reader-utils.ts";
-			export { bucketBackupSource } from "./src/lib/backups/backup-reader.ts";
+			export { storedBackupSource } from "./src/lib/backups/backup-reader.ts";
 			export { RestoreBatchWriter } from "./src/lib/backups/restore-writer.ts";
 			export { exportDatabaseRecords, prepareDatabaseRestore, restoreDatabaseRecords } from "./src/lib/backups/export.ts";
 			export { executeDatabaseRestore } from "./src/lib/backups/restore-engine.ts";
@@ -54,7 +54,7 @@ await build({
 			export { saveLeftoverSettings } from "./src/lib/storage/cold-leftovers-state.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
-			export { createStorageRouter } from "./src/lib/storage/router.ts";
+			export { createStorageRouter, withStorage } from "./src/lib/storage/router.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "backup-restore-stream-test-entry.ts",
@@ -286,7 +286,11 @@ test("a backup of several thousand messages restores from storage in pages and b
 	await files.put("backups/database/big.json", document);
 
 	db.db.exec("DELETE FROM messages; DELETE FROM mailboxes WHERE id = 'mailbox-a'");
-	const source = await lib.bucketBackupSource(files, "backups/database/big.json", 4096);
+	const source = await lib.storedBackupSource(
+		lib.withStorage({ DB: db, BUCKET: files }),
+		"backups/database/big.json",
+		4096,
+	);
 	let largestRead = 0;
 	let bytesRead = 0;
 	const counted = {

@@ -1,0 +1,233 @@
+import { getStorage } from "@/lib/storage";
+import { createLogger } from "@/lib/logger.mjs";
+import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import { copyObject } from "@/lib/storage/migration";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import type { ObjectStore } from "@/lib/storage/types";
+import type {
+	BackupObjectsManifestPart,
+	BackupObjectsRestoreMessage,
+	BackupObjectsRestoreRun,
+	MissingFile,
+} from "./objects-types";
+import {
+	addToSample,
+	backupObjectCopyKey,
+	copyMark,
+	MAX_RESTORE_WAITS,
+	parseObjectsRun,
+	RESTORE_WAIT_SECONDS,
+	restoreResult,
+} from "./objects-utils";
+import {
+	changed,
+	claimStep,
+	enqueue,
+	findObject,
+	loadBackup,
+	ManifestDamagedError,
+	readManifest,
+	readManifestPart,
+	seconds,
+	type Backup,
+} from "./objects-store";
+import { stopTryingAgain } from "./objects-copy";
+
+const log = createLogger("backups");
+
+/**
+ * Starts putting a full backup's mail objects back. Objects that exist are never overwritten, so this is safe to run
+ * on a live install: after restoring the database it brings back the files the restored messages name. Answers
+ * "busy" when the files are already being copied or restored (a second click, or another admin).
+ */
+export async function startBackupObjectsRestore(
+	env: CloudflareEnv,
+	backupId: string,
+): Promise<"started" | "busy" | "none"> {
+	await stopTryingAgain(env, backupId);
+	const backup = await loadBackup(env, backupId);
+	if (!backup?.objectsPrefix || !backup.objectsStatus || backup.objectsStatus === "failed") return "none";
+	if (backup.objectsStatus !== "completed") return "busy";
+	const manifest = await readManifest(env, backup.objectsPrefix);
+	if (!manifest) throw new Error("The mail files of this backup could not be found");
+	const previous = parseObjectsRun(backup.objectsCursor);
+	const run: BackupObjectsRestoreRun = {
+		run: "restore",
+		step: (previous?.step ?? 0) + 1,
+		part: 1,
+		restored: 0,
+		present: 0,
+		failed: 0,
+		parts: manifest.parts,
+		total: manifest.objects + manifest.missing + manifest.failed,
+		copy: copyMark(previous),
+	};
+	const taken = await changed(
+		env,
+		`UPDATE backups SET objects_status = 'restoring', objects_cursor = ?, objects_updated_at = ?
+		 WHERE id = ? AND objects_status = 'completed' AND coalesce(objects_cursor, '') = ?`,
+		JSON.stringify(run),
+		seconds(Date.now()),
+		backupId,
+		backup.objectsCursor ?? "",
+	);
+	if (!taken) return "busy";
+	await enqueue(env, { kind: "backup.objects.restore", backupId, step: run.step });
+	return "started";
+}
+
+/**
+ * Whether a file still exists, so that it is left alone. The store it would be written to is always asked itself, and
+ * an error there counts: it may have dropped out of the search because it went out of reach a moment ago, and only
+ * its own answer means that writing overwrites nothing.
+ */
+async function isPresent(env: CloudflareEnv, target: ObjectStore, key: string): Promise<boolean> {
+	const found = await findObject(env, "mail", key).catch(() => null);
+	return !!found || !!(await target.bucket.head(key));
+}
+
+type Outcome = "restored" | "present" | "failed" | "unreachable" | "absent";
+
+/**
+ * Puts one file back unless it is there. While the store mail is written to is out of reach the file may still be in
+ * it, so nothing is written. An older store that is out of reach does not stop a restore: the file goes to the
+ * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
+ */
+async function restoreFile(env: CloudflareEnv, prefix: string, key: string): Promise<Outcome> {
+	const storage = await getStorage(env);
+	const target = storage.storeForKey(key);
+	const away = isActiveStoreAway(storage.config, "mail");
+	if (await isPresent(env, target, key)) return "present";
+	if (away) return "unreachable";
+	const copyKey = backupObjectCopyKey(prefix, key);
+	const copied = await foundOrGone(env, copyKey, async () => {
+		const source = await findObject(env, "backups", copyKey);
+		return source ? copyObject(source.store, source.head, target, copyKey, key) : null;
+	});
+	return copied === null ? "failed" : "restored";
+}
+
+/** A file the backup does not have: still in storage, gone, or not known while a store is out of reach. */
+async function lookForFile(env: CloudflareEnv, key: string): Promise<Outcome> {
+	return (await foundOrGone(env, key, () => findObject(env, "mail", key))) ? "present" : "absent";
+}
+
+const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {
+	failed: "failed",
+	unreachable: "unreachable",
+	absent: "gone",
+};
+
+async function restorePart(
+	env: CloudflareEnv,
+	run: BackupObjectsRestoreRun,
+	prefix: string,
+	part: BackupObjectsManifestPart & { skipped: number },
+): Promise<BackupObjectsRestoreRun> {
+	const tally = { restored: 0, present: 0, failed: part.skipped, unreachable: 0, absent: 0 };
+	const lost: MissingFile[] = [];
+	const count = async (key: string, look: () => Promise<Outcome>) => {
+		let outcome: Outcome;
+		try {
+			outcome = await look();
+		} catch (error) {
+			outcome = error instanceof StorageOutOfReachError ? "unreachable" : "failed";
+			if (outcome === "failed") log.warn("backup.object_restore_failed", { prefix, error });
+		}
+		tally[outcome] += 1;
+		const why = REASONS[outcome];
+		if (why) lost.push({ key, why });
+	};
+	for (const object of part.objects) await count(object.key, () => restoreFile(env, prefix, object.key));
+	for (const key of new Set([...part.failed, ...part.missing])) await count(key, () => lookForFile(env, key));
+	return {
+		...run,
+		restored: run.restored + tally.restored,
+		present: run.present + tally.present,
+		failed: run.failed + tally.failed,
+		unreachable: (run.unreachable ?? 0) + tally.unreachable,
+		absent: (run.absent ?? 0) + tally.absent,
+		sample: addToSample(run.sample, lost),
+	};
+}
+
+/** Files the manifest names that the restore has no answer for yet. */
+function notReached(run: BackupObjectsRestoreRun): number {
+	const handled = run.restored + run.present + run.failed + (run.unreachable ?? 0) + (run.absent ?? 0);
+	return Math.max(0, (run.total ?? 0) - handled);
+}
+
+type RestoreProgress = { next: BackupObjectsRestoreRun; done: boolean; interrupted?: boolean; delaySeconds?: number };
+
+/**
+ * One manifest part. While a storage the restore needs is out of reach it waits a few times; after that it goes on
+ * and counts what it cannot reach, and ends when it cannot even read what the backup holds.
+ */
+async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, prefix: string): Promise<RestoreProgress> {
+	const { config } = await getStorage(env);
+	const waits = run.waits ?? 0;
+	const wait = (): RestoreProgress => ({
+		next: { ...run, waits: waits + 1 },
+		done: false,
+		delaySeconds: RESTORE_WAIT_SECONDS,
+	});
+	const canWait = waits < MAX_RESTORE_WAITS;
+	if (canWait && (isActiveStoreAway(config, "mail") || isActiveStoreAway(config, "backups"))) return wait();
+	let parts = run.parts;
+	let next = run;
+	try {
+		// A restore an older release started has not recorded them.
+		parts ??= (await readManifest(env, prefix))?.parts ?? 0;
+		if (run.part <= parts) next = await restorePart(env, run, prefix, await readManifestPart(env, prefix, run.part));
+	} catch (error) {
+		log.warn("backup.manifest_part_unreadable", { prefix, part: run.part, error });
+		if (!(error instanceof ManifestDamagedError)) {
+			if (canWait) return wait();
+			const unreachable = (run.unreachable ?? 0) + notReached(run);
+			return { next: { ...run, unreachable }, done: true, interrupted: true };
+		}
+		next = { ...run, damaged: (run.damaged ?? 0) + 1 };
+	}
+	next = { ...next, part: run.part + 1 };
+	const done = next.part > (parts ?? 0);
+	if (done && next.damaged) next.failed += Math.max(1, notReached(next));
+	return { next, done };
+}
+
+/** One step of a restore: one manifest part, then the next step or the result. */
+export async function processRestore(env: CloudflareEnv, message: BackupObjectsRestoreMessage): Promise<void> {
+	const backup = await loadBackup(env, message.backupId);
+	if (!backup?.objectsPrefix) return;
+	const run = await claimStep<BackupObjectsRestoreRun>(env, backup, message, { run: "restore", status: "restoring" });
+	if (!run) return;
+	const progress = await restoreStep(env, run, backup.objectsPrefix);
+	await saveRestore(env, backup, run, progress);
+}
+
+async function saveRestore(
+	env: CloudflareEnv,
+	backup: Backup,
+	run: BackupObjectsRestoreRun,
+	progress: RestoreProgress,
+) {
+	const { done, interrupted, delaySeconds } = progress;
+	const next = { ...progress.next, leaseUntil: undefined, step: run.step + 1 };
+	const result = restoreResult(next, new Date(), interrupted);
+	const saved = await changed(
+		env,
+		`UPDATE backups SET objects_cursor = ?, objects_status = ?, objects_restore = coalesce(?, objects_restore),
+		 objects_updated_at = ? WHERE id = ? AND objects_cursor = ?`,
+		JSON.stringify(next),
+		done ? "completed" : "restoring",
+		done ? JSON.stringify(result) : null,
+		seconds(Date.now()),
+		backup.id,
+		JSON.stringify(run),
+	);
+	if (saved && !done)
+		await enqueue(env, { kind: "backup.objects.restore", backupId: backup.id, step: next.step }, delaySeconds);
+	if (saved && done) {
+		const { sample: _sample, ...counts } = result;
+		log.info("backup.objects_restored", { backupId: backup.id, ...counts });
+	}
+}

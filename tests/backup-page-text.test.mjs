@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { root } from "./support/modules-bundle.mjs";
+
+const directory = makeBundleDirectory("kite-backup-page-text-");
+after(() => rmSync(directory, { recursive: true, force: true }));
+await build({
+	stdin: {
+		contents: `
+			export * from "./src/app/(admin)/backups/objects-text-utils.ts";
+			export { planRetention } from "./src/lib/backups/retention-utils.ts";
+			export { incompleteBackupText, summarizeBackupHealth } from "./src/lib/backups/health-utils.ts";
+			export { attentionItems } from "./src/app/(admin)/admin/overview-utils.ts";
+		`,
+		resolveDir: root,
+		sourcefile: "backup-page-text-entry.ts",
+	},
+	outfile: join(directory, "entry.mjs"),
+	bundle: true,
+	absWorkingDir: root,
+	platform: "node",
+	format: "esm",
+	target: "node24",
+	tsconfig: join(root, "tsconfig.json"),
+	logLevel: "silent",
+});
+const lib = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+
+const backup = (overrides = {}) => ({
+	id: "bak_1",
+	status: "completed",
+	error: null,
+	completeness: "complete",
+	kept: null,
+	objectsStatus: "completed",
+	objectsWaiting: false,
+	objectsCount: 40,
+	objectsSize: 2048,
+	objectsMissing: 0,
+	objectsFailed: 0,
+	objectsUnreachable: 0,
+	objectsRestore: null,
+	...overrides,
+});
+const lines = (overrides) => lib.copyLines(backup(overrides)).map((line) => `${line.tone}: ${line.text}`);
+const badge = (overrides) => lib.backupBadge(backup(overrides)).label;
+const HOLDS = "neutral: With 40 mail files, 2.0 KB";
+
+test("a complete backup, a database backup and one still at work say only that", () => {
+	assert.equal(badge(), "completed");
+	assert.deepEqual(lines(), [HOLDS]);
+	assert.equal(lib.hasMissingFiles(backup()), false);
+	assert.deepEqual(lines({ objectsStatus: null }), []);
+	assert.deepEqual(lines({ objectsStatus: "pending", status: "running" }), []);
+	assert.deepEqual(lines({ objectsStatus: "pending" }), ["neutral: Waiting to copy the mail files"]);
+	assert.deepEqual(lines({ objectsStatus: "copying", objectsFailed: 3 }), [
+		"neutral: Copying mail files: 40 mail files, 2.0 KB so far",
+	]);
+	assert.deepEqual(lines({ objectsStatus: "restoring" }), ["neutral: Restoring mail files (40 mail files, 2.0 KB)"]);
+	assert.equal(badge({ status: "failed", completeness: "unfinished", objectsStatus: null }), "failed");
+});
+
+test("an incomplete backup says so in its badge, with how many files and why", () => {
+	const short = (objectsFailed, objectsUnreachable) => ({
+		completeness: "incomplete",
+		objectsFailed,
+		objectsUnreachable,
+	});
+	assert.equal(badge(short(3, 3)), "incomplete");
+	assert.deepEqual(lines(short(1200, 1200)), [
+		HOLDS,
+		`error: Incomplete: ${(1200).toLocaleString()} mail files are not in this backup. The file storage could not be reached.`,
+	]);
+	assert.match(lines(short(1, 0))[1], /1 mail file is not in this backup\. It could not be read or copied\.$/);
+	assert.match(lines(short(5, 0))[1], /They could not be read or copied\.$/);
+	assert.match(lines(short(5, 3))[1], /could not be reached for 3, and 2 could not be read or copied\.$/);
+	assert.deepEqual(lines({ ...short(3, 3), objectsStatus: "copying", objectsWaiting: true }), [
+		HOLDS,
+		"warning: 3 mail files could not be copied yet. Kite tries again within a few minutes.",
+	]);
+	assert.deepEqual(lines({ completeness: "incomplete", objectsStatus: "failed", error: "Stopped" }), [
+		"error: Incomplete: copying the mail files failed: Stopped. 40 mail files, 2.0 KB so far.",
+	]);
+});
+
+test("files that are gone are counted apart, and an old backup is not called complete or incomplete", () => {
+	assert.equal(badge({ objectsMissing: 2 }), "completed");
+	assert.deepEqual(lines({ objectsMissing: 2 }), [
+		HOLDS,
+		"neutral: 2 mail files were already gone from storage when this backup was made.",
+	]);
+	const both = lines({ completeness: "incomplete", objectsFailed: 3, objectsUnreachable: 3, objectsMissing: 1 });
+	assert.equal(both.length, 3);
+	assert.match(both[2], /^neutral: 1 mail file was already gone/);
+	assert.equal(badge({ completeness: "unknown", objectsMissing: 2 }), "completed");
+	assert.match(
+		lines({ completeness: "unknown", objectsMissing: 2 })[1],
+		/^warning: 2 mail files were not found\. .* Retry copying to find out\.$/,
+	);
+});
+
+test("a backup kept past its age says why", () => {
+	assert.equal(lib.keptLine(backup()), null);
+	for (const [kept, text] of [
+		["complete", /last complete backup/],
+		["unknown", /30 days longer/],
+		["database", /last backup of the database/],
+	])
+		assert.match(lib.keptLine(backup({ kept })).text, text);
+});
+
+test("the last restore says what did not come back", () => {
+	const line = (result, overrides) =>
+		lib.restoreLine(
+			backup({ objectsRestore: JSON.stringify({ failed: 0, finishedAt: "x", ...result }), ...overrides }),
+		);
+	assert.equal(lib.restoreLine(backup()), null);
+	assert.equal(line({ restored: 1, present: 1 }, { objectsStatus: "restoring" }), null);
+	assert.deepEqual(line({ restored: 1, present: 39 }), {
+		text: "Last restore of mail files: 1 restored, 39 already there",
+		tone: "neutral",
+	});
+	assert.deepEqual(line({ restored: 1, present: 38, absent: 1 }), {
+		text: "Last restore of mail files: 1 restored, 38 already there, 1 not in this backup and not in storage",
+		tone: "warning",
+	});
+	assert.deepEqual(line({ restored: 0, present: 0, failed: 2, unreachable: 38, interrupted: true }), {
+		text: "Last restore of mail files (interrupted): 0 restored, 0 already there, 2 could not be restored, 38 not restored because the file storage was out of reach. Restore them again once the storage is back",
+		tone: "error",
+	});
+	const unreachable = JSON.stringify({ restored: 0, present: 0, failed: 0, unreachable: 4 });
+	assert.equal(lib.hasMissingFiles(backup({ objectsRestore: unreachable })), true);
+});
+
+test("a restore warns before it starts and names what it knows", () => {
+	assert.equal(lib.restoreWarning(backup(), null), null);
+	const short = backup({ completeness: "incomplete", objectsFailed: 7, objectsUnreachable: 7, objectsMissing: 1 });
+	const files = {
+		copy: [
+			...Array.from({ length: 6 }, (_, index) => ({ key: `k${index}`, why: "unreachable", name: `Email "${index}"` })),
+			{ key: "g", why: "gone", name: "plan.pdf" },
+		],
+		restore: [],
+	};
+	const warning = lib.restoreWarning(short, files);
+	assert.match(
+		warning,
+		/^This backup is incomplete: 7 mail files are not in it\. The file storage could not be reached\./,
+	);
+	assert.match(warning, /• Email "0"\n(• .*\n){4}and 2 more\n\n1 mail file was already gone .*\n• plan\.pdf$/);
+	assert.doesNotMatch(lib.restoreWarning(short, null), /•/, "without names it still says how many");
+	assert.match(
+		lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 2 }), null),
+		/^This backup may be incomplete: 2 mail files were not found/,
+	);
+	assert.match(lib.restoreWarning(backup({ objectsStatus: "failed" }), null), /stopped before it finished/);
+});
+
+const DAY = 86_400_000;
+const now = new Date(Date.UTC(2026, 9, 30));
+const aged = (id, days, overrides = {}) => ({
+	...{ id, status: "completed", objectsStatus: "completed", objectsMissing: 0, objectsFailed: 0 },
+	objectsCursor: null,
+	createdAt: new Date(now.getTime() - days * DAY),
+	...overrides,
+});
+const plan = (rows, includeObjects = true) => {
+	const { expired, kept } = lib.planRetention(rows, { retentionDays: 7, includeObjects }, now);
+	return { expired: [...expired].sort(), kept: Object.fromEntries(kept) };
+};
+const FAILED = { objectsFailed: 4 };
+const UNKNOWN = { objectsMissing: 4 };
+const DATABASE = { objectsStatus: null };
+
+test("retention keeps the last complete backup, and never more than three past their age", () => {
+	assert.deepEqual(plan([aged("new", 1), aged("old", 8)]), { expired: ["old"], kept: {} });
+	assert.deepEqual(plan([aged("short", 1, FAILED), aged("good", 90), aged("older", 91)]), {
+		expired: ["older"],
+		kept: { good: "complete" },
+	});
+	const many = [
+		...Array.from({ length: 20 }, (_, index) => aged(`failed-${index}`, 8 + index / 24, { status: "failed" })),
+		aged("database", 10, DATABASE),
+		...Array.from({ length: 20 }, (_, index) => aged(`short-${index}`, 11 + index / 24, FAILED)),
+		...Array.from({ length: 20 }, (_, index) => aged(`unknown-${index}`, 13 + index / 24, UNKNOWN)),
+		aged("good", 60),
+		aged("older", 61),
+	];
+	const { kept, expired } = plan(many);
+	assert.deepEqual(kept, { database: "database", "unknown-0": "unknown", good: "complete" });
+	assert.equal(expired.length, many.length - 3);
+});
+
+test("retention keeps a backup of which nothing is known for 30 days more, and never beside a newer complete one", () => {
+	const short = aged("short", 1, FAILED);
+	assert.deepEqual(plan([short, aged("unknown", 36, UNKNOWN)]).kept, { unknown: "unknown" });
+	assert.deepEqual(plan([short, aged("unknown", 38, UNKNOWN)]), { expired: ["unknown"], kept: {} });
+	assert.deepEqual(plan([aged("good", 9), aged("unknown", 10, UNKNOWN)]).expired, ["unknown"]);
+});
+
+test("retention without full backups: the newest database is enough, a full one goes 30 days later", () => {
+	const database = aged("database", 1, DATABASE);
+	assert.deepEqual(plan([database, aged("full", 30)], false).kept, { full: "complete" });
+	assert.deepEqual(plan([database, aged("full", 38)], false).expired, ["full"]);
+	assert.deepEqual(plan([database, aged("full", 38)], true).kept, { full: "complete" });
+	assert.deepEqual(plan([aged("a", 60, DATABASE), aged("b", 61, DATABASE)], false), {
+		expired: ["b"],
+		kept: { a: "complete" },
+	});
+});
+
+test("retention leaves a backup that is being copied or restored alone", () => {
+	const busy = [aged("copying", 20, { objectsStatus: "copying" }), aged("running", 20, { status: "running" })];
+	assert.deepEqual(plan([aged("new", 1), ...busy]), { expired: [], kept: {} });
+});
+
+test("the overview warns about an incomplete last backup, and a failed one comes first", () => {
+	const row = (overrides) => ({
+		...{ id: "bak_1", trigger: "scheduled", size: 1, error: null, status: "completed" },
+		...{ createdAt: now, startedAt: now, completedAt: now },
+		...overrides,
+	});
+	const asked = {
+		...aged("bak_1", 0),
+		objectsFailed: 2,
+		objectsCursor: '{"run":"copy","step":3,"exact":true,"unreachable":2}',
+	};
+	const summary = (overrides) =>
+		lib.summarizeBackupHealth({
+			...{ lastCompleted: row(), lastFinished: row(), lastAsked: asked, inProgress: false },
+			automatic: { enabled: true, scheduleType: "daily", retentionEnabled: true, retentionDays: 7 },
+			...overrides,
+		});
+	const attention = (backups) =>
+		lib
+			.attentionItems({ migrations: null, counts: null, databaseSize: null, backups }, true)
+			.filter((item) => item.id.startsWith("backup"))
+			.map((item) => [item.id, item.tone, item.detail]);
+	assert.equal(summary().level, "incomplete");
+	assert.deepEqual(attention(summary()), [
+		["backup-incomplete", "warning", "2 mail files are not in it because the file storage could not be reached."],
+	]);
+	assert.equal(attention(summary({ lastFinished: row({ status: "failed" }) }))[0][0], "backup-failed");
+	assert.equal(
+		summary({ lastAsked: aged("bak_1", 0, UNKNOWN) }).level,
+		"ok",
+		"an old backup raises no alarm on a guess",
+	);
+	const stopped = { ...asked, objectsStatus: "failed" };
+	assert.equal(attention(summary({ lastAsked: stopped }))[0][2], "Copying its mail files stopped before it finished.");
+	assert.equal(
+		lib.incompleteBackupText({ notCopied: 1, unreachable: 0, copyFailed: false }),
+		"1 mail file is not in it.",
+	);
+});

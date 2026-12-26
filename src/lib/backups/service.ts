@@ -4,14 +4,27 @@ import { backups, backupSettings } from "@/db/schema/backups";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow, selectRows } from "@/lib/db/pending-columns";
 import { newId } from "@/lib/ids";
-import { queueBackupObjectsDelete, startPendingBackupObjectsCopies } from "./objects";
-import type { BackupObjectsRestoreResult } from "./objects-types";
-import { isObjectsRunActive, isStaleObjectsRun, parseObjectsRun, STALE_OBJECTS_ERROR } from "./objects-utils";
+import { getStorage } from "@/lib/storage";
+import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { queueBackupObjectsDelete, startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
+import type { BackupObjectsView } from "./objects-types";
+import {
+	backupCompleteness,
+	copyMark,
+	isObjectsRunActive,
+	isStaleObjectsRun,
+	isTryingAgain,
+	parseObjectsRun,
+	restoreResult,
+	STALE_OBJECTS_ERROR,
+} from "./objects-utils";
 import type { BackupScheduleType, BackupTableGroupId } from "./types";
 import { BACKUP_SETTINGS_ID, STALE_BACKUP_ERROR, getUtcDayBounds, isBackupDue, isStaleBackup } from "./utils";
 import { parseExcludedBackupTableGroups } from "./table-groups";
 import type { BackupHealth } from "./health-types";
 import { summarizeBackupHealth } from "./health-utils";
+import { planRetention } from "./retention-utils";
 import { readRestoreJob } from "./restore-job-store";
 import { summarizeRestoreJob } from "./restore-job-utils";
 
@@ -23,8 +36,28 @@ export async function getBackupSettings(env: CloudflareEnv) {
 		: undefined;
 }
 
+/** The backups the list shows, and how far back it looks for older ones that retention keeps. */
+const LISTED_BACKUPS = 100;
+const SEARCHED_BACKUPS = 1000;
+
+/** The newest backups, and any older one that retention keeps, each with what it is known to hold. */
 export async function listBackups(env: CloudflareEnv) {
-	return selectRows(getDb(env), backups, undefined, 100, desc(backups.createdAt));
+	const [rows, settings] = await Promise.all([
+		selectRows(getDb(env), backups, undefined, SEARCHED_BACKUPS, desc(backups.createdAt)),
+		getBackupSettings(env),
+	]);
+	const kept = settings?.retentionEnabled ? planRetention(rows, settings, new Date()).kept : new Map<string, never>();
+	return rows
+		.filter((row, index) => index < LISTED_BACKUPS || kept.has(row.id))
+		.map(({ objectsCursor, ...row }) => {
+			const view: BackupObjectsView = {
+				completeness: backupCompleteness({ ...row, objectsCursor }),
+				objectsUnreachable: copyMark(parseObjectsRun(objectsCursor)).unreachable ?? 0,
+				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
+				kept: kept.get(row.id) ?? null,
+			};
+			return { ...row, ...view };
+		});
 }
 
 /** Records that a backup did not finish, whether it failed or was interrupted. */
@@ -50,7 +83,8 @@ export async function failStaleBackups(env: CloudflareEnv, now = new Date()): Pr
 /**
  * The same for copies and restores of a full backup's mail objects. An interrupted copy is failed (its database
  * backup stays usable, and Retry resumes it from its saved position); an interrupted restore goes back to completed
- * with what it did so far, so it can be started again.
+ * with what it did so far, so it can be started again. A copy that only waited to try some files again did look at
+ * every file, so it is completed without them.
  */
 async function failStaleObjectRuns(env: CloudflareEnv, now: Date): Promise<number> {
 	let running;
@@ -72,24 +106,17 @@ async function failStaleObjectRuns(env: CloudflareEnv, now: Date): Promise<numbe
 	const stale = running.filter((backup) => isStaleObjectsRun(backup, now));
 	for (const backup of stale) {
 		const run = parseObjectsRun(backup.objectsCursor);
-		const result: BackupObjectsRestoreResult | null =
-			run?.run === "restore"
-				? {
-						restored: run.restored,
-						present: run.present,
-						failed: run.failed,
-						finishedAt: now.toISOString(),
-						interrupted: true,
-					}
-				: null;
+		const result = run?.run === "restore" ? restoreResult(run, now, true) : null;
+		const failed = backup.objectsStatus === "copying" && !isTryingAgain(backup);
 		await env.DB.prepare(
-			`UPDATE backups SET objects_status = ?, error = coalesce(?, error), objects_restore = coalesce(?, objects_restore)
-			 WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
+			`UPDATE backups SET objects_status = ?, error = coalesce(?, error), objects_restore = coalesce(?, objects_restore),
+			 objects_updated_at = ? WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
 		)
 			.bind(
-				backup.objectsStatus === "copying" ? "failed" : "completed",
-				backup.objectsStatus === "copying" ? STALE_OBJECTS_ERROR : null,
+				failed ? "failed" : "completed",
+				failed ? STALE_OBJECTS_ERROR : null,
 				result ? JSON.stringify(result) : null,
+				Math.floor(now.getTime() / 1000),
 				backup.id,
 				backup.objectsStatus,
 				backup.objectsCursor ?? "",
@@ -165,18 +192,25 @@ export async function updateBackupSettings(
 	}
 }
 
+/** A backup is still being made, copied or restored, so it cannot be deleted yet. */
+export class BackupBusyError extends Error {}
+
 export async function deleteBackup(env: CloudflareEnv, id: string): Promise<boolean> {
 	const db = getDb(env);
+	await stopTryingAgain(env, id);
 	const backup = await selectRow(db, backups, eq(backups.id, id));
 	if (!backup) return false;
 	// An unfinished backup may still be writing to R2, so it is kept; an
 	// interrupted one is never going to finish and can be removed like a failed
 	// one. Listing marks it failed first, this check covers a direct delete.
 	if (backup.status === "queued" || backup.status === "running") {
-		if (!isStaleBackup(backup, new Date())) throw new Error("A backup in progress cannot be deleted");
+		if (!isStaleBackup(backup, new Date())) throw new BackupBusyError("A backup in progress cannot be deleted");
 	}
 	if (isObjectsRunActive(backup) && !isStaleObjectsRun(backup, new Date()))
-		throw new Error("Wait until the mail files of this backup are copied or restored");
+		throw new BackupBusyError("Wait until the mail files of this backup are copied or restored");
+	// The delete would skip that store without a word, and nothing would name the files left in it any more.
+	if ((backup.r2Key || backup.objectsPrefix) && isActiveStoreAway((await getStorage(env)).config, "backups"))
+		throw new StorageOutOfReachError();
 	if (backup.r2Key) await env.BUCKET.delete(backup.r2Key);
 	await db.delete(backups).where(eq(backups.id, id));
 	await queueBackupObjectsDelete(env, backup.objectsPrefix);
@@ -198,7 +232,7 @@ const HEALTH_COLUMNS = {
 /** The latest successful backup, whether the latest finished one failed, and the schedule, for the admin overview. */
 export async function getBackupHealth(env: CloudflareEnv): Promise<BackupHealth> {
 	const db = getDb(env);
-	const [[lastCompleted], [lastFinished], [running], settings, restoreJob] = await Promise.all([
+	const [[lastCompleted], [lastFinished], [running], settings, restoreJob, [lastAsked]] = await Promise.all([
 		db
 			.select(HEALTH_COLUMNS)
 			.from(backups)
@@ -218,8 +252,26 @@ export async function getBackupHealth(env: CloudflareEnv): Promise<BackupHealth>
 			.limit(1),
 		getBackupSettings(env),
 		readRestoreJob(env.BUCKET),
+		// Not the safety backups Kite makes by itself, which never hold mail files. A copy still going is judged once
+		// it is done; until then the backup before it is.
+		selectRows(
+			db,
+			backups,
+			and(
+				eq(backups.status, "completed"),
+				inArray(backups.trigger, ["manual", "scheduled"]),
+				sql`coalesce(${backups.objectsStatus}, '') NOT IN ('pending', 'copying')`,
+			),
+			1,
+			desc(backups.createdAt),
+		).catch((error: unknown) => {
+			// Before migration 0081 no backup has mail files.
+			if (missingColumnFromError(error)) return [];
+			throw error;
+		}),
 	]);
 	return summarizeBackupHealth({
+		lastAsked: lastAsked ?? null,
 		lastCompleted: lastCompleted ?? null,
 		lastFinished: lastFinished ?? null,
 		inProgress: !!running,

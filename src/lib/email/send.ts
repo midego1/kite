@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, outboundJobs } from "@/db/schema";
-import { isJobClaimed } from "@/lib/email/job-claim";
+import { giveBackJobClaim, isJobClaimed } from "@/lib/email/job-claim";
+import { MAX_QUEUE_DELAY_SECONDS } from "@/lib/email/queue-wait-utils";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
 import { dispatchWebhooks } from "@/lib/email/webhooks";
@@ -11,7 +12,8 @@ import { assertWithinSendLimits } from "@/lib/email/send-limits";
 import { getEmailAddressList, joinEmailAddressList, splitEmailAddressList } from "@/lib/email/address";
 import { formatMessageIdHeader, normalizeMessageId, parseMessageIdList } from "@/lib/email/threading";
 import { createAuditLog } from "@/lib/mailboxes/audit";
-import { loadMessageAttachmentContents, storeMessageAttachments, validateAttachments } from "@/lib/email/attachments";
+import { loadMessageAttachmentContents, validateAttachments } from "@/lib/email/attachments";
+import { dropNewSend, storeNewSend } from "@/lib/email/new-send";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { MissingAttachmentError } from "@/lib/email/missing-attachment";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
@@ -22,6 +24,7 @@ import { supersedeOlderReplies } from "@/lib/agent/auto-read/suggestion-lifecycl
 import { approveSentRecipients } from "@/lib/screener/release";
 import { recordMetric } from "@/lib/metrics.mjs";
 import { isNodeRuntime } from "@/lib/runtime";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { assertWithinProviderLimit } from "@/lib/external-accounts/submit-utils";
 import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/email/send-connected";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
@@ -71,7 +74,6 @@ export type SendEmailInput = {
 type OutboundJobPayload = SendEmailInput & { externalAccountId?: string | null };
 
 const MAX_RECIPIENTS = 50;
-const MAX_QUEUE_DELAY_SECONDS = 24 * 60 * 60;
 
 export type PreparedDelivery = {
 	input: SendEmailInput;
@@ -90,6 +92,8 @@ export type PreparedDelivery = {
 	attempt: number;
 	/** Read back from a queued job (scheduled, held for Undo, or retried): the list is checked again before delivery. */
 	queued?: true;
+	/** Its time, when Send now took it ahead of its queue message (`giveBackJobClaim`). */
+	requeueFor?: Date;
 };
 
 function toRecipientList(value: string | string[] | undefined): string[] {
@@ -163,7 +167,8 @@ export async function sendEmail(
 	const snippet = buildSnippet(input.text ?? null, input.html ?? null);
 	const toAddr = joinEmailAddressList(to);
 
-	await db.insert(messages).values({
+	const jobId = newId("job");
+	const insert = db.insert(messages).values({
 		id: messageId,
 		userId: input.userId,
 		mailboxId: sender.mailboxId,
@@ -182,35 +187,26 @@ export async function sendEmail(
 		inReplyTo,
 		references: references.length ? references.join(" ") : null,
 	});
-	try {
-		const stored = await storeMessageAttachments(env, messageId, attachments);
-		stored.forEach((attachment, index) => {
-			attachments[index].storageId = attachment.id;
+	const jobRow = () =>
+		db.insert(outboundJobs).values({
+			id: jobId,
+			userId: input.userId,
+			messageId,
+			// An immediate send is claimed up front so cancelQueuedSend can never undo it mid-delivery.
+			status: scheduledAt ? "queued" : "sending",
+			payload: JSON.stringify({
+				...input,
+				from: sender.fromAddr,
+				to,
+				cc,
+				bcc,
+				mailboxId: sender.mailboxId,
+				externalAccountId: sender.externalAccountId,
+				attachments: attachments.map(({ content: _content, ...attachment }) => attachment),
+			}),
+			scheduledAt,
 		});
-	} catch (error) {
-		await db.delete(messages).where(eq(messages.id, messageId));
-		throw error;
-	}
-
-	const jobId = newId("job");
-	await db.insert(outboundJobs).values({
-		id: jobId,
-		userId: input.userId,
-		messageId,
-		// An immediate send is claimed up front so cancelQueuedSend can never undo it mid-delivery.
-		status: scheduledAt ? "queued" : "sending",
-		payload: JSON.stringify({
-			...input,
-			from: sender.fromAddr,
-			to,
-			cc,
-			bcc,
-			mailboxId: sender.mailboxId,
-			externalAccountId: sender.externalAccountId,
-			attachments: attachments.map(({ content: _content, ...attachment }) => attachment),
-		}),
-		scheduledAt,
-	});
+	await storeNewSend(env, { messageId, jobId, userId: input.userId, scheduledAt, insert, jobRow, attachments });
 
 	const delivery: PreparedDelivery = {
 		input: { ...input, attachments: undefined },
@@ -227,7 +223,11 @@ export async function sendEmail(
 		attempt: 1,
 	};
 	if (scheduledAt) {
-		await enqueueScheduledDelivery(env, delivery, scheduledAt);
+		try {
+			await enqueueScheduledDelivery(env, delivery, scheduledAt);
+		} catch (error) {
+			if ((await dropNewSend(env, messageId, jobId)) === "dropped") throw error;
+		}
 		return { messageId, scheduled: true };
 	}
 
@@ -344,6 +344,8 @@ async function deliverEmail(
 	} catch (err) {
 		record("failed");
 		const error = err instanceof Error ? err.message : "Send failed";
+		// Only thrown before the provider is reached: a send that waited goes on waiting for the storage.
+		if (delivery.queued && err instanceof StorageOutOfReachError && (await giveBackJobClaim(env, delivery))) throw err;
 		// Only a 4xx from a connected account's server is tried again; anything that may have been delivered never is.
 		if (await requeueAfterRefusal(env, delivery, err)) return "retrying";
 		await markSendFailed(env, delivery, error);
@@ -355,7 +357,7 @@ async function deliverEmail(
 	// failed or rethrow, or a retry would deliver it a second time.
 	let markedSent = false;
 	const threadId = input.threadId ?? normalizeMessageId(response.messageId) ?? messageId;
-	const statusWritten = await runPostDeliveryStep(`sent status for ${messageId}`, async () => {
+	const writeSentStatus = async () => {
 		// A fresh message starts its own conversation; Cloudflare's Message-ID is what
 		// any reply will name in In-Reply-To, so key the thread by it. Only a message still queued becomes
 		// sent: one moved back to Drafts after a stuck recovery stays the draft it is.
@@ -368,10 +370,22 @@ async function deliverEmail(
 				// A send through a connected account keeps the exact bytes that went out (spec §7.3).
 				...(response.rawR2Key ? { rawR2Key: response.rawR2Key } : {}),
 			})
-			.where(and(eq(messages.id, messageId), eq(messages.status, "queued")))
+			.where(
+				and(
+					eq(messages.id, messageId),
+					// Already written when the answer to the first try was lost.
+					or(
+						eq(messages.status, "queued"),
+						and(eq(messages.status, "sent"), eq(messages.providerMessageId, response.messageId)),
+					),
+				),
+			)
 			.returning({ id: messages.id });
 		markedSent = updated.length > 0;
-	});
+	};
+	// Tried twice: a mail that went out must not stay on "Sending…" because one write failed.
+	const statusStep = () => runPostDeliveryStep(`sent status for ${messageId}`, writeSentStatus);
+	const statusWritten = (await statusStep()) || (await statusStep());
 	// Late only when the write ran and matched nothing; a write that failed (a transient database error) says
 	// nothing about the message, so the normal steps below still run.
 	if (statusWritten && !markedSent) {
@@ -546,7 +560,7 @@ async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput,
  * Claiming the job is the single gate shared with cancelQueuedSend and sendQueuedNow: whichever
  * conditional update wins decides whether the message goes out, is undone, or is sent early. A file that is no longer
  * in storage fails the send for good, so its author reads which one and can take the message back to Drafts; any other
- * error while reading leaves the job queued for a later try.
+ * error while reading leaves the job queued for a later try (`runOutboundQueueMessage`).
  */
 export async function claimAndDeliver(
 	env: CloudflareEnv,

@@ -24,19 +24,30 @@ const log = createLogger("attachments");
 
 /**
  * A file to put on a message and what it is called there: a stored attachment to copy (the caller has checked that the
- * user may read it), or how to read its bytes (null when they are gone).
+ * user may read it), how to read its bytes (null when they are gone), or the bytes themselves, with the stored object
+ * they were just read from when there is one, which the new row then names.
  */
 export type MessageFile = { as: Omit<SharedAttachmentRow, "id" | "messageId"> } & (
-	{ source: AttachmentRow } | { read(): Promise<ArrayBuffer | null> }
+	| { source: AttachmentRow }
+	| { read(): Promise<ArrayBuffer | null> }
+	| { content: ArrayBuffer; readFrom?: { id: string; r2Key: string } }
 );
 
 type Statement = { sql: string; params: unknown[] };
 
 /**
  * A message to insert with its files. `rawKey` is an object already written for it; `withoutLost` stores it without the
- * files that are lost, for a caller that tells its writer which ones.
+ * files that are lost, for a caller that tells its writer which ones. `also` gives more rows for the same batch (a
+ * send's job). `discard` removes them and the message after a failure, for a message whose id the caller chose: the
+ * id may be that of an earlier message, which must stay.
  */
-export type NewMessage = { insert: { toSQL(): Statement }; rawKey?: string | null; withoutLost?: boolean };
+export type NewMessage = {
+	insert: { toSQL(): Statement };
+	rawKey?: string | null;
+	withoutLost?: boolean;
+	also?(files: (AttachmentMetadata | null)[]): { toSQL(): Statement }[];
+	discard?(): Promise<void>;
+};
 
 /** One try at placing the files: `ownObjects` writes every file's bytes again instead of naming a stored object. */
 type Run = { userId: string; ownObjects: boolean; ids: string[]; written: string[] };
@@ -56,6 +67,9 @@ async function placeContent(
 	return { metadata: storedMetadata(row, size), insert: attachmentObjectInsert(row, { r2Key, size, sha256 }) };
 }
 
+const isSharing = (env: CloudflareEnv, run: Run) =>
+	!run.ownObjects && isAttachmentSharingEnabled(env.ATTACHMENT_SHARING);
+
 /**
  * A stored attachment's copy names the same object when that object is there (a HEAD), else one with the same bytes the
  * user already has, else gets an object of its own from the bytes the original still has. Null when it has none.
@@ -66,7 +80,7 @@ async function placeCopy(
 	row: SharedAttachmentRow,
 	source: AttachmentRow,
 ): Promise<PlacedFile | null> {
-	const sharing = !run.ownObjects && isAttachmentSharingEnabled(env.ATTACHMENT_SHARING);
+	const sharing = isSharing(env, run);
 	const share = (from: { id: string; r2Key: string }, size: number, sha256?: string): PlacedFile => ({
 		metadata: storedMetadata(row, size),
 		insert: attachmentObjectInsert(row, { r2Key: from.r2Key, size, sha256, sharedFrom: from.id }),
@@ -98,26 +112,38 @@ async function placeFiles(
 			placed.push(await placeCopy(env, run, row, file.source));
 			continue;
 		}
-		const content = await file.read();
+		if ("content" in file && file.readFrom && isSharing(env, run)) {
+			const { id: sharedFrom, r2Key } = file.readFrom;
+			const size = file.content.byteLength;
+			placed.push({
+				metadata: storedMetadata(row, size),
+				insert: attachmentObjectInsert(row, { r2Key, size, sharedFrom }),
+			});
+			continue;
+		}
+		const content = "content" in file ? file.content : await file.read();
 		placed.push(content && (await placeContent(env, run, row, content)));
 	}
+	const metadata = placed.map((file) => file && file.metadata);
 	const stored = !message || !!message.withoutLost || !placed.includes(null);
 	const statements = [
 		...(message ? [message.insert.toSQL()] : []),
 		...placed.flatMap((file) => (file ? [file.insert] : [])),
+		...(message?.also?.(metadata) ?? []).map((row) => row.toSQL()),
 	];
 	if (stored && statements.length)
 		await env.DB.batch(statements.map(({ sql, params }) => env.DB.prepare(sql).bind(...params)));
-	return { files: placed.map((file) => file && file.metadata), stored };
+	return { files: metadata, stored };
 }
 
 /**
  * Leaves nothing of a new message that failed. The batch stored all of it or nothing, but its answer can be lost after
  * it was stored, so the row goes first. When that fails too, what may be left is a whole draft with all its files.
  */
-async function removeNewMessage(env: CloudflareEnv, messageId: string): Promise<void> {
+async function removeNewMessage(env: CloudflareEnv, messageId: string, message: NewMessage): Promise<void> {
 	try {
-		await getDb(env).delete(messages).where(eq(messages.id, messageId));
+		if (message.discard) await message.discard();
+		else await getDb(env).delete(messages).where(eq(messages.id, messageId));
 	} catch (error) {
 		log.error("message.rollback_failed", { messageId, error });
 	}
@@ -150,7 +176,7 @@ export async function attachFiles(
 			// An object could not be named (its last row went meanwhile, or the schema is behind): the batch stored nothing.
 			const again = !ownObjects && needsOwnObjects(error);
 			if (message && !again) {
-				await removeNewMessage(env, messageId);
+				await removeNewMessage(env, messageId, message);
 				await removeObjects();
 			} else await rollBackStoredAttachments(env, run.ids, run.written);
 			if (again) return null;

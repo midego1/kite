@@ -56,6 +56,7 @@ function startOpenedDetail(
 		status: string;
 		direction: string;
 		fromAddr: string;
+		createdAt: Date;
 	},
 ) {
 	const db = getDb(env);
@@ -136,6 +137,7 @@ export async function getMessageThreadForUser(
 			fromAddr: messages.fromAddr,
 			rawR2Key: messages.rawR2Key,
 			spamSignals: messages.spamSignals,
+			createdAt: messages.createdAt,
 		})
 		.from(messages)
 		.where(eq(messages.id, messageId))

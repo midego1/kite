@@ -10,6 +10,7 @@ import { openImapSession } from "@/lib/imap/session";
 import { createLogger } from "@/lib/logger.mjs";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { SmtpReplyError } from "@/lib/smtp/errors";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { submitMessage } from "@/lib/smtp/session";
 import type { SmtpLogin } from "@/lib/smtp/types";
 import { connectRefusal } from "./access";
@@ -265,10 +266,16 @@ export async function sendViaSubmission(
 
 /**
  * Stores the bytes about to go out and names them on the still queued row at once, so whatever happens next (a crash
- * mid-send, "delivery unknown") the object belongs to a message and is deleted with it.
+ * mid-send, "delivery unknown") the object belongs to a message and is deleted with it. A store that does not take them
+ * throws `StorageOutOfReachError`: nothing was submitted, so the send can wait (`deliverEmail`).
  */
 async function storeSentRaw(env: CloudflareEnv, messageId: string, key: string, raw: Uint8Array): Promise<void> {
-	await env.BUCKET.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
+	try {
+		await env.BUCKET.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
+	} catch (error) {
+		log.warn("external.submit.store_failed", { messageId, error });
+		throw new StorageOutOfReachError();
+	}
 	await getDb(env)
 		.update(messages)
 		.set({ rawR2Key: key })

@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import { messages, outboundJobs, users } from "@/db/schema";
 import { claimAndDeliver, preparedDeliveryFromJob, type PreparedDelivery } from "@/lib/email/send";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { sendWithoutJob } from "@/lib/messages/send-state";
 import { STUCK_SENDING_AFTER_MS } from "@/lib/messages/send-state-utils";
 
 type Db = ReturnType<typeof getDb>;
@@ -62,6 +63,7 @@ export async function sendQueuedNow(
 			status: outboundJobs.status,
 			payload: outboundJobs.payload,
 			error: outboundJobs.error,
+			scheduledAt: outboundJobs.scheduledAt,
 		})
 		.from(outboundJobs)
 		.where(eq(outboundJobs.messageId, messageId))
@@ -69,23 +71,24 @@ export async function sendQueuedNow(
 		.limit(1);
 	if (!job || job.status !== "queued") return { ok: false, reason: "too_late" };
 	if (job.error) return { ok: false, reason: "retrying" };
-	const outcome = await claimAndDeliverOrHold(
-		env,
-		db,
-		job.id,
-		preparedDeliveryFromJob(job.payload, job.id, messageId, undefined),
-	);
+	const outcome = await claimAndDeliverOrHold(env, db, job.id, {
+		...preparedDeliveryFromJob(job.payload, job.id, messageId, undefined),
+		requeueFor: job.scheduledAt ?? new Date(),
+	});
 	if (outcome === "held") return { ok: false, reason: "held" };
 	if (outcome === "sent") return { ok: true };
 	return { ok: false, reason: outcome === "retrying" ? "retrying" : "too_late" };
 }
 
-export type CancelQueuedSendResult = { ok: true; draftId: string } | { ok: false; reason: "not_found" | "too_late" };
+export type CancelQueuedSendResult =
+	{ ok: true; draftId: string } | { ok: false; reason: "not_found" | "too_late" | "unknown" };
 
 /**
  * Take back a message still waiting in the outbound queue and turn it into a draft again. A message whose
  * send failed is taken back the same way, to be edited and sent again, and so is one whose delivery has been
- * claimed for longer than `STUCK_SENDING_AFTER_MS` (nothing retries it; its job is marked failed). Only the
+ * claimed for longer than `STUCK_SENDING_AFTER_MS` (nothing retries it; its job is marked failed), or that never had a
+ * job (left by a send that broke off before Kite stored both together; `unknown` once a job could have been cleaned up,
+ * because then the mail may have gone out). Only the
  * author can, and only while they still have send or manage access to the mailbox. The job and the message
  * change in one batch, so a cancelled job can never leave a queued message behind, or the other way round.
  */
@@ -96,7 +99,12 @@ export async function cancelQueuedSend(
 ): Promise<CancelQueuedSendResult> {
 	const db = getDb(env);
 	const [message] = await db
-		.select({ id: messages.id, status: messages.status, mailboxId: messages.mailboxId })
+		.select({
+			id: messages.id,
+			status: messages.status,
+			mailboxId: messages.mailboxId,
+			createdAt: messages.createdAt,
+		})
 		.from(messages)
 		.where(
 			and(
@@ -133,8 +141,9 @@ export async function cancelQueuedSend(
 						lte(outboundJobs.updatedAt, stuckBefore),
 					),
 				);
-		} else if (job?.status !== "queued") {
-			return { ok: false, reason: "too_late" };
+		} else if (job ? job.status !== "queued" : sendWithoutJob(message.createdAt) !== "never-sent") {
+			const unknown = !job && sendWithoutJob(message.createdAt) === "unknown";
+			return { ok: false, reason: unknown ? "unknown" : "too_late" };
 		}
 	}
 	// The message follows only when no job of it is left waiting or being delivered, so whichever side lost the

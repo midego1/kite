@@ -3,6 +3,7 @@ import { DOMAIN, STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import {
 	apiContext,
 	apiSignIn,
+	askOneByOne,
 	deliverInbound,
 	setSendingSettings,
 	uniqueToken,
@@ -270,4 +271,34 @@ test("a teammate with access sees a queued send in Sent but cannot cancel it", a
 	const draftParams = new URLSearchParams({ status: "draft", q: subject, mailboxId });
 	expect((await json<Listed>(await mate.get(`/api/messages?${draftParams}`))).messages).toHaveLength(0);
 	await Promise.all([admin.dispose(), mate.dispose()]);
+});
+
+test("a send that broke off offers only Move to Drafts, and one whose outcome is not known any more offers nothing", async ({
+	page,
+}) => {
+	const api = await apiContext(STORAGE_STATE);
+	const subject = `Broke off ${uniqueToken()}`;
+	const { messageId } = await sendLater(api, await supportMailboxId(api), subject, new Date(Date.now() + 3_600_000));
+	// Such a send takes a crash (and a month) to make, so only the state the server names is replaced.
+	const state = { status: "queued", scheduledAt: null, cancellable: false, inFlight: false, own: true };
+	let shown: Record<string, unknown> = { ...state, stuckMinutes: 11 };
+	await askOneByOne(page);
+	await page.route(new RegExp(`/api/messages/${messageId}(/thread)?(\\?|$)`), async (route) => {
+		const response = await route.fetch();
+		const body = (await response.text()).replace(/"sendState":\{[^}]*\}/g, `"sendState":${JSON.stringify(shown)}`);
+		await route.fulfill({ response, body });
+	});
+
+	const banner = page.getByRole("region", { name: "Send stuck" });
+	await page.goto(`/sent/${messageId}`);
+	await expect(banner).toContainText("Stuck: still sending after 11 minutes", { timeout: 60_000 });
+	await expect(banner.getByRole("button")).toHaveText(["Move to Drafts"]);
+
+	shown = { ...state, outcomeUnknown: true };
+	await page.goto(`/sent/${messageId}`);
+	await expect(banner).toContainText("Kite no longer knows whether this message was sent.", { timeout: 60_000 });
+	await expect(banner.getByRole("button")).toHaveCount(0);
+
+	expect((await api.post("/api/send/undo", { data: { messageId } })).ok()).toBe(true);
+	await api.dispose();
 });

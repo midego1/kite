@@ -9,6 +9,8 @@ const REASON_TEXT: Record<string, string> = {
 	assistant_disabled: "The assistant by email was off when this ran.",
 	mailbox_unavailable: "The mailbox for this request was no longer available to you.",
 	raw_missing: "The original message could no longer be read.",
+	storage_unreachable: "The file storage could not be reached for a day, so the original message could not be read.",
+	stale: "Kite could not finish this request in time.",
 	mime_limit: "The original message was too large or complex to read.",
 	mailbox_ai_off: "AI is off for this mailbox.",
 	external_provider_not_allowed: "The external AI provider is not allowed for automatic requests.",

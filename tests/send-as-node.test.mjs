@@ -29,6 +29,7 @@ const {
 	processOutboundQueue,
 	cancelQueuedSend,
 	sendQueuedNow,
+	runOutboundQueueMessage,
 	processAppendSent,
 	parseRawMime,
 } = await bundleModules("kite-send-as-node-", [
@@ -45,6 +46,7 @@ const {
 	["listSendIdentities", "src/lib/external-accounts/identities.ts"],
 	["sendEmail, processOutboundQueue", "src/lib/email/send.ts"],
 	["cancelQueuedSend, sendQueuedNow", "src/lib/email/queued-send.ts"],
+	["runOutboundQueueMessage", "src/lib/email/outbound-queue.ts"],
 	["processAppendSent", "src/lib/external-accounts/submit.ts"],
 	["parseRawMime", "src/lib/email/parse.ts"],
 ]);
@@ -448,6 +450,93 @@ test("a retry whose file is gone from storage stops: nothing is submitted and th
 	assert.match(await rejection(runDueRetry(env, db, messageId, retry)), /"report\.txt" can no longer be read/);
 	assert.equal(fakes.smtp.messages.length, 0);
 	assert.equal(messageRow(db, messageId).status, "failed");
+	assert.deepEqual(await cancelQueuedSend(env, "owner", messageId), { ok: true, draftId: messageId });
+});
+
+test("a waiting send whose copy cannot be stored is not submitted, waits, and goes out once the storage is back", async (t) => {
+	const fakes = await servers(t);
+	const { env, db, queued, bucket } = await setup(t, fakes);
+	await connectKnown(env);
+	const { messageId } = await send(env, { scheduledAt: new Date(Date.now() + 30_000) });
+	const { message } = queued.splice(0)[0];
+	const due = { ...message, scheduledAt: new Date(Date.now() - 1000).toISOString() };
+	const put = t.mock.method(bucket, "put", async () => {
+		throw new Error("storage is down");
+	});
+	assert.deepEqual(await sendQueuedNow(env, "owner", messageId), { ok: false, reason: "held" });
+	// Send now queued it again; the queue's own tries do not, or every try would add one.
+	assert.equal(queued.splice(0).length, 1);
+	await assert.rejects(runOutboundQueueMessage(env, due, { final: false }), /cannot be reached right now/);
+	assert.equal(queued.length, 0);
+	await runOutboundQueueMessage(env, due, { final: true });
+	assert.deepEqual(queued, [{ message: due, options: { delaySeconds: 300 } }]);
+	assert.deepEqual([messageRow(db, messageId).status, jobRow(db, messageId).status], ["queued", "queued"]);
+	assert.equal(fakes.smtp.messages.length, 0);
+
+	// A send that did not wait answers its caller instead.
+	assert.match(await rejection(send(env)), /cannot be reached right now/);
+
+	put.mock.restore();
+	await runOutboundQueueMessage(env, due, { final: false });
+	await runOutboundQueueMessage(env, due, { final: false });
+	assert.equal(messageRow(db, messageId).status, "sent");
+	assert.equal(fakes.smtp.messages.length, 1);
+});
+
+/**
+ * Send now claims a waiting mail and hangs while it stores the copy; the mail's only queue message comes meanwhile and
+ * does nothing; then storing fails.
+ */
+async function claimHeldByStuckSendNow(t, { queueDown = false, scheduledIn = 30_000 } = {}) {
+	const fakes = await servers(t);
+	const kite = await setup(t, fakes);
+	const { env, db, queued, bucket } = kite;
+	await connectKnown(env);
+	const { messageId } = await send(env, { scheduledAt: new Date(Date.now() + scheduledIn) });
+	const { message } = queued.splice(0)[0];
+	let storing;
+	const reached = new Promise((resolve) => {
+		storing = t.mock.method(bucket, "put", () => new Promise((_, reject) => resolve(reject)));
+	});
+	const sendingNow = sendQueuedNow(env, "owner", messageId);
+	const fail = await reached;
+	assert.equal(jobRow(db, messageId).status, "sending");
+	const due = { ...message, scheduledAt: new Date(Date.now() - 1000).toISOString() };
+	await runOutboundQueueMessage(env, due, { final: false });
+	if (queueDown)
+		env.OUTBOUND_QUEUE.send = async () => {
+			throw new Error("Queue send failed");
+		};
+	fail(new Error("storage is down"));
+	storing.mock.restore();
+	return { ...kite, fakes, messageId, sendingNow };
+}
+
+test("a mail whose queue message came while a stuck Send now held it is queued again, and goes out once", async (t) => {
+	const { env, db, queued, fakes, messageId, sendingNow } = await claimHeldByStuckSendNow(t);
+	assert.deepEqual(await sendingNow, { ok: false, reason: "held" });
+	assert.equal(jobRow(db, messageId).status, "queued");
+	assert.equal(queued.length, 1, "something will send it");
+	assert.ok(queued[0].options.delaySeconds >= 300, "not before the claim is given back");
+	const again = { ...queued[0].message, scheduledAt: new Date(Date.now() - 1000).toISOString() };
+	await runOutboundQueueMessage(env, again, { final: false });
+	await runOutboundQueueMessage(env, again, { final: false });
+	assert.equal(messageRow(db, messageId).status, "sent");
+	assert.equal(fakes.smtp.messages.length, 1);
+});
+
+test("a given back mail keeps the time it was scheduled for", async (t) => {
+	const { queued, sendingNow } = await claimHeldByStuckSendNow(t, { scheduledIn: 3 * 3_600_000 });
+	assert.deepEqual(await sendingNow, { ok: false, reason: "held" });
+	assert.ok(Date.parse(queued[0].message.scheduledAt) > Date.now() + 2.9 * 3_600_000);
+	assert.ok(queued[0].options.delaySeconds > 2.9 * 3600);
+});
+
+test("a mail that cannot be queued again after Send now is failed at once, not said to be sent later", async (t) => {
+	const { env, db, fakes, messageId, sendingNow } = await claimHeldByStuckSendNow(t, { queueDown: true });
+	assert.match(await rejection(sendingNow), /cannot be reached right now/);
+	assert.deepEqual([messageRow(db, messageId).status, jobRow(db, messageId).status], ["failed", "failed"]);
+	assert.equal(fakes.smtp.messages.length, 0);
 	assert.deepEqual(await cancelQueuedSend(env, "owner", messageId), { ok: true, draftId: messageId });
 });
 

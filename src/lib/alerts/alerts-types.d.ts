@@ -3,6 +3,7 @@ export type AlertRuleId =
 	| "backup_incomplete"
 	| "outbound_failed"
 	| "outbound_stuck"
+	| "inbound_given_up"
 	| "webhook_exhausted"
 	| "relay_signature"
 	| "relay_signature_legacy"
@@ -18,6 +19,8 @@ export type AlertSnapshot = {
 	incompleteBackups?: string[];
 	outboundFailed: number;
 	outboundStuck: number;
+	/** Received messages given up on (`runInboundQueueMessage`). */
+	inboundGivenUp: number;
 	webhookExhausted: number;
 	webhookLastAttemptAt: number | null;
 	relaySignature: RelaySignatureState;

@@ -6,7 +6,9 @@ import { bundleModules } from "./support/modules-bundle.mjs";
 /**
  * The squeezed pictures of a table and the floor they get. What a mail looks like when drawn is measured in a real
  * browser (`e2e/134-inline-pictures.spec.ts`); here the layout is given: `data-drawn` is a picture's width with Kite's
- * `max-width`, `data-own` its width without it, and `data-cell` the width of a cell that does not grow with it.
+ * `max-width`, `data-own` its width without it, `data-after` its width once any picture of the mail is held, and
+ * `data-cell` the width of a cell that does not grow with it. The body's `data-scroll` is how far the mail scrolls
+ * with a picture held.
  */
 const { holdPictureWidths, UNCAPPED_ATTRIBUTE, buildEmailFrameDocument, buildPrintDocument } = await bundleModules(
 	"kite-picture-width-",
@@ -21,6 +23,12 @@ function mail(html) {
 	const { document } = new JSDOM(`<body>${html}</body>`).window;
 	const root = document.documentElement;
 	const uncapped = () => root.hasAttribute(UNCAPPED_ATTRIBUTE);
+	const isHeld = (image) => image.style.minWidth.startsWith("min(");
+	const page = { view: 720 };
+	Object.defineProperty(root, "clientWidth", { get: () => page.view });
+	Object.defineProperty(root, "scrollWidth", {
+		get: () => (images.some(isHeld) ? Number(document.body.dataset.scroll ?? page.view) : page.view),
+	});
 	const seen = { passes: 0, uncappedReads: 0 };
 	const setAttribute = root.setAttribute.bind(root);
 	root.setAttribute = (name, value) => {
@@ -29,14 +37,18 @@ function mail(html) {
 	};
 	const images = Array.from(document.images);
 	for (const image of images) {
-		const { drawn = "0", own = "120" } = image.dataset;
-		Object.defineProperty(image, "naturalWidth", { get: () => Number(image.dataset.natural ?? own) });
+		const size = () => ({ drawn: image.dataset.drawn ?? "0", own: image.dataset.own ?? "120" });
+		Object.defineProperty(image, "naturalWidth", { get: () => Number(image.dataset.natural ?? size().own) });
 		Object.defineProperty(image, "width", {
 			get: () => {
-				if (!uncapped()) return Number(drawn);
+				const { drawn, own } = size();
+				if (!uncapped()) {
+					if (!images.some(isHeld)) return Number(drawn);
+					return Number(image.dataset.after ?? (isHeld(image) ? own : drawn));
+				}
 				seen.uncappedReads += 1;
 				// Nothing is written while the layout without the `max-width` is being read.
-				assert.ok(images.every((other) => !other.style.minWidth.startsWith("min(")));
+				assert.ok(!images.some(isHeld));
 				return Number(own);
 			},
 		});
@@ -48,7 +60,7 @@ function mail(html) {
 		assert.equal(uncapped(), false);
 		return images.map((image) => image.style.minWidth);
 	};
-	return { images, seen, hold };
+	return { document, page, images, seen, hold };
 }
 
 const floors = (html) => mail(html).hold();
@@ -135,6 +147,44 @@ test("a mail whose cells span very many columns and rows is left as it is", () =
 	const page = spanning(11);
 	assert.deepEqual(page.hold(), [""]);
 	assert.equal(page.seen.passes, 0);
+});
+
+test("a spacer one pixel high is not held, which would draw it square", () => {
+	assert.deepEqual(floors(cells('<img width="20" height="1">', "Text")), [""]);
+});
+
+test("the holds are taken back where the mail would scroll further, and not tried again on the same layout", () => {
+	const page = mail(cells('<img data-own="600">', '<img data-own="24">'));
+	page.document.body.dataset.scroll = "900";
+	assert.deepEqual(page.hold(), ["", ""]);
+	assert.deepEqual(page.hold(), ["", ""]);
+	assert.equal(page.seen.passes, 1);
+	// Another view width is another layout: the holds follow the view, so they are tried there.
+	page.page.view = 1000;
+	assert.deepEqual(page.hold(), [held(600, 2), held(24, 2)]);
+});
+
+test("the holds are taken back where they would take away another picture", () => {
+	const beside = (drawn, after) =>
+		floors(cells('<img data-own="90">', `<img data-drawn="${drawn}" data-own="${drawn}" data-after="${after}">`))[0];
+	// Drawn 48 px or wider, it may lose about a third of its width.
+	assert.equal(beside(100, 64), "");
+	assert.notEqual(beside(100, 65), "");
+	// Drawn 12 px or wider, half.
+	assert.equal(beside(20, 9), "");
+	assert.notEqual(beside(20, 10), "");
+	// Narrower than that there was nothing to see.
+	assert.notEqual(beside(8, 0), "");
+});
+
+test("a picture that arrives is judged with the holds taken off, and the sender's minimum stays", () => {
+	const page = mail(cells('<img data-own="90">', '<img data-natural="0">', '<img width="120" style="min-width:10px">'));
+	const [first] = page.hold();
+	assert.notEqual(first, "");
+	// Beside the first one held, the picture that now arrives would be drawn far smaller than without that hold.
+	const late = page.images[1];
+	Object.assign(late.dataset, { natural: "400", drawn: "400", own: "400", after: "100" });
+	assert.deepEqual(page.hold(), ["", "", "10px"]);
 });
 
 test("the frame and print leave their max-width off while pictures are measured", () => {

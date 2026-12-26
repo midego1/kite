@@ -223,3 +223,69 @@ test("a slow remote picture does not leave the logo beside it squeezed", async (
 	await expect.poll(state).toBe("complete");
 	expect(errors).toEqual([]);
 });
+
+test("where holding a squeezed picture would harm the mail, the mail is drawn without it", async ({ page }) => {
+	await page.addInitScript(() => {
+		window.print = () => {};
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const api = await apiContext(STORAGE_STATE);
+	const token = uniqueToken("cid");
+	const subject = `Wide banner ${token}`;
+	const image = (name: string, alt: string, width: number, height: number) =>
+		`<img src="cid:${name}@${token}.test" width="${width}" height="${height}" alt="${alt}">`;
+	// Each banner is squeezed, and holding it at its width would take the logo away in the first table and shrink the
+	// photo in the second.
+	await deliverInbound(api, {
+		from: `"Noor de Wit" <noor@outside.test>`,
+		to: SUPPORT_ADDRESS,
+		subject,
+		html:
+			`<table width="600"><tr><td>${image("banner", "First banner", 600, 120)}</td><td width="100%"></td></tr>` +
+			`<tr><td>Tel</td><td>${image("logo", "Logo", 120, 60)}</td></tr></table>` +
+			`<table width="100%"><tr><td>${image("banner", "Second banner", 600, 120)}</td><td></td></tr>` +
+			`<tr><td>Tel</td><td width="100%">${image("photo", "Photo", 300, 150)}</td></tr></table>`,
+		related: true,
+		attachments: [
+			{ ...picture("banner.png", `banner@${token}.test`), content: png(600, 120) },
+			{ ...picture("logo.png", `logo@${token}.test`), content: png(120, 60) },
+			{ ...picture("photo.png", `photo@${token}.test`), content: png(300, 150) },
+		],
+	});
+	await api.dispose();
+
+	const sideways = () =>
+		page
+			.frameLocator(READER)
+			.locator("html")
+			.evaluate((root) => root.scrollWidth - root.clientWidth);
+	const loaded = () =>
+		page
+			.frameLocator(READER)
+			.locator("html")
+			.evaluate((root) => root.ownerDocument.readyState);
+	const unheld = () =>
+		page
+			.frameLocator(READER)
+			.locator("img")
+			.evaluateAll((images: HTMLImageElement[]) => images.every((picture) => !picture.style.minWidth));
+	const asDrawn = async (frame: string) => {
+		await expect.poll(() => size(page, frame, "Logo")).toBe("120x60");
+		expect(await size(page, frame, "Photo")).toBe("300x150");
+	};
+
+	await page.goto("/inbox");
+	await openMessage(page, subject);
+	await expect.poll(loaded).toBe("complete");
+	await asDrawn(READER);
+	await expect.poll(sideways).toBe(0);
+	expect(await unheld()).toBe(true);
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await asDrawn(READER);
+	await expect.poll(sideways).toBe(0);
+	expect(await unheld()).toBe(true);
+
+	await runPaletteCommand(page, "Print");
+	await asDrawn("#kite-print-frame");
+});

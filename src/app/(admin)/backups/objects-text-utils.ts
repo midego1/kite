@@ -42,7 +42,7 @@ const uncheckedText = (count: number) =>
 const withoutCopy = (backup: BackupItem) => Math.max(0, (backup.objectsFailed ?? 0) - backup.objectsKept);
 
 const keptText = (count: number) =>
-	`${mailFiles(count)} ${were(count)} found that the damaged list of this backup no longer names, but Kite cannot tell whether ${count === 1 ? "it is" : "they are"} right.`;
+	`${mailFiles(count)} ${were(count)} found in this backup, but Kite cannot tell whether ${count === 1 ? "it is" : "they are"} right.`;
 
 /** What a damaged list of files left behind, and what became of it. */
 function searchLines(backup: BackupItem): BackupLine[] {

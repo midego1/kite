@@ -398,6 +398,27 @@ test("a refused copy that still cannot be read is not written over", async (t) =
 	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
 });
 
+test("a refused copy whose original is gone is said to be found, not gone, and counts once it can be read", async (t) => {
+	const fixture = await lostFixture(t);
+	const { etags, headers, failing, row, listed, backUp, work, retry, restore, deleteMail } = fixture;
+	etags.backups = encrypted;
+	headers.backups = () => ({});
+	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	const original = fixture.stores.mail.get(FILE);
+	deleteMail(FILE);
+	failing.backups = never;
+	await work();
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	const view = await listed(id);
+	assert.deepEqual([view.completeness, view.objectsKept], ["incomplete", 1]);
+	fixture.stores.mail.clear();
+	assert.deepEqual((await restore(id)).sample, [{ key: FILE, why: "unverified" }]);
+	fixture.stores.mail.set(FILE, original);
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+});
+
 /** What a list can answer that is not one. */
 const NO_LIST = {
 	"answers 403": ({ failing }) => (failing.backups = (key) => !key && { status: 403, code: "AccessDenied" }),

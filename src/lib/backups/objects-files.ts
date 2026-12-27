@@ -14,8 +14,11 @@ const log = createLogger("backups");
 /** The refused copies as a step goes on. They are kept also when the step itself fails. */
 export type Ledger = { refused?: RefusedCopies };
 
-/** A file the backup holds: `unchecked` when nothing shows that its content is right, `changed` as in `Verdict`. */
-type Held = { size: number; unchecked?: boolean; changed?: boolean };
+/**
+ * A file the backup holds: `unchecked` when nothing shows that its content is right, `refused` when it was refused
+ * besides, so that it does not count, `changed` as in `Verdict`.
+ */
+type Held = { size: number; unchecked?: boolean; refused?: boolean; changed?: boolean };
 
 /** What the look at an earlier copy leads to: it counts, or (null) the file is copied again. */
 async function settleExisting(
@@ -55,8 +58,7 @@ async function copyFrom(
 /**
  * Copies one file into the backup, or answers null when it is really gone. Throws when it could not be read or written,
  * `StorageOutOfReachError` when a store it may be in is out of reach. What an earlier try copied counts when the file
- * itself is gone or cannot be looked at: as good only when its checksum shows it, else as `unchecked`, and not at all
- * when it was refused.
+ * itself is gone or cannot be looked at: as good only when its checksum shows it, else as `unchecked`, or as `refused`.
  */
 async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger: Ledger): Promise<Held | null> {
 	const copyKey = backupObjectCopyKey(prefix, key);
@@ -69,7 +71,7 @@ async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger:
 		if (!copy) return null;
 		const { size } = copy.head;
 		if (await isProven(copy, copyKey)) return { size };
-		return isRefusedCopy(ledger.refused, key, false) ? null : { size, unchecked: true };
+		return { size, unchecked: true, refused: isRefusedCopy(ledger.refused, key, false) };
 	};
 	let seen = false;
 	const copy = async () => {
@@ -83,14 +85,15 @@ async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger:
 	} catch (error) {
 		if (error instanceof RefusedCopyError && !error.removed) ledger.refused = refuseCopy(ledger.refused, key);
 		const left = seen ? null : await held().catch(() => null);
-		if (!left) throw error;
+		if (!left || left.refused) throw error;
 		return accepted(left);
 	}
 }
 
 /** Adds what became of one file to the part. `found` for a copy that no list names, which counts only when checked. */
 function record(part: Required<BackupObjectsManifestPart>, key: string, held: Held | null, found: boolean): void {
-	if (found && (!held || held.unchecked)) part.kept.push(key);
+	// A refused copy whose original is gone is all there is left of the file, so it is not said to be gone.
+	if (held?.refused || (found && (!held || held.unchecked))) part.kept.push(key);
 	else if (!held) part.missing.push(key);
 	else {
 		part.objects.push({ key, size: held.size });

@@ -590,3 +590,145 @@ test("only a real checksum is written on a copy, and a restored file does not ca
 		});
 	}
 });
+
+// A copy without a checksum that is not its original: which of the two is wrong is not known, so the copy stays.
+
+/** Bytes of the same length that are not the mail. */
+const WRONG = "raw mail X";
+/** What the original's store does from the moment of Retry on. */
+const BAD_ORIGINALS = {
+	"the original went bad on disk": ({ stores }) => stores.mail.set(FILE, encode(WRONG)),
+	"the original was replaced, as its store proves": ({ stores, etags }) => {
+		etags.mail = md5;
+		stores.mail.set(FILE, encode(WRONG));
+	},
+	"the original is shorter now": ({ stores }) => stores.mail.set(FILE, encode("raw")),
+	"reads of the original come back changed for 20 minutes": ({ stores, originals, etags }) => {
+		const until = Date.now() + 20 * MINUTE;
+		const { get } = stores.mail;
+		const told = etags.mail;
+		stores.mail.get = (key) => (key === FILE && Date.now() < until ? encode(WRONG) : get.call(stores.mail, key));
+		// The store does not notice: it still tells the checksum of what was once written.
+		etags.mail = (bytes) => told(text(bytes) === WRONG ? originals.get(FILE) : bytes);
+	},
+};
+/** Why a copy has no checksum. */
+const WITHOUT_CHECKSUM = {
+	"made before Kite noted one": ({ headers, etags }) => {
+		headers.backups = () => ({});
+		// No hash of the content, or the two stores would show without a read that nothing is wrong with the copy.
+		etags.backups = (bytes) => `${md5(bytes)}-1`;
+	},
+	"of an original uploaded in parts": ({ etags }) => (etags.mail = (bytes) => `${md5(bytes)}-2`),
+};
+for (const [made, prepare] of Object.entries(WITHOUT_CHECKSUM))
+	for (const [name, spoil] of Object.entries(BAD_ORIGINALS))
+		test(`a copy ${made}, and ${name}: the copy stays, comes back, and the backup is not called complete`, async (t) => {
+			const fixture = await lostFixture(t);
+			const { stores, originals, row, listed, retry, restore, copyOf } = fixture;
+			prepare(fixture);
+			const id = await damagedBackup(fixture);
+			const { get } = stores.mail;
+			spoil(fixture);
+			for (let again = 0; again < 2; again++) {
+				await retry(id);
+				assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)), "not written over");
+				assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+				// Reads that are right again settle it; anything else stays not known.
+				if (!name.startsWith("reads"))
+					assert.deepEqual([(await listed(id)).completeness, (await listed(id)).objectsUnchecked], ["unknown", 1]);
+			}
+			stores.mail.get = get;
+			stores.mail.clear();
+			const result = await restore(id);
+			assert.deepEqual([result.restored, result.failed], [FILES, 0]);
+			for (const [key, bytes] of originals) assert.equal(text(stores.mail.get(key)), text(bytes), key);
+		});
+
+/** Makes the copy shorter than it was written. */
+const tear = ({ stores, copyOf }, id) => stores.backups.set(copyOf(id, FILE), encode("raw"));
+
+test("a copy that is shorter than its list says is torn: it is copied again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, headers, failing, originals, row, listed, backUp, retry, damage, copyOf } = fixture;
+	headers.backups = () => ({});
+	failing.mail = (key) => key === rawKey(44);
+	const id = await backUp();
+	failing.mail = never;
+	// The list is made again because of another part; the one that names the size of this file can be read.
+	damage(id, rawKey(30));
+	tear(fixture, id);
+	await retry(id);
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal((await listed(id)).completeness, "complete");
+});
+
+test("a shorter copy whose size is written down nowhere stays, and is not called right", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, headers, row, listed, retry, copyOf } = fixture;
+	headers.backups = () => ({});
+	const id = await damagedBackup(fixture);
+	tear(fixture, id);
+	await retry(id);
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw");
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.deepEqual([(await listed(id)).completeness, (await listed(id)).objectsUnchecked], ["unknown", 1]);
+});
+
+for (const [name, original, expected] of [
+	["the original matches it: the copy is the bad one and is made again", null, "raw mail 7"],
+	["the original does not match it either: nothing is written over", "raw mail 9", WRONG],
+])
+	test(`a copy that contradicts its own checksum, and ${name}`, async (t) => {
+		const fixture = await lostFixture(t);
+		const { stores, headers, listed, retry, copyOf } = fixture;
+		const checksum = { "x-amz-meta-kite-md5": md5(encode("raw mail 7")) };
+		const id = await damagedBackup(fixture);
+		headers.backups = (metadata) => ({ ...metadata, ...checksum });
+		stores.backups.set(copyOf(id, FILE), encode(WRONG));
+		if (original) stores.mail.set(FILE, encode(original));
+		await retry(id);
+		assert.equal(text(stores.backups.get(copyOf(id, FILE))), expected);
+		assert.equal((await listed(id)).objectsUnchecked, original ? 1 : 0);
+	});
+
+test("a refused copy without a checksum that is not its original is not written over and does not count", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, etags, failing, row, listed, backUp, work, copyOf } = fixture;
+	etags.mail = encrypted;
+	fixture.headers.mail = withKms;
+	etags.backups = md5;
+	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	failing.backups = never;
+	assert.deepEqual(fixture.cursor(id).refused, [FILE]);
+	stores.mail.set(FILE, encode(WRONG));
+	await work();
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.equal((await listed(id)).completeness, "incomplete");
+});
+
+for (const [name, empties, expected] of [
+	["is followed by the rest", 2, ["complete", 1, false]],
+	["never ends", Infinity, ["incomplete", 0, true]],
+])
+	test(`an empty page of the folder that says there is more, and ${name}: it is not the end`, async (t) => {
+		const fixture = await lostFixture(t);
+		const { listed, retry, deleteMail } = fixture;
+		const id = await damagedBackup(fixture);
+		deleteMail(FILE);
+		const real = globalThis.fetch;
+		let left = empties;
+		t.mock.method(globalThis, "fetch", async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (!url.searchParams.get("prefix")?.endsWith("/files/") || left-- <= 0) return real(input, init);
+			return new Response(
+				`<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>${left}</NextContinuationToken></ListBucketResult>`,
+			);
+		});
+		await retry(id);
+		const view = await listed(id);
+		assert.deepEqual([view.completeness, view.objectsRecovered, view.objectsSearchUnfinished], expected);
+	});

@@ -32,7 +32,7 @@ const unknownText = (count: number) =>
 	`${mailFiles(count)} ${were(count)} not found. When this backup was made, Kite could not yet tell files that are gone from files it could not reach.`;
 
 const uncheckedText = (count: number) =>
-	`${mailFiles(count)} in this backup could not be compared with the original yet, so Kite does not know whether ${count === 1 ? "it is" : "they are"} right.`;
+	`${mailFiles(count)} in this backup could not be compared with the original yet or ${count === 1 ? "differs" : "differ"} from it, so Kite does not know whether ${count === 1 ? "it is" : "they are"} right.`;
 
 /** Files without any copy: a copy that was found and cannot be checked counts as failed too, and is said apart. */
 const withoutCopy = (backup: BackupItem) => Math.max(0, (backup.objectsFailed ?? 0) - backup.objectsKept);
@@ -51,7 +51,7 @@ function searchLines(backup: BackupItem): BackupLine[] {
 		});
 	if (kept)
 		lines.push({
-			text: `Incomplete: ${keptText(kept)} ${kept === 1 ? "It stays" : "They stay"} with the backup and ${are(kept)} not used for a restore. Retry copying checks again.`,
+			text: `Incomplete: ${keptText(kept)} ${kept === 1 ? "It stays" : "They stay"} with the backup and ${are(kept)} not used for a restore. For a complete backup, make a new one.`,
 			tone: "warning",
 		});
 	if (unfinished)
@@ -78,7 +78,8 @@ function shortfall(backup: BackupItem): BackupLine[] {
 			tone: "error",
 		});
 	const { objectsUnchecked: unchecked, objectsChanged: changed } = backup;
-	if (unchecked) lines.push({ text: `${uncheckedText(unchecked)} Retry copying to check.`, tone: "warning" });
+	if (unchecked)
+		lines.push({ text: `${uncheckedText(unchecked)} Retry copying to check, or make a new backup.`, tone: "warning" });
 	if (changed)
 		lines.push({
 			text: `${mailFiles(changed)} ${changed === 1 ? "has" : "have"} changed since this backup was made. The backup keeps ${changed === 1 ? "it" : "them"} as ${changed === 1 ? "it was" : "they were"}.`,

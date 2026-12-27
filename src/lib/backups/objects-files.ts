@@ -11,8 +11,15 @@ import { copyVerified, findObject, RefusedCopyError } from "./objects-store";
 
 const log = createLogger("backups");
 
-/** The refused copies as a step goes on. They are kept also when the step itself fails. */
-export type Ledger = { refused?: RefusedCopies };
+/** What a step finds out about copies as it goes on. It is kept also when the step itself fails. */
+export type Ledger = {
+	refused?: RefusedCopies;
+	/** While a list is made again: `BackupObjectsCopyRun["oddSizes"]`. */
+	oddSizes?: Record<string, number | null>;
+};
+
+/** More copies of another size than this are left as they are, not checked. */
+const MAX_ODD_SIZES = 100;
 
 /**
  * A file the backup holds: `unchecked` when nothing shows that its content is right, `refused` when it was refused
@@ -20,25 +27,30 @@ export type Ledger = { refused?: RefusedCopies };
  */
 type Held = { size: number; unchecked?: boolean; refused?: boolean; changed?: boolean };
 
-/** What the look at an earlier copy leads to: it counts, or (null) the file is copied again. */
+/**
+ * What the look at an earlier copy leads to: it counts, or (null) the file is copied again, which writes over it. That
+ * happens only to a copy that is certain to be the bad one: it may be the last good one there is of this mail.
+ */
 async function settleExisting(
 	source: FoundObject,
 	key: string,
 	copy: FoundObject,
 	copyKey: string,
 	ledger: Ledger,
+	recorded: number | undefined,
 ): Promise<Held | null> {
-	const verdict = await judgeCopy(source, key, copy, copyKey);
+	const { oddSizes } = ledger;
+	const verdict = await judgeCopy(source, key, copy, copyKey, oddSizes?.[key] ?? recorded);
 	if (verdict === "same" || verdict === "changed") return { size: copy.head.size, changed: verdict === "changed" };
-	if (verdict === "differs") {
+	if (verdict === "bad") {
 		// Remembered first: when copying it again fails, what lies there must not count.
 		ledger.refused = refuseCopy(ledger.refused, key);
 		return null;
 	}
-	if (!isRefusedCopy(ledger.refused, key, false) && copy.head.size === source.head.size)
-		return { size: copy.head.size, unchecked: true };
-	// It may be the file as it was when the backup was made, so it is not written over before both were read.
-	throw new Error("The copy in the backup could not be compared with its original");
+	if (copy.head.size !== source.head.size && oddSizes && Object.keys(oddSizes).length < MAX_ODD_SIZES)
+		oddSizes[key] ??= null;
+	if (!isRefusedCopy(ledger.refused, key, false)) return { size: copy.head.size, unchecked: true };
+	throw new Error("Nothing shows whether the refused copy in the backup or its original is right");
 }
 
 async function copyFrom(
@@ -47,9 +59,10 @@ async function copyFrom(
 	target: ObjectStore,
 	copyKey: string,
 	ledger: Ledger,
+	recorded: number | undefined,
 ): Promise<Held | null> {
 	const head = await target.bucket.head(copyKey);
-	const settled = head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger));
+	const settled = head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger, recorded));
 	if (settled) return settled;
 	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
 	return size === null ? null : { size };
@@ -60,7 +73,13 @@ async function copyFrom(
  * `StorageOutOfReachError` when a store it may be in is out of reach. What an earlier try copied counts when the file
  * itself is gone or cannot be looked at: as good only when its checksum shows it, else as `unchecked`, or as `refused`.
  */
-async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger: Ledger): Promise<Held | null> {
+async function copyFile(
+	env: CloudflareEnv,
+	prefix: string,
+	key: string,
+	ledger: Ledger,
+	recorded: number | undefined,
+): Promise<Held | null> {
 	const copyKey = backupObjectCopyKey(prefix, key);
 	const accepted = (held: Held | null) => {
 		if (held && !held.unchecked) ledger.refused = acceptCopy(ledger.refused, key);
@@ -78,7 +97,7 @@ async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger:
 		const source = await findObject(env, key);
 		if (!source) return null;
 		seen = true;
-		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger);
+		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger, recorded);
 	};
 	try {
 		return accepted((await foundOrGone(env, key, copy)) ?? (await held()));
@@ -106,14 +125,15 @@ function record(part: Required<BackupObjectsManifestPart>, key: string, held: He
  * Copies one batch. A copy that is already there and has the bytes of its original is not made again, a key named
  * twice is copied once, and an object that cannot be read, reached or written is recorded as failed while the rest of
  * the batch goes on. `rest` are the keys left when the batch reached its size. `found` are files of which only a copy
- * is known, that no list names: one that cannot be shown to be right is recorded as `kept`.
+ * is known, that no list names: one that cannot be shown to be right is recorded as `kept`. `sizes` are those the list
+ * gives files it already names.
  */
 export async function copyBatch(
 	env: CloudflareEnv,
 	prefix: string,
 	items: { id: string; key: string }[],
 	ledger: Ledger,
-	found: ReadonlySet<string> = new Set(),
+	{ found = new Set(), sizes }: { found?: ReadonlySet<string>; sizes?: ReadonlyMap<string, number> } = {},
 ) {
 	const part = {
 		objects: [],
@@ -133,7 +153,7 @@ export async function copyBatch(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		try {
-			const held = await copyFile(env, prefix, key, ledger);
+			const held = await copyFile(env, prefix, key, ledger, sizes?.get(key));
 			record(part, key, held, found.has(key));
 			bytes += held?.size ?? 0;
 		} catch (error) {

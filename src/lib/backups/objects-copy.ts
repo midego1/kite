@@ -99,6 +99,7 @@ async function walkStep(
 	ledger: Ledger,
 	fresh: boolean,
 ): Promise<Progress> {
+	if (run.rebuild) ledger.oddSizes ??= {};
 	const page = await readPage(env, run);
 	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger);
 	if (namesFiles(part))
@@ -149,7 +150,14 @@ async function againStep(
 		// Before refused copies were remembered, a file that failed may have left one behind.
 		if (again.recheck) for (const key of failed) if (!looked.has(key)) ledger.refused = refuseCopy(ledger.refused, key);
 		const items = wanted.map((key) => ({ id: key, key }));
-		const { part: copied, handled, rest } = await copyBatch(env, prefix, items, ledger, new Set(kept));
+		const {
+			part: copied,
+			handled,
+			rest,
+		} = await copyBatch(env, prefix, items, ledger, {
+			found: new Set(kept),
+			sizes: new Map(part.objects.map(({ key, size }) => [key, size])),
+		});
 		const next = joinParts(
 			filterPart(part, (key) => !handled.has(key)),
 			copied,
@@ -193,7 +201,7 @@ async function nextStep(
 	const progress = await (run.again
 		? againStep(env, run, prefix, ledger)
 		: run.rebuild?.walked
-			? mergeStep(env, run, prefix)
+			? mergeStep(env, run, prefix, ledger)
 			: walkStep(env, run, prefix, ledger, fresh));
 	// The list is made again and usable; `again` stays, for an older release that knows of no search.
 	const after = progress.next.search ? { ...progress, done: false } : afterPass(progress);
@@ -236,7 +244,7 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	if (!backup?.objectsPrefix) return false;
 	const run = await claimStep<BackupObjectsCopyRun>(env, backup, message, { run: "copy", status: "copying" });
 	if (!run) return false;
-	const ledger: Ledger = { refused: run.refused };
+	const ledger: Ledger = { refused: run.refused, oddSizes: run.oddSizes };
 	const { next: after, done, delaySeconds, error } = await nextStepOrWait(env, backup, run, ledger);
 	const next = { ...after, ...ledger };
 	const status = error ? "failed" : done ? "completed" : "copying";

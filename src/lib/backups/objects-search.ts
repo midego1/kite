@@ -2,6 +2,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { unusableTargets } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import type { KiteBucket } from "@/lib/storage/types";
 import { copyBatch, type Ledger } from "./objects-files";
 import { keyOf, namedInDatabase } from "./objects-rebuild";
 import type { BackupObjectsCopyRun, BackupObjectsSearch } from "./objects-types";
@@ -24,6 +25,19 @@ const LISTS_PER_MESSAGE = 5;
 /** Files looked for in the parts at once: all parts are read for each such group, and the backup's row holds it. */
 const KEYS_AT_ONCE = 500;
 
+/** Empty pages in a row that say there is more; past that the folder counts as one that cannot be read. */
+const MAX_EMPTY_PAGES = 20;
+
+/** The next page that has files, or the last one. A store may answer an empty page before the end. */
+async function nextPage(bucket: KiteBucket, prefix: string, startAfter: string | undefined) {
+	let page = await bucket.list!({ prefix, limit: LISTED_AT_ONCE, startAfter });
+	for (let empty = 1; page.truncated && !page.objects.length; empty++) {
+		if (!page.cursor || empty >= MAX_EMPTY_PAGES) throw new StorageOutOfReachError();
+		page = await bucket.list!({ prefix, limit: LISTED_AT_ONCE, cursor: page.cursor });
+	}
+	return page;
+}
+
 /** Collects files that have a copy in the folder and are not named by the database. */
 async function listStep(
 	env: CloudflareEnv,
@@ -39,7 +53,7 @@ async function listStep(
 	for (let lists = 0; left.length && keys.length < KEYS_AT_ONCE && lists < LISTS_PER_MESSAGE; lists++) {
 		const store = storage.store(left[0]!);
 		if (!store?.bucket.list) throw new StorageOutOfReachError();
-		const page = await store.bucket.list({ prefix: folder, limit: LISTED_AT_ONCE, startAfter: after });
+		const page = await nextPage(store.bucket, folder, after);
 		const files = page.objects.map((object) => object.key.slice(folder.length)).filter(isRestorableKey);
 		const named = files.length ? await namedInDatabase(env, files) : new Set<string>();
 		for (const key of files) if (!named.has(key) && !keys.includes(key)) keys.push(key);
@@ -77,7 +91,7 @@ async function settleStep(
 	const search = run.search!;
 	const batch = search.keys.slice(0, OBJECTS_BATCH_SIZE);
 	const items = batch.map((key) => ({ id: key, key }));
-	const { part, handled } = await copyBatch(env, prefix, items, ledger, new Set(batch));
+	const { part, handled } = await copyBatch(env, prefix, items, ledger, { found: new Set(batch) });
 	await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part);
 	const keys = search.keys.filter((key) => !handled.has(key));
 	const next = addPart(run, part);

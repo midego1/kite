@@ -130,6 +130,11 @@ export type BackupObjectsCopyRun = RunBase &
 		/** How often in a row the step could not write or read the manifest. */
 		waits?: number;
 		rebuild?: BackupObjectsRebuild;
+		/**
+		 * Met while the list was made again: copies of another size than their original, with the size the old list gives
+		 * the file (null as long as it is not known). It tells a torn copy from an original that went bad.
+		 */
+		oddSizes?: Record<string, number | null>;
 		/** This retry has rebuilt the list already. */
 		rebuilt?: true;
 		source: BackupObjectSource;

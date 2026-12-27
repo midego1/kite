@@ -118,7 +118,7 @@ test("copies that were not checked, changed since or found again are said, each 
 	assert.equal(badge(unchecked), "completed");
 	assert.deepEqual(lines({ ...unchecked, objectsMissing: 1 }), [
 		HOLDS,
-		"warning: 3 mail files in this backup could not be compared with the original yet, so Kite does not know whether they are right. Retry copying to check.",
+		"warning: 3 mail files in this backup could not be compared with the original yet or differ from it, so Kite does not know whether they are right. Retry copying to check, or make a new backup.",
 		"neutral: 1 mail file was already gone from storage when this backup was made.",
 	]);
 	assert.deepEqual(lines({ objectsChanged: 1 }), [
@@ -136,7 +136,10 @@ test("copies that were not checked, changed since or found again are said, each 
 		found[2],
 		/^neutral: .* Kite found 2 mail files it no longer named, checked them and uses them again\.$/,
 	);
-	assert.match(found[3], /^warning: Incomplete: 1 mail file was found .* It stays with the backup and is not used/);
+	assert.match(
+		found[3],
+		/^warning: Incomplete: 1 mail file was found .* It stays with the backup and is not used for a restore\. For a complete backup, make a new one\.$/,
+	);
 	assert.equal(lines({ ...kept, objectsFailed: 1 }).length, 3);
 	const files = { copy: [{ id: "0", why: "unverified", name: "plan.pdf" }], restore: [] };
 	const warning = lib.restoreWarning(backup({ ...kept, objectsFailed: 1 }), files);

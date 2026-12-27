@@ -97,25 +97,35 @@ function sameByEtag(one: R2Object, other: R2Object): boolean {
 
 /**
  * `same`: the bytes of the original. `changed`: what the original held when it was copied, and it holds something else
- * now. `differs`: other bytes, both read. `unknown`: one of the two could not be read.
+ * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unknown`: anything else, also when
+ * both were read and differ: without a checksum on the copy nobody can tell which of the two is right.
  */
-export type Verdict = "same" | "changed" | "differs" | "unknown";
+export type Verdict = "same" | "changed" | "bad" | "unknown";
 
-/** Compares a copy with its original, by content. It reads both, unless their stores tell a checksum of each. */
+/**
+ * Compares a copy with its original, by content. It reads both, unless their stores tell a checksum of each. `recorded`
+ * is the size the list of the backup gives the file: when the original still has it and the copy does not, the copy is
+ * torn. A copy that contradicts its own checksum is bad only while the original matches that checksum.
+ */
 export async function judgeCopy(
 	source: FoundObject,
 	key: string,
 	copy: FoundObject,
 	copyKey: string,
+	recorded?: number | null,
 ): Promise<Verdict> {
 	const sameSize = source.head.size === copy.head.size;
 	if (sameSize && sameByEtag(source.head, copy.head)) return "same";
 	const stated = statedMd5(copy.head);
 	const held = await digestOf(copy, copyKey);
 	const proven = !!held && held.md5 === stated;
-	if (!sameSize) return proven ? "changed" : held ? "differs" : "unknown";
-	const original = held && (await digestOf(source, key));
+	if (!sameSize) {
+		if (proven) return "changed";
+		if (source.head.size === recorded) return "bad";
+	}
+	const original = held && (sameSize || stated) ? await digestOf(source, key) : null;
 	if (!original) return proven ? "same" : "unknown";
-	if (original.sha256 === held.sha256) return "same";
-	return proven ? "changed" : "differs";
+	if (original.sha256 === held!.sha256) return "same";
+	if (proven) return "changed";
+	return original.md5 === stated ? "bad" : "unknown";
 }

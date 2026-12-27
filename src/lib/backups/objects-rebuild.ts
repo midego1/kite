@@ -1,5 +1,6 @@
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import type { BackupObjectsCopyRun, BackupObjectsManifestPart } from "./objects-types";
+import type { Ledger } from "./objects-files";
 import { addPart, backupObjectsManifestPartKey, filesOf, filterPart, moveCopyRun, startAgain } from "./objects-utils";
 import {
 	beforeBodyColumn,
@@ -62,6 +63,7 @@ export async function mergeStep(
 	env: CloudflareEnv,
 	run: BackupObjectsCopyRun,
 	prefix: string,
+	{ oddSizes }: Ledger,
 ): Promise<{ next: BackupObjectsCopyRun; done: boolean }> {
 	const { parts, tries, exact } = run.rebuild!;
 	let next = run;
@@ -73,6 +75,7 @@ export async function mergeStep(
 			throw error;
 		});
 		const left = part ? await onlyHere(env, part) : { objects: [], missing: [], failed: [], unread: [] };
+		if (oddSizes) for (const { key, size } of part?.objects ?? []) if (oddSizes[key] === null) oddSizes[key] = size;
 		const { unread, ...kept } = left;
 		const written: BackupObjectsManifestPart = { ...kept, objects: [...kept.objects, ...(unread as never[])] };
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, number), written);

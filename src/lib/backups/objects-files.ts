@@ -2,7 +2,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import { forBackup, isProven, judgeCopy, statedMd5, type FoundObject } from "./objects-check";
+import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
 import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
 import { acceptCopy, backupObjectCopyKey, isRefusedCopy, OBJECTS_BATCH_BYTES, refuseCopy } from "./objects-utils";
 import { copyVerified, findObject, RefusedCopyError } from "./objects-store";
@@ -32,11 +32,10 @@ async function settleExisting(
 		ledger.refused = refuseCopy(ledger.refused, key);
 		return null;
 	}
-	if (isRefusedCopy(ledger.refused, key, false)) return null;
-	if (copy.head.size === source.head.size) return { size: copy.head.size, unchecked: true };
-	// It may be the file as it was when the backup was made, so it is not written over before it was read.
-	if (statedMd5(copy.head)) throw new Error("The copy in the backup could not be read");
-	return null;
+	if (!isRefusedCopy(ledger.refused, key, false) && copy.head.size === source.head.size)
+		return { size: copy.head.size, unchecked: true };
+	// It may be the file as it was when the backup was made, so it is not written over before both were read.
+	throw new Error("The copy in the backup could not be compared with its original");
 }
 
 async function copyFrom(

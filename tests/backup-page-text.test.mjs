@@ -138,7 +138,7 @@ test("copies that were not checked, changed since or found again are said, each 
 	const files = { copy: [{ id: "0", why: "unverified", name: "plan.pdf" }], restore: [] };
 	const warning = lib.restoreWarning(backup({ ...kept, objectsFailed: 1 }), files);
 	assert.match(warning, /^1 mail file was found .* A restore does not use it\.\n• plan\.pdf$/);
-	assert.match(lines({ objectsSearchUnfinished: true })[1], /^warning: .* could not search the backup to its end/);
+	assert.match(lines({ objectsSearchUnfinished: true })[1], /^warning: .* could not finish making it again/);
 	assert.match(
 		lib.restoreWarning(backup(unchecked), null),
 		/^3 mail files .* says how many it put back without a check/,

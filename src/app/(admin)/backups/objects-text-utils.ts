@@ -32,7 +32,8 @@ const unknownText = (count: number) =>
 	`${mailFiles(count)} ${were(count)} not found. When this backup was made, Kite could not yet tell files that are gone from files it could not reach.`;
 
 /** Not known because files were not found, rather than because copies were not checked. */
-const missingUnknown = (backup: BackupItem) => backup.completeness === "unknown" && !backup.objectsUnchecked;
+const missingUnknown = (backup: BackupItem) =>
+	backup.completeness === "unknown" && !backup.objectsUnchecked && !backup.objectsSearchUnfinished;
 
 const uncheckedText = (count: number) =>
 	`${mailFiles(count)} in this backup could not be compared with the original yet, so Kite does not know whether ${count === 1 ? "it is" : "they are"} right.`;
@@ -59,7 +60,7 @@ function searchLines(backup: BackupItem): BackupLine[] {
 		});
 	if (unfinished)
 		lines.push({
-			text: "The list of this backup was damaged, and Kite could not search the backup to its end for files it no longer names.",
+			text: "The list of this backup was damaged, and Kite could not finish making it again, so it may hold files it does not name. Retry copying goes on with it.",
 			tone: "warning",
 		});
 	return lines;

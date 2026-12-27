@@ -166,6 +166,8 @@ export function parseLastModified(value: string | null | undefined, now = Date.n
 export type ListedObject = { key: string; size: number; etag: string; uploaded: Date };
 
 export function parseListObjects(xml: string): { objects: ListedObject[]; truncated: boolean; cursor?: string } {
+	// An error document or a page of something in between names no files, which is not the same as holding none.
+	if (!/<ListBucketResult[\s>/]/.test(xml)) throw new Error("The storage did not answer with a list of files");
 	const objects = xmlBlocks(xml, "Contents").map((block) => ({
 		key: xmlTag(block, "Key") ?? "",
 		size: Number(xmlTag(block, "Size") ?? 0),

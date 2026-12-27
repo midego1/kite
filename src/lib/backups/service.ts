@@ -12,6 +12,8 @@ import type { BackupObjectsRestoreResult, BackupObjectsView } from "./objects-ty
 import {
 	backupCompleteness,
 	copyMark,
+	endSearch,
+	isListUnfinished,
 	isObjectsRunActive,
 	isStaleObjectsRun,
 	isTryingAgain,
@@ -67,7 +69,7 @@ export async function listBackups(env: CloudflareEnv) {
 				objectsChanged: mark.changed ?? 0,
 				objectsRecovered: mark.recovered ?? 0,
 				objectsKept: mark.kept ?? 0,
-				objectsSearchUnfinished: !!mark.searchUnfinished,
+				objectsSearchUnfinished: isListUnfinished(mark),
 				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
 				kept: kept.get(row.id) ?? null,
 			};
@@ -123,18 +125,21 @@ async function failStaleObjectRuns(env: CloudflareEnv, now: Date): Promise<numbe
 		const run = parseObjectsRun(backup.objectsCursor);
 		const result = run?.run === "restore" ? restoreResult(run, now, true) : null;
 		const failed = backup.objectsStatus === "copying" && !isTryingAgain(backup);
+		const cursor = backup.objectsCursor;
+		const ended = run?.run === "copy" && run.search ? endSearch(run) : null;
 		await env.DB.prepare(
 			`UPDATE backups SET objects_status = ?, error = coalesce(?, error), objects_restore = coalesce(?, objects_restore),
-			 objects_updated_at = ? WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
+			 objects_updated_at = ?, objects_cursor = ? WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
 		)
 			.bind(
 				failed ? "failed" : "completed",
 				failed ? STALE_OBJECTS_ERROR : null,
 				result ? JSON.stringify(result) : null,
 				Math.floor(now.getTime() / 1000),
+				ended ? JSON.stringify(ended) : cursor,
 				backup.id,
 				backup.objectsStatus,
-				backup.objectsCursor ?? "",
+				cursor ?? "",
 			)
 			.run();
 	}

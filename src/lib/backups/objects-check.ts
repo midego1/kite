@@ -20,7 +20,7 @@ function contentMd5(head: Described): string | null {
 }
 
 /** What the copy's own source said of its content; null for a copy from before this, or a store that drops it. */
-export function statedMd5(head: Described): string | null {
+function statedMd5(head: Described): string | null {
 	const stated = head.customMetadata?.[CHECKSUM_METADATA];
 	return stated && /^[0-9a-f]{32}$/.test(stated) ? stated : null;
 }

@@ -363,6 +363,88 @@ test("a restore that meets a damaged list makes Retry possible, and then everyth
 	for (const [key, bytes] of originals) assert.equal(text(stores.mail.get(key)), text(bytes));
 });
 
+test("a refused copy stays refused while the list is made again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, altering, failing, down, row, listed, backUp, retry, restore, damage, cursor } = fixture;
+	altering.backups = (key) => key.endsWith(FILE);
+	failing.backups = (_key, method) => method === "DELETE";
+	fixture.headers.backups = () => ({});
+	const id = await backUp();
+	assert.deepEqual(cursor(id).refused, [FILE]);
+	damage(id, rawKey(30));
+	await restore(id);
+	down.mail = always;
+	await retry(id);
+	assert.deepEqual(cursor(id).refused, [FILE]);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.equal((await listed(id)).completeness, "incomplete");
+	down.mail = never;
+	stores.mail.clear();
+	const result = await restore(id);
+	assert.deepEqual([result.restored, stores.mail.has(FILE)], [FILES - 1, false]);
+});
+
+test("a refused copy that still cannot be read is not written over", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, etags, failing, requests, row, backUp, work, copyOf } = fixture;
+	etags.backups = encrypted;
+	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	stores.mail.set(FILE, encode("raw mail 8"));
+	requests.length = 0;
+	await work();
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.ok(!requests.some((request) => /(PUT|DELETE) .*\/files\//.test(request)));
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+});
+
+/** What a list can answer that is not one. */
+const NO_LIST = {
+	"answers 403": ({ failing }) => (failing.backups = (key) => !key && { status: 403, code: "AccessDenied" }),
+	"answers something else": ({ failing }) => (failing.backups = (key) => !key && { status: 200, code: "Busy" }),
+};
+for (const [name, refuse] of Object.entries(NO_LIST))
+	test(`a folder that ${name} while new mail fills the count: not known, and Retry goes on`, async (t) => {
+		const fixture = await lostFixture(t);
+		const { db, stores, failing, row, listed, retry, deleteMail } = fixture;
+		const id = await damagedBackup(fixture);
+		deleteMail(FILE);
+		const added = rawKey(90);
+		stores.mail.set(added, encode("new"));
+		db.db.exec(
+			`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, raw_r2_key, created_at) VALUES ('new', 'owner', 'mailbox-a', 'inbound', 'a@outside.test', 'alex@example.com', 'New', 'Hello', 'received', '${added}', 1)`,
+		);
+		refuse(fixture);
+		await retry(id);
+		assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+		const view = await listed(id);
+		assert.deepEqual([view.completeness, view.objectsSearchUnfinished], ["unknown", true]);
+		failing.backups = never;
+		assert.equal(await retry(id), true);
+		const after = await listed(id);
+		assert.deepEqual(
+			[after.completeness, after.objectsRecovered, after.objectsCount, after.objectsSearchUnfinished],
+			["complete", 1, FILES + 1, false],
+		);
+	});
+
+test("a search whose message is lost ends after a while and says so", async (t) => {
+	const fixture = await lostFixture(t);
+	const { env, queue, failing, setTime, listed, retry, deleteMail, cursor } = fixture;
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE);
+	await lib.retryBackupObjectsCopy(env, id);
+	while (!cursor(id).search) await lib.processBackupObjectsMessage(env, queue.shift().body);
+	queue.length = 0;
+	setTime(Date.now() + 40 * MINUTE);
+	await lib.failStaleBackups(env, new Date());
+	const view = await listed(id);
+	assert.deepEqual([view.objectsStatus, view.objectsSearchUnfinished], ["completed", true]);
+	failing.mail = never;
+	await retry(id);
+	assert.equal((await listed(id)).completeness, "complete");
+});
+
 test("a normal backup costs no list, no extra read and no question more", async (t) => {
 	const { requests, backUp } = await lostFixture(t);
 	await backUp();

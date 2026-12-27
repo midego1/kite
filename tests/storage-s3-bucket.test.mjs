@@ -255,6 +255,11 @@ test("metadata helpers refuse names S3 cannot carry and keep camelCase names", (
 	assert.deepEqual(utils.toHttpMetadata(undefined), {});
 	assert.equal(utils.errorInBody("<Result/>"), null);
 	assert.deepEqual(utils.errorInBody("<Error></Error>"), { code: "InternalError", message: "The store failed" });
+	assert.throws(
+		() => utils.parseListObjects("<Error><Code>InternalError</Code></Error>"),
+		/did not answer with a list/,
+	);
+	assert.throws(() => utils.parseListObjects(""), /did not answer with a list/);
 	assert.deepEqual(utils.parseListObjects("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"), {
 		objects: [],
 		truncated: false,

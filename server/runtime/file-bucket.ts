@@ -247,8 +247,10 @@ export class FileBucket {
 		let entries;
 		try {
 			entries = await readdir(directory, { withFileTypes: true });
-		} catch {
-			return;
+		} catch (error) {
+			// Only a folder that is not there is empty: an unreadable one must not pass for one without files.
+			if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+			throw error;
 		}
 		const candidates = [];
 		for (const entry of entries) {

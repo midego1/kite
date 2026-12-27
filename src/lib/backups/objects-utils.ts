@@ -225,6 +225,8 @@ export function startRebuild(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
 	const { count, size, missing, failed, unreachable = 0, unchecked, changed, kept, sample = [] } = run;
 	return {
 		...initialCopyRun(run.step),
+		// What was refused lies in the folder still, whatever the list says.
+		refused: run.refused,
 		part: run.part,
 		rebuild: {
 			parts: run.part - 1,
@@ -295,6 +297,16 @@ export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 	};
 }
 
+/** The search for copies that no list names stopped before its end, and says so. */
+export function endSearch(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
+	return { ...run, search: undefined, searchUnfinished: true };
+}
+
+/** A damaged list was not made again to its end, so there may be copies that nothing names, whatever the totals say. */
+export function isListUnfinished({ unsettled, searchUnfinished }: BackupObjectsMark): boolean {
+	return !!(unsettled || searchUnfinished);
+}
+
 /**
  * The copy looked at every file and only waits, or tries again, for those it could not copy, or makes its list again, or
  * searches its folder.
@@ -309,7 +321,8 @@ export function isTryingAgain(backup: { objectsStatus: string | null; objectsCur
  * Whether a backup holds what it was asked to hold. Files that are really gone do not make it incomplete: no later
  * backup can hold them either, so one lost file would make every backup from then on incomplete. A copy that is not
  * `exact` may have written files down as missing that were only out of reach, so with such files it is `unknown`;
- * without any it is complete whoever made it. So is one with copies nobody could compare with their original yet.
+ * without any it is complete whoever made it. So is one with copies nobody could compare with their original yet, and one
+ * whose damaged list is not whole again.
  */
 export function backupCompleteness(backup: {
 	status: string;
@@ -324,8 +337,9 @@ export function backupCompleteness(backup: {
 	if (backup.objectsStatus !== "completed" && backup.objectsStatus !== "restoring")
 		return isTryingAgain(backup) ? "incomplete" : "unfinished";
 	if (backup.objectsFailed) return "incomplete";
-	const { exact, unchecked } = copyMark(parseObjectsRun(backup.objectsCursor));
-	return unchecked || (backup.objectsMissing && !exact) ? "unknown" : "complete";
+	const mark = copyMark(parseObjectsRun(backup.objectsCursor));
+	const { exact, unchecked } = mark;
+	return unchecked || isListUnfinished(mark) || (backup.objectsMissing && !exact) ? "unknown" : "complete";
 }
 
 export function restoreResult(

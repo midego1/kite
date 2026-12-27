@@ -3,7 +3,12 @@ import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils
 import { createLogger } from "@/lib/logger.mjs";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
-import type { BackupObjectsCopyMessage, BackupObjectsCopyRun, BackupObjectsManifest } from "./objects-types";
+import type {
+	BackupObjectsCopyMessage,
+	BackupObjectsCopyRun,
+	BackupObjectsManifest,
+	BackupObjectsMark,
+} from "./objects-types";
 import {
 	advanceCopyRun,
 	AGAIN_PARTS_PER_MESSAGE,
@@ -16,10 +21,12 @@ import {
 	COPY_AGAIN_DELAYS_SECONDS,
 	copyMark,
 	countAgainPart,
+	endSearch,
 	filterPart,
 	giveUpCopy,
 	initialCopyRun,
 	isExactCopy,
+	isListUnfinished,
 	isTryingAgain,
 	joinParts,
 	lostFiles,
@@ -214,8 +221,7 @@ async function nextStepOrWait(
 			return { next, done: false, delaySeconds: COPY_WAIT_SECONDS };
 		}
 		if (run.search) {
-			const ended = { ...moveCopyRun(run, run.step + 1), search: undefined, searchUnfinished: true as const };
-			return afterPass({ next: ended, done: true });
+			return afterPass({ next: endSearch(moveCopyRun(run, run.step + 1)), done: true });
 		}
 		const { next, failed } = giveUpCopy(run);
 		const why = error instanceof ManifestWriteError ? COPY_LIST_ERROR : COPY_STEP_ERROR;
@@ -309,8 +315,8 @@ async function partsInStorage(env: CloudflareEnv, backup: Backup): Promise<numbe
 }
 
 /** Whether a copy that finished has files that another try may settle. */
-function hasOpenFiles(backup: Backup, exact: boolean, unchecked = 0): boolean {
-	return !!(backup.objectsFailed || unchecked || (!exact && backup.objectsMissing));
+function hasOpenFiles(backup: Backup, { exact, unchecked, ...mark }: BackupObjectsMark): boolean {
+	return !!(backup.objectsFailed || unchecked || (!exact && backup.objectsMissing) || isListUnfinished(mark));
 }
 
 /** Where a retry goes on, or null when there is nothing to retry. */
@@ -320,8 +326,9 @@ async function retryRun(env: CloudflareEnv, backup: Backup): Promise<BackupObjec
 	// A failed delivery of an earlier try may have written its part, so this is no first copy any more.
 	if (backup.objectsStatus === "failed")
 		return run?.run === "copy" ? { ...moveCopyRun(run, step), freshAt: undefined } : initialCopyRun(step);
-	const { exact = false, unsettled, listDamaged, ...mark } = copyMark(run);
-	if (backup.objectsStatus !== "completed" || !hasOpenFiles(backup, exact, mark.unchecked)) return null;
+	const marks = copyMark(run);
+	if (backup.objectsStatus !== "completed" || !hasOpenFiles(backup, marks)) return null;
+	const { exact = false, unsettled: _unsettled, listDamaged, ...mark } = marks;
 	const parts = manifestParts(run) ?? (await partsInStorage(env, backup));
 	const next: BackupObjectsCopyRun = {
 		...initialCopyRun(step),
@@ -336,7 +343,9 @@ async function retryRun(env: CloudflareEnv, backup: Backup): Promise<BackupObjec
 	};
 	// Without its parts the copy cannot say what it is short of, so the list is made again from the database; so is one
 	// that was left half made, in which a file could be named twice.
-	return unsettled || listDamaged || !parts ? startRebuild(next) : { ...next, again: startAgain(exact, 0) };
+	return isListUnfinished(marks) || listDamaged || !parts
+		? startRebuild(next)
+		: { ...next, again: startAgain(exact, 0) };
 }
 
 /**
@@ -366,7 +375,7 @@ export async function stopTryingAgain(env: CloudflareEnv, backupId: string): Pro
 	if (!backup || !isTryingAgain(backup)) return;
 	const run = parseObjectsRun(backup.objectsCursor) as BackupObjectsCopyRun;
 	if (run.leaseUntil && run.leaseUntil > Date.now()) return;
-	const next = { ...moveCopyRun(run, run.step + 1), again: undefined, search: undefined };
-	if (run.search) next.searchUnfinished = true;
+	const stopped = { ...moveCopyRun(run, run.step + 1), again: undefined };
+	const next = run.search ? endSearch(stopped) : stopped;
 	await saveCopy(env, backup, backup.objectsCursor ?? "", next, "completed");
 }

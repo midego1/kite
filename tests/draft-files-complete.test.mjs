@@ -1015,6 +1015,76 @@ test("a removed file's picture goes with it, whichever way the draft is sent", a
 	await t.test("a mail app submits it", async () => assert.equal((await appSend(id)).html, shown));
 });
 
+/** Spellings the lookup does not follow, of the file `p.png` with the Content-ID `plan@x`. */
+const UNFOLLOWED = ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png"];
+
+for (const beside of [false, true])
+	for (const reference of UNFOLLOWED) {
+		const what = `${reference}${beside ? " beside a picture that names the other file" : ""}`;
+		test(`a picture deleted and brought back by undo stays: ${what}`, async (t) => {
+			const { create, upload, stored, htmlOf, save, webSend } = await pictureDrafts(t);
+			const attach = async (name, cid) => ({
+				blobId: await upload(name, "image/png", name),
+				type: "image/png",
+				name,
+				cid,
+				disposition: "inline",
+			});
+			const other = beside ? '<img src="cid:logo@x">' : "";
+			const written = `<p>Room</p><img src="${reference}">${other}`;
+			const result = await create({
+				htmlBody: [{ partId: "t", type: "text/html" }],
+				bodyValues: { t: { value: written } },
+				attachments: [await attach("p.png", "plan@x"), ...(beside ? [await attach("logo.png", "logo@x")] : [])],
+			});
+			const id = stored(result).id;
+
+			await save(id, `<p>Room</p>${other}`);
+			await t.test("in the send of a tab that still shows it", async () => {
+				assert.equal((await webSend(id, written)).html, written);
+			});
+			await t.test("in the autosave after Ctrl+Z", async () => {
+				await save(id, written);
+				assert.equal(htmlOf(id), written);
+			});
+		});
+	}
+
+test("a late save after a removal drops the picture once every file left is named", async (t) => {
+	const { create, upload, stored, htmlOf, removeFile, save, webSend, sent } = await pictureDrafts(t);
+	const attach = async (name, cid) => ({ blobId: await upload(name, "image/png", name), type: "image/png", name, cid });
+	const written = '<img src="cid:plan@x"><img src="cid:logo@x">';
+	const result = await create({
+		htmlBody: [{ partId: "t", type: "text/html" }],
+		bodyValues: { t: { value: written } },
+		attachments: [await attach("plan.png", "plan@x"), await attach("logo.png", "logo@x")],
+	});
+	const id = stored(result).id;
+	await removeFile(id, "plan.png");
+
+	await save(id, written);
+	assert.equal(htmlOf(id), '<img src="cid:logo@x">');
+	assert.equal((await webSend(id, written)).html, '<img src="cid:logo@x">');
+	// A file that only comes with the request is not one of the draft's: the other app's reference cannot mean it.
+	const form = new FormData();
+	for (const [name, value] of Object.entries({ ...WEB, draftId: id, html: written })) form.set(name, value);
+	form.set("attachments", new File(["notes"], "late.txt", { type: "text/plain" }));
+	const answer = await app.sendRoute(new Request(`${ORIGIN}/api/send`, { method: "POST", body: form }));
+	assert.equal(answer.status, 200, await answer.text());
+	assert.equal(sent.at(-1).html, '<img src="cid:logo@x">');
+});
+
+test("a late save keeps a reference while a file no picture names could be the one it means", async (t) => {
+	const { original, htmlOf, removeFile, save } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	await removeFile(id, "plan.png");
+
+	// The case that stays possible: notes.txt is named by no picture, so the removed one is not told apart.
+	await save(id, written);
+	assert.equal(htmlOf(id), written);
+});
+
 test("a removal that cannot clean the draft keeps the file, and a second one does both", async (t) => {
 	const { database, htmlOf, original, files, removeFile } = await pictureDrafts(t);
 	const id = await original();
@@ -1093,8 +1163,10 @@ test("a draft that keeps changing keeps the file, so that removing it again can 
 });
 
 test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {
-	const { database, env, bucket, original, post, sent } = await pictureDrafts(t);
+	const { database, env, bucket, original, removeFile, post, sent } = await pictureDrafts(t);
 	const id = await original();
+	// While a file is named by no picture, nothing is dropped and the stored text is not read.
+	await removeFile(id, "notes.txt");
 	database.db
 		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
 		.run(`bodies/${id}.html`, id);
@@ -1109,7 +1181,11 @@ test("a send that cannot read the stored text answers as out of reach and sends 
 		);
 	}
 
-	const answer = await post(app.sendRoute, "/api/send", { ...WEB, draftId: id, html: '<img src="cid:new@x">' });
+	const answer = await post(app.sendRoute, "/api/send", {
+		...WEB,
+		draftId: id,
+		html: '<img src="cid:plan@x"><img src="cid:new@x">',
+	});
 	assert.deepEqual([answer.status, answer.body.code, sent.length], [503, "STORAGE_OUT_OF_REACH", 0]);
 });
 
@@ -1131,7 +1207,7 @@ test("an autosave of what is stored does not count as an edit of an assistant dr
 });
 
 test("a forward the web composer saved names no picture without a file, however it is sent", async (t) => {
-	const { htmlOf, original, post, save, webSend, appSend } = await pictureDrafts(t);
+	const { htmlOf, original, removeFile, post, save, webSend, appSend } = await pictureDrafts(t);
 	const quoted = '<div>Fwd</div><img src="cid:plan@x">';
 	const forward = await post(app.draftsRoute, "/api/drafts", {
 		...forwardOf(await original()),
@@ -1142,7 +1218,9 @@ test("a forward the web composer saved names no picture without a file, however 
 	const { id } = forward.body.draft;
 
 	await t.test("as it is created", () => assert.equal(htmlOf(id), quoted));
-	await t.test("after a later save of what is on the composer's screen", async () => {
+	// From here on every file is named by a picture.
+	await removeFile(id, "notes.txt");
+	await t.test("after a later save that brings one in", async () => {
 		await save(id, `${quoted}<img src="cid:gone@x">`);
 		assert.equal(htmlOf(id), quoted);
 	});

@@ -87,6 +87,16 @@ function withoutImages(html: string, drop: (value: string) => boolean): string {
 }
 
 /**
+ * Whether a file is there that no picture of `html` names: a reference Kite cannot match may then be that file's,
+ * spelled in a way the lookup does not follow.
+ */
+export function hasUnnamedFile(html: string, files: Pick<AttachmentContent, "contentId">[]): boolean {
+	const known = new Set(files.map(fileContentId));
+	const named = new Set(imagesOf(html).flatMap(({ src }) => (src && referencedId(src.value, known)) || []));
+	return named.size < files.length;
+}
+
+/**
  * The HTML without the pictures that are new with it and have no file: `stored`, the draft as it is stored, did not name
  * them and no file of the message answers them. Such a picture was removed from the message meanwhile, or never had a
  * file, and would arrive broken. A reference the stored draft already holds stays, however it is spelled: a mail app may

@@ -395,7 +395,7 @@ test("a draft from another app shows its picture, which is listed once it is del
 		.toEqual([false, 0]);
 });
 
-test("a draft from another app keeps a picture it names in capitals, through the composer's save and Send", async ({
+test("a draft from another app keeps a picture it names in capitals, through save, delete, undo and Send", async ({
 	browser,
 }) => {
 	test.setTimeout(150_000);
@@ -418,6 +418,19 @@ test("a draft from another app keeps a picture it names in capitals, through the
 		const composer = page.locator("[data-compose-sheet]").first();
 		// The lookup does not follow the capitals, so the file is listed as well.
 		await expect(chip(composer, "room.png")).toBeVisible();
+
+		// Deleted, saved without it, and brought back: a reference Kite cannot match may still mean the file.
+		const body = composer.getByRole("textbox", { name: "Message body" });
+		const storedHtml = async () => {
+			const answer = (await (await api.get(`/api/drafts/${id}`)).json()) as { draft: { htmlBody: string | null } };
+			return answer.draft.htmlBody ?? "";
+		};
+		await body.press("ControlOrMeta+a");
+		await body.press("Delete");
+		await expect.poll(storedHtml).not.toContain("cid:");
+		await body.press("ControlOrMeta+z");
+		await expect.poll(storedHtml).toContain(`src="cid:${reference}"`);
+
 		await send(composer);
 		const sent = await sentMessage(smtp, 0);
 		expect(sent.html).toContain(`src="cid:${reference}"`);

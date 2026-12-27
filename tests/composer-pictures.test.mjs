@@ -88,11 +88,8 @@ test("a Content-ID matches in capitals, percent-encoded and in angle brackets; t
 		[...shown.querySelectorAll("img")].map((image) => image.getAttribute("src")),
 		[url("a"), url("b"), ""],
 	);
-	// Saved by the file's own Content-ID, however the text wrote it.
-	assert.equal(
-		editorPictureHtml(shown, pictures),
-		'<img src="cid:Plan.One@Studio"><img src="cid:room%20two@studio"><img src="cid:../../other">',
-	);
+	// Saved as the text wrote it.
+	assert.equal(editorPictureHtml(shown, pictures), saved);
 	// Without a draft there is no address to show, and nothing is asked for.
 	assert.equal(composerPictures(null, files), null);
 	assert.match(displayedPictureHtml('<img src="cid:Plan.One@Studio">', null), /<img src="" data-kite-cid=/);
@@ -222,16 +219,15 @@ test("a reference no file answers is written back as it was, a file's own by the
 				const clone = element.cloneNode(true);
 				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", value]]], value);
 			}
-	// A file of the draft is named by its own Content-ID; without the files the reference stays, spelled as an address.
-	for (const [value, alone] of [
+	// A reference to a file of the draft stays as written too, read as a browser reads an address.
+	for (const [value, written] of [
 		["CID:Plan@x", "CID:Plan@x"],
 		["  cId:Plan@x\n", "cId:Plan@x"],
 		["c\tid:Plan@x", "cid:Plan@x"],
 		["cid:Plan%40x", "cid:Plan%40x"],
-	]) {
-		assert.deepEqual(images(editorPictureHtml(held(value, ""), pictures)), [[["src", "cid:Plan@x"]]], value);
-		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [[["src", alone]]], value);
-	}
+	])
+		for (const files of [pictures, null])
+			assert.deepEqual(images(editorPictureHtml(held(value, ""), files)), [[["src", written]]], value);
 	// Entities are the parser's to decode: the same rules then apply to what they spell.
 	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
 	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);
@@ -247,9 +243,10 @@ const SPELLED_OUT = [
 	["cid:x\r\ny", "cid:xy"],
 	["cid:x y", "cid:x%20y"],
 	["cid: x@y", "cid:%20x@y"],
-	["cid:x\u0001y", "cid:x%01y"],
-	["cid:x@y\u0001", "cid:x@y%01"],
-	["cid:x\u0085y", "cid:x%C2%85y"],
+	["cid:x\u0001y", "cid:x\u0001y"],
+	["cid:x\u0001 y", "cid:x%01%20y"],
+	["cid:x@y\u0001", "cid:x@y\u0001"],
+	["cid:x\u0085y", "cid:x\u0085y"],
 	["cid:x\u00a0y", "cid:x%C2%A0y"],
 	["cid:x\u3000y", "cid:x%E3%80%80y"],
 	["cid:my plan.png", "cid:my%20plan.png"],
@@ -389,5 +386,26 @@ test("a Content-ID with an apostrophe is saved in a form the sanitizer keeps at 
 			images(saved).map((attributes) => new Map(attributes).get("src")),
 			["cid:noor%27s@x"],
 		);
+	}
+});
+
+test("a reference is saved as it was written, so that it keeps naming the file it named", () => {
+	for (const [reference, meant, other] of [
+		// Correctly encoded: the file's own name alone would be decoded once more by the mail program.
+		["cid:plan%2540x", "plan%40x", "other@x"],
+		// Two files whose names differ only by percent encoding.
+		["cid:{A}@x", "{A}@x", "%7BA%7D@x"],
+		["cid:a|b@x", "a|b@x", "a%7Cb@x"],
+		["cid:é@x", "é@x", "%C3%A9@x"],
+		["cid:a\u0001@x", "a\u0001@x", "a%01@x"],
+	]) {
+		const pictures = composerPictures("draft", [file("meant", meant), file("other", other)]);
+		let html = held(null, reference).innerHTML;
+		for (let opening = 0; opening < 2; opening += 1) {
+			const { shown, saved, sent } = journey(html, pictures);
+			assert.deepEqual(sources(shown), [["src", url("meant")]], reference);
+			assert.deepEqual([sources(saved), sources(sent)], [[["src", reference]], [["src", reference]]], reference);
+			html = sent;
+		}
 	}
 });

@@ -5,15 +5,13 @@ import { bundleModules } from "./support/modules-bundle.mjs";
 
 /** The pictures in the text of a message being written, and what goes out of them. */
 // The rules on their own, with a source map: they are in the coverage gate.
-const { withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures } = await bundleModules(
-	"kite-inline-picture-rules-",
-	[
+const { hasUnnamedFile, withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures } =
+	await bundleModules("kite-inline-picture-rules-", [
 		[
-			"withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures",
+			"hasUnnamedFile, withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures",
 			"src/lib/email/inline-picture-utils.ts",
 		],
-	],
-);
+	]);
 const { prepareCloudflareAttachments } = await bundleModules(
 	"kite-inline-picture-send-",
 	[["prepareCloudflareAttachments", "src/lib/email/cloud-attachment-utils.ts"]],
@@ -67,6 +65,17 @@ test("what the stored draft holds is read as a browser reads it", () => {
 		['<img src="cid:a\u0000@x">', '<img src="cid:a\ufffd@x">'],
 	])
 		assert.equal(withoutNewUnansweredPictures(written, stored, []), written, stored);
+});
+
+test("a file is unnamed until a picture means it, by the lookup and not by how it is spelled", () => {
+	const files = [file("plan.png", "<plan@x>"), file("logo.png", "logo@x")];
+	const both = '<img src="cid:plan%40x"><img src="cid:logo@x"><img src="cid:PLAN@x">';
+
+	assert.equal(hasUnnamedFile(both, files), false);
+	assert.equal(hasUnnamedFile('<img src="cid:logo@x"><img src="cid:logo@x"><a href="cid:plan@x">x</a>', files), true);
+	// A file without a Content-ID cannot be named; with no file there is none to mean.
+	assert.equal(hasUnnamedFile(both, [...files, file("notes.txt", null)]), true);
+	assert.equal(hasUnnamedFile(both, []), false);
 });
 
 test("a picture that becomes a link is shown from it, and only the image address changes", () => {

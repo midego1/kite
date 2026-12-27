@@ -54,9 +54,10 @@ export async function POST(request: Request) {
 			.limit(1);
 		if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
 		try {
-			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
-			// A picture the stored draft no longer names and no file answers was removed, in another tab say.
-			html = await withoutNewBrokenPictures(env, draft, html, attachments);
+			const stored = await loadMessageAttachmentContents(env, draftId);
+			attachments.push(...stored);
+			// A picture whose file was removed meanwhile, in another tab say. The draft's files, as an autosave sees them.
+			html = await withoutNewBrokenPictures(env, draft, html, stored);
 		} catch (err) {
 			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
 			const refusal = storedFileRefusal(err);

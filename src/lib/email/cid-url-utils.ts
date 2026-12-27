@@ -28,8 +28,8 @@ export function cidUrlIds(value: string): string[] {
 	return decoded === id ? [id] : [id, decoded];
 }
 
-/** What an address does not hold as it is: white space, control characters, quotes and angle brackets. */
-const NOT_IN_AN_ADDRESS = /[\s\p{Cc}"'<>]/gu;
+/** What the sanitizer takes no address with: white space, quotes and angle brackets. */
+const REFUSED = /[\s"'<>]/gu;
 /** A run of percent-encoded bytes, or a `%` that starts none. */
 const PERCENT = /(?:%[0-9a-f]{2})+|%/gi;
 
@@ -37,17 +37,18 @@ const PERCENT = /(?:%[0-9a-f]{2})+|%/gi;
 const spelledOut = (mark: string) => encodeURIComponent(mark).replaceAll("'", "%27");
 
 /**
- * A `cid:` URL as an address, which the sanitizer of outgoing mail keeps: read as `cidUrlIds` reads it, with what no
- * address holds percent-encoded. It names the same file, and one that is an address already comes back unchanged.
- * Null for any other URL, and for a `cid:` that names nothing.
+ * A `cid:` URL as an address, which the sanitizer of outgoing mail keeps: read as `cidUrlIds` reads it, and one it
+ * would refuse gets what no address holds percent-encoded, control characters too. One it keeps comes back as written,
+ * a raw control character included, since encoded it could name another file. Null for any other URL, and for a `cid:`
+ * that names nothing.
  */
 export function cidAddress(value: string): string | null {
 	if (!cidUrlIds(value)[0]) return null;
-	const url = asRead(value);
+	let url = asRead(value);
 	// A `%` that encodes nothing is spelled out with the rest, or it would spoil the decoding of what follows it.
-	const escaped =
-		url.search(NOT_IN_AN_ADDRESS) < 0
-			? url
-			: url.replace(PERCENT, (run) => (percentDecoded(run) === run ? run.replaceAll("%", "%25") : run));
-	return escaped.replace(NOT_IN_AN_ADDRESS, spelledOut);
+	if (url.search(REFUSED) >= 0)
+		url = url
+			.replace(PERCENT, (run) => (percentDecoded(run) === run ? run.replaceAll("%", "%25") : run))
+			.replace(/\p{Cc}/gu, spelledOut);
+	return url.replace(REFUSED, spelledOut);
 }

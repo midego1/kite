@@ -12,6 +12,7 @@ import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { storedFileRefusal } from "@/lib/email/missing-attachment";
+import { withoutNewBrokenPictures } from "@/lib/email/draft-pictures";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { isAiAssistedDraft, learnFromComposerSend } from "@/lib/agent/writing-style";
 import { PAST_SCHEDULE_MESSAGE, isPastScheduledSend, resolveComposerSendTime } from "@/lib/email/undo-send-utils";
@@ -36,6 +37,8 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: PAST_SCHEDULE_MESSAGE }, { status: 400 });
 	}
 
+	let html = parsed.data.html;
+
 	// Files already stored on the draft (a forwarded message's attachments) ride
 	// along with whatever the composer uploaded in this request.
 	if (draftId) {
@@ -51,7 +54,10 @@ export async function POST(request: Request) {
 			.limit(1);
 		if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
 		try {
-			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
+			const stored = await loadMessageAttachmentContents(env, draftId);
+			attachments.push(...stored);
+			// A picture whose file was removed meanwhile, in another tab say. The draft's files, as an autosave sees them.
+			html = await withoutNewBrokenPictures(env, draft, html, stored);
 		} catch (err) {
 			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
 			const refusal = storedFileRefusal(err);
@@ -65,6 +71,7 @@ export async function POST(request: Request) {
 		const result = await sendEmail(env, {
 			userId: user.id,
 			...parsed.data,
+			html,
 			// The signed-in composer may send from the user's connected accounts (spec §7.3); nothing else may.
 			connectedAccounts: true,
 			scheduledAt: timing.scheduledAt,

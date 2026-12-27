@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftFixture, lib } from "./support/jmap-draft.mjs";
+import { OTHER_APP_DRAFTS, otherAppBody } from "./support/other-app-drafts.mjs";
 
 /**
  * What another mail app sends over JMAP is kept or refused, through the real processor on a migrated SQLite database:
@@ -415,4 +416,38 @@ test("the whole email sent back with a new keyword, a flag, a move and a snooze 
 	const until = new Date(Math.floor(Date.now() / 1000) * 1000 + 86_400_000);
 	await update({ "kite:snoozedUntil": until.toISOString() }, app, [...USING, "urn:kite:app"]);
 	assert.equal(row().snoozed_until, until.getTime() / 1000);
+});
+
+test("a draft another app wrote is submitted with its HTML exactly, whatever its pictures name", async (t) => {
+	const { call, member, create, database } = await fixture(t);
+	const sent = [];
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		sent.push(JSON.parse(init.body));
+		return Response.json({ id: `resend-${sent.length}` });
+	});
+	const upload = await lib.storeUpload(member, bytes("png"), "image/png", "p.png");
+	const written = async (source) => {
+		if (!source.raw) {
+			const result = await create(otherAppBody(source, upload.blobId));
+			assert.deepEqual(result.notCreated, {});
+			return result.created.d.id;
+		}
+		const { blobId } = await lib.storeUpload(member, bytes(source.raw), "message/rfc822", "mail.eml");
+		const emails = { i: { blobId, mailboxIds: { "mbx-member~drafts": true } } };
+		const result = await call(member, "Email/import", { emails });
+		assert.deepEqual(result.notCreated, {});
+		return result.created.i.id;
+	};
+
+	for (const [name, source] of OTHER_APP_DRAFTS)
+		await t.test(name, async () => {
+			const id = await written(source);
+			const { html } = database.db.prepare("SELECT html_body AS html FROM messages WHERE id = ?").get(id);
+			assert.match(html, /<img /);
+			const submitted = await call(member, "EmailSubmission/set", {
+				create: { s: { emailId: id, identityId: "mbx-member~member@example.com" } },
+			});
+			assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
+			assert.equal(sent.at(-1).html, html);
+		});
 });

@@ -305,7 +305,7 @@ async function deliverEmail(
 						headers,
 						publicOrigin: input.publicOrigin,
 					})
-				: { attachments, html: input.html, text: input.text };
+				: { attachments, html: input.html, sentHtml: input.html, text: input.text };
 		if (prepared.text !== input.text || prepared.html !== input.html) {
 			await db
 				.update(messages)
@@ -329,7 +329,7 @@ async function deliverEmail(
 				bcc,
 				subject: input.subject,
 				headers,
-				html: prepared.html,
+				html: prepared.sentHtml,
 				text: prepared.text,
 				attachments: prepared.attachments.map((attachment) => ({
 					filename: attachment.filename,

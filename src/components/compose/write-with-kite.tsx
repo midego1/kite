@@ -9,6 +9,7 @@ import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { useGlass } from "@/components/glass/use-glass-inbox";
 import { ComposeToolButton } from "./compose-tool-button";
+import { restorePictureReferences } from "./composer-picture-utils";
 
 // The panel, its requests and HTML handling load only when the button is used.
 const WriteWithKitePanel = lazy(() => import("./write-with-kite-panel"));
@@ -26,8 +27,10 @@ function editorSelection(editor: HTMLElement): WriteWithKiteSelection | null {
 	}
 	const text = range.toString();
 	if (!text.trim()) return null;
-	const holder = document.createElement("div");
-	holder.appendChild(range.cloneContents());
+	// A template loads nothing, and the pictures go back to being named by Content-ID.
+	const holder = document.createElement("template");
+	holder.content.appendChild(range.cloneContents());
+	restorePictureReferences(holder.content, null);
 	return { range, text, html: holder.innerHTML };
 }
 

@@ -1098,6 +1098,15 @@ html:has(#kite-boot-failure) .loader-frozen {
 .email-body p {
 	margin: 0 0 0.5rem;
 }
+/* A picture in the text being written sits in its line, as it does in the mail that is sent. */
+[data-compose-editor] .email-body img {
+	display: inline-block;
+}
+/* A picture with nothing to draw gets no empty box. A file that cannot be drawn is listed and sent all the same;
+   a picture no file of the message answers is not sent. */
+[data-compose-editor] img[data-kite-cid][src=""] {
+	display: none;
+}
 .email-quote-toggle {
 	margin-top: 1.4em;
 }

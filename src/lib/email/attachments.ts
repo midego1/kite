@@ -40,7 +40,11 @@ export { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE };
 
 export function validateAttachments(attachments: AttachmentContent[]): void {
 	if (attachments.length > MAX_ATTACHMENT_COUNT) {
-		throw new Error(`A message can include at most ${MAX_ATTACHMENT_COUNT} attachments`);
+		// The composer lists no picture that shows in the text, so say that those count too.
+		const pictures = attachments.some((attachment) => attachment.disposition === "inline");
+		throw new Error(
+			`A message can include at most ${MAX_ATTACHMENT_COUNT} ${pictures ? "files, pictures in the text included" : "attachments"}`,
+		);
 	}
 
 	let totalSize = 0;

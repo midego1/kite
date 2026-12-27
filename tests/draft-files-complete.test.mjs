@@ -4,9 +4,11 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { JSDOM } from "jsdom";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
 import { draftFixture, lib } from "./support/jmap-draft.mjs";
-import { root } from "./support/modules-bundle.mjs";
+import { bundleModules, root } from "./support/modules-bundle.mjs";
+import { OTHER_APP_DRAFTS, otherAppBody } from "./support/other-app-drafts.mjs";
 
 /**
  * A mail never leaves without one of its files, and a refused draft leaves nothing behind: the real JMAP processor, the
@@ -24,6 +26,8 @@ await build({
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
 			export { POST as draftsRoute } from "./src/app/api/drafts/route.ts";
+			export { GET as draftGet, PATCH as draftRoute } from "./src/app/api/drafts/[id]/route.ts";
+			export { DELETE as draftFileRoute } from "./src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts";
 			export { processInboundMessage } from "./src/lib/email/inbound.ts";
 			export { deleteMessageAttachment } from "./src/lib/email/attachments.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
@@ -62,6 +66,34 @@ await build({
 	logLevel: "silent",
 });
 const app = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+// The composer's own rules, run in a DOM as the browser runs them.
+const composer = await bundleModules(
+	"kite-composer-draft-",
+	[
+		["composerPictures, displayedPictureHtml, editorPictureHtml", "src/components/compose/composer-picture-utils.ts"],
+		["splitStoredDraftHtml, joinQuotedHtml", "src/components/compose/rich-text-utils.ts"],
+	],
+	{ sourcemap: false },
+);
+const { window } = new JSDOM("<!doctype html><body></body>", { url: "https://kite.test/drafts" });
+
+/** Runs a part of the composer as the browser would. */
+function inBrowser(run) {
+	Object.assign(globalThis, { window, document: window.document });
+	try {
+		return run();
+	} finally {
+		delete globalThis.window;
+		delete globalThis.document;
+	}
+}
+
+/** A stored draft as the composer opens it, without the pictures put on screen; main's, but for `kept` addresses. */
+const onMain = (html) =>
+	inBrowser(() => {
+		const { body, quoted } = composer.splitStoredDraftHtml(html, null);
+		return composer.joinQuotedHtml(body, quoted);
+	});
 
 const ORIGIN = "https://kite.test";
 const OWNER = { id: "owner", email: "owner@example.com", role: "admin" };
@@ -856,3 +888,372 @@ for (const [what, pattern] of STATE_READS)
 		assert.ok(result.created.d.id);
 		assert.deepEqual([result.oldState, result.newState], [state, state]);
 	});
+
+/** The fixture with the composer's routes for a saved draft, and a message as another app writes one. */
+async function pictureDrafts(t) {
+	const base = await fixture(t);
+	const { env, create, calls, upload, all, stored, post } = base;
+	const request = async (route, method, id, body, path = `/api/drafts/${id}`, params = { id }) => {
+		const response = await route(
+			new Request(`${ORIGIN}${path}`, {
+				method,
+				headers: { "Content-Type": "application/json", Origin: ORIGIN },
+				body: body && JSON.stringify(body),
+			}),
+			{ params: Promise.resolve(params) },
+		);
+		return { status: response.status, body: await response.json() };
+	};
+	const htmlOf = (id) => all("SELECT html_body AS html FROM messages WHERE id = ?", id)[0].html;
+	const file = async (name, type, cid) => ({ blobId: await upload(name, type, name), type, name, cid });
+	/** A shown picture, one no file answers, and a file beside them. */
+	const original = async () => {
+		const result = await create({
+			htmlBody: [{ partId: "t", type: "text/html" }],
+			bodyValues: { t: { value: '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">' } },
+			attachments: [await file("plan.png", "image/png", "plan@x"), await file("notes.txt", "text/plain")],
+		});
+		return stored(result).id;
+	};
+	const removeFile = async (id, name) => {
+		const attachmentId = base.files(id)[name].id;
+		const path = `/api/drafts/${id}/attachments/${attachmentId}`;
+		const answer = await request(app.draftFileRoute, "DELETE", id, undefined, path, { id, attachmentId });
+		assert.equal(answer.status, 200, JSON.stringify(answer.body));
+	};
+	/** What the composer holds once it has shown a stored draft: its autosave and its Send carry this. */
+	const composerHtml = async (id) => {
+		const { draft } = (await request(app.draftGet, "GET", id)).body;
+		return inBrowser(() => {
+			const pictures = composer.composerPictures(id, draft.attachments);
+			const { body, quoted } = composer.splitStoredDraftHtml(draft.htmlBody, draft.textBody);
+			const editor = window.document.createElement("div");
+			editor.innerHTML = composer.displayedPictureHtml(body, pictures);
+			return composer.joinQuotedHtml(composer.editorPictureHtml(editor, pictures), quoted);
+		});
+	};
+	const save = async (id, html, more) => {
+		const fields = { mailboxId: "mbx", from: "owner@example.com", to: "to@example.net", subject: "Draft", html };
+		const answer = await request(app.draftRoute, "PATCH", id, { ...fields, ...more });
+		assert.equal(answer.status, 200, JSON.stringify(answer.body));
+	};
+	/** Sends from the composer and gives what reached the provider. */
+	const webSend = async (draftId, html) => {
+		const answer = await post(app.sendRoute, "/api/send", { ...WEB, draftId, html });
+		assert.equal(answer.status, 200, JSON.stringify(answer.body));
+		return base.sent.at(-1);
+	};
+	const appSend = async (id) => {
+		const submitted = await base.submit(id);
+		assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
+		return base.sent.at(-1);
+	};
+	const writtenByAnotherApp = async (source) => {
+		if (!source.raw) return stored(await create(otherAppBody(source, await upload("png", "image/png", "p.png")))).id;
+		const raw = source.raw.replace("member@example.com", "owner@example.com");
+		const blobId = await upload(raw, "message/rfc822", "mail.eml");
+		const emails = { i: { blobId, mailboxIds: { "mbx~drafts": true } } };
+		const [[, result]] = await calls([["Email/import", { accountId: "owner", emails }, "i"]]);
+		assert.deepEqual(result.notCreated, {});
+		return result.created.i.id;
+	};
+	const drop = { htmlOf, original, removeFile, composerHtml, save, webSend, appSend, writtenByAnotherApp };
+	return { ...base, env, request, ...drop };
+}
+
+test("another app's draft keeps its pictures and their files through Kite's composer", async (t) => {
+	const { htmlOf, composerHtml, save, webSend, appSend, writtenByAnotherApp } = await pictureDrafts(t);
+	for (const [name, source] of OTHER_APP_DRAFTS)
+		await t.test(name, async (t) => {
+			const id = await writtenByAnotherApp(source);
+			const main = onMain(htmlOf(id));
+			// The same draft again, submitted as the app wrote it: its files go as they do on main.
+			const { attachments } = await appSend(await writtenByAnotherApp(source));
+			// Main's own sanitizer takes this one address; every other reference is in what main holds.
+			if (name !== "angle brackets in the reference") assert.match(main, /<img [^>]*src="cid:/);
+			if (source.kept) assert.ok(main.includes(`src="${source.kept}"`), main);
+
+			await t.test("Send before any autosave carries it too", async () => {
+				const fresh = await writtenByAnotherApp(source);
+				assert.equal((await webSend(fresh, await composerHtml(fresh))).html, main);
+			});
+
+			await t.test("an untouched autosave stores what main would", async () => {
+				await save(id, await composerHtml(id));
+				assert.equal(htmlOf(id), main || null);
+				// Opened and saved a second time, it is the same text.
+				await save(id, await composerHtml(id));
+				assert.equal(htmlOf(id), main || null);
+			});
+			await t.test("Send carries the same HTML and the same files", async () => {
+				const sent = await webSend(id, await composerHtml(id));
+				assert.deepEqual({ html: sent.html, attachments: sent.attachments }, { html: main, attachments });
+			});
+		});
+});
+
+test("a removed file's picture goes with it, whichever way the draft is sent", async (t) => {
+	const { htmlOf, original, removeFile, save, webSend, appSend } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	const shown = '<p>Plan</p><img src="cid:orphan@gone">';
+
+	await removeFile(id, "notes.txt");
+	assert.equal(htmlOf(id), written);
+	await removeFile(id, "plan.png");
+	assert.equal(htmlOf(id), shown);
+
+	// Another tab still shows the removed picture: neither its autosave nor its Send brings it back.
+	await t.test("a composer that still holds it saves", async () => {
+		await save(id, written);
+		assert.equal(htmlOf(id), shown);
+	});
+	await t.test("a composer that still holds it sends", async () => {
+		assert.equal((await webSend(id, written)).html, shown);
+	});
+	// Last: a submission moves the draft to Sent.
+	await t.test("a mail app submits it", async () => assert.equal((await appSend(id)).html, shown));
+});
+
+/** Spellings the lookup does not follow, of the file `p.png` with the Content-ID `plan@x`. */
+const UNFOLLOWED = ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png"];
+
+for (const beside of [false, true])
+	for (const reference of UNFOLLOWED) {
+		const what = `${reference}${beside ? " beside a picture that names the other file" : ""}`;
+		test(`a picture deleted and brought back by undo stays: ${what}`, async (t) => {
+			const { create, upload, stored, htmlOf, save, webSend } = await pictureDrafts(t);
+			const attach = async (name, cid) => ({
+				blobId: await upload(name, "image/png", name),
+				type: "image/png",
+				name,
+				cid,
+				disposition: "inline",
+			});
+			const other = beside ? '<img src="cid:logo@x">' : "";
+			const written = `<p>Room</p><img src="${reference}">${other}`;
+			const result = await create({
+				htmlBody: [{ partId: "t", type: "text/html" }],
+				bodyValues: { t: { value: written } },
+				attachments: [await attach("p.png", "plan@x"), ...(beside ? [await attach("logo.png", "logo@x")] : [])],
+			});
+			const id = stored(result).id;
+
+			await save(id, `<p>Room</p>${other}`);
+			await t.test("in the send of a tab that still shows it", async () => {
+				assert.equal((await webSend(id, written)).html, written);
+			});
+			await t.test("in the autosave after Ctrl+Z", async () => {
+				await save(id, written);
+				assert.equal(htmlOf(id), written);
+			});
+		});
+	}
+
+test("a late save after a removal drops the picture once every file left is named", async (t) => {
+	const { create, upload, stored, htmlOf, removeFile, save, webSend, sent } = await pictureDrafts(t);
+	const attach = async (name, cid) => ({ blobId: await upload(name, "image/png", name), type: "image/png", name, cid });
+	const written = '<img src="cid:plan@x"><img src="cid:logo@x">';
+	const result = await create({
+		htmlBody: [{ partId: "t", type: "text/html" }],
+		bodyValues: { t: { value: written } },
+		attachments: [await attach("plan.png", "plan@x"), await attach("logo.png", "logo@x")],
+	});
+	const id = stored(result).id;
+	await removeFile(id, "plan.png");
+
+	await save(id, written);
+	assert.equal(htmlOf(id), '<img src="cid:logo@x">');
+	assert.equal((await webSend(id, written)).html, '<img src="cid:logo@x">');
+	// A file that only comes with the request is not one of the draft's: the other app's reference cannot mean it.
+	const form = new FormData();
+	for (const [name, value] of Object.entries({ ...WEB, draftId: id, html: written })) form.set(name, value);
+	form.set("attachments", new File(["notes"], "late.txt", { type: "text/plain" }));
+	const answer = await app.sendRoute(new Request(`${ORIGIN}/api/send`, { method: "POST", body: form }));
+	assert.equal(answer.status, 200, await answer.text());
+	assert.equal(sent.at(-1).html, '<img src="cid:logo@x">');
+});
+
+test("a late save keeps a reference while a file no picture names could be the one it means", async (t) => {
+	const { original, htmlOf, removeFile, save } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	await removeFile(id, "plan.png");
+
+	// The case that stays possible: notes.txt is named by no picture, so the removed one is not told apart.
+	await save(id, written);
+	assert.equal(htmlOf(id), written);
+});
+
+test("a removal that cannot clean the draft keeps the file, and a second one does both", async (t) => {
+	const { database, htmlOf, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	database.db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF html_body ON messages BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], [written, true]);
+	database.db.exec("DROP TRIGGER refuse");
+	await removeFile(id, "plan.png");
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>Plan</p><img src="cid:orphan@gone">', false]);
+});
+
+test("a save that comes in while a file is removed is the text that gets cleaned", async (t) => {
+	const { database, env, htmlOf, original, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const newer = '<p>Newer</p><img src="cid:plan@x">';
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saved = false;
+	// The save lands between reading the stored text and writing the cleaned one.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!saved && /^update "messages" set "html_body"/.test(statement)) {
+			saved = true;
+			database.db.prepare("UPDATE messages SET html_body = ? WHERE id = ?").run(newer, id);
+		}
+		return prepare(statement);
+	});
+
+	await removeFile(id, "plan.png");
+	assert.deepEqual([saved, htmlOf(id)], [true, "<p>Newer</p>"]);
+});
+
+test("two removals at once of files that share a Content-ID take their picture out", async (t) => {
+	const { database, env, htmlOf, create, upload, files, removeFile, stored } = await pictureDrafts(t);
+	const twin = async (name) => ({
+		blobId: await upload(name, "image/png", name),
+		type: "image/png",
+		name,
+		cid: "twin@x",
+	});
+	const result = await create({
+		htmlBody: [{ partId: "t", type: "text/html" }],
+		bodyValues: { t: { value: '<p>Twins</p><img src="cid:twin@x">' } },
+		attachments: [await twin("a.png"), await twin("b.png")],
+	});
+	const id = stored(result).id;
+
+	const prepare = env.DB.prepare.bind(env.DB);
+	// The other removal saw this file and so left the picture; it is done just before this one deletes.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (/^delete from "message_attachments"/.test(statement))
+			database.db.prepare("DELETE FROM message_attachments WHERE message_id = ? AND filename = 'b.png'").run(id);
+		return prepare(statement);
+	});
+
+	await removeFile(id, "a.png");
+	assert.deepEqual([htmlOf(id), Object.keys(files(id))], ["<p>Twins</p>", []]);
+});
+
+test("a draft that keeps changing keeps the file, so that removing it again can clean it", async (t) => {
+	const { database, env, htmlOf, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saves = 0;
+	// Every cleaned text is written too late: another save has come in each time.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (/^update "messages" set "html_body"/.test(statement))
+			database.db
+				.prepare("UPDATE messages SET html_body = ? WHERE id = ?")
+				.run(`<p>${(saves += 1)}</p><img src="cid:plan@x">`, id);
+		return prepare(statement);
+	});
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>3</p><img src="cid:plan@x">', true]);
+});
+
+test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {
+	const { database, env, bucket, original, removeFile, post, sent } = await pictureDrafts(t);
+	const id = await original();
+	// While a file is named by no picture, nothing is dropped and the stored text is not read.
+	await removeFile(id, "notes.txt");
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
+		.run(`bodies/${id}.html`, id);
+	const down = async () => {
+		throw new Error("connection refused");
+	};
+	// The store answers neither the read nor the lookup beside it.
+	for (const method of ["get", "head", "list"]) {
+		const real = bucket[method].bind(bucket);
+		t.mock.method(env.BUCKET, method, (key, ...rest) =>
+			String(key?.prefix ?? key).startsWith("bodies/") ? down() : real(key, ...rest),
+		);
+	}
+
+	const answer = await post(app.sendRoute, "/api/send", {
+		...WEB,
+		draftId: id,
+		html: '<img src="cid:plan@x"><img src="cid:new@x">',
+	});
+	assert.deepEqual([answer.status, answer.body.code, sent.length], [503, "STORAGE_OUT_OF_REACH", 0]);
+});
+
+test("an autosave of what is stored does not count as an edit of an assistant draft", async (t) => {
+	const { database, htmlOf, original, save, all } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	const revision = () => all("SELECT revision FROM agent_draft_metadata WHERE draft_id = ?", id)[0].revision;
+	await save(id, written);
+	database.db.prepare("UPDATE messages SET html_body = ? WHERE id = ?").run(written, id);
+	database.db
+		.prepare(
+			"INSERT INTO agent_draft_metadata (draft_id, mailbox_id, origin, revision, created_at) VALUES (?, 'mbx', 'mcp', 1, 1)",
+		)
+		.run(id);
+
+	await save(id, written);
+	assert.deepEqual([htmlOf(id), revision()], [written, 1]);
+});
+
+test("a forward the web composer saved names no picture without a file, however it is sent", async (t) => {
+	const { htmlOf, original, removeFile, post, save, webSend, appSend } = await pictureDrafts(t);
+	const quoted = '<div>Fwd</div><img src="cid:plan@x">';
+	const forward = await post(app.draftsRoute, "/api/drafts", {
+		...forwardOf(await original()),
+		to: "to@example.net",
+		html: `${quoted}<img src="cid:orphan@gone">`,
+	});
+	assert.equal(forward.status, 200, JSON.stringify(forward.body));
+	const { id } = forward.body.draft;
+
+	await t.test("as it is created", () => assert.equal(htmlOf(id), quoted));
+	// From here on every file is named by a picture.
+	await removeFile(id, "notes.txt");
+	await t.test("after a later save that brings one in", async () => {
+		await save(id, `${quoted}<img src="cid:gone@x">`);
+		assert.equal(htmlOf(id), quoted);
+	});
+	await t.test("in the web send", async () => {
+		assert.equal((await webSend(id, `${quoted}<img src="cid:orphan@gone">`)).html, quoted);
+	});
+	await t.test("in the submission", async () => assert.equal((await appSend(id)).html, quoted));
+});
+
+test("a forward leaves out the picture of a file that is lost", async (t) => {
+	const { bucket, htmlOf, original, files, post, webSend, appSend } = await pictureDrafts(t);
+	const source = await original();
+	await bucket.delete(files(source)["plan.png"].key);
+	const forward = await post(app.draftsRoute, "/api/drafts", {
+		...forwardOf(source),
+		to: "to@example.net",
+		html: '<div>Fwd</div><img src="cid:plan@x">',
+	});
+	assert.equal(forward.status, 200, JSON.stringify(forward.body));
+	const { id, missingAttachments } = forward.body.draft;
+
+	assert.deepEqual([missingAttachments, htmlOf(id)], [["plan.png"], "<div>Fwd</div>"]);
+	for (const mail of [await webSend(id, htmlOf(id)), await appSend(id)]) assert.equal(mail.html, "<div>Fwd</div>");
+});
+
+test("a forward that cannot be cleaned is not left behind", async (t) => {
+	const { database, original, post, state } = await pictureDrafts(t);
+	const source = await original();
+	const before = await state();
+	database.db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF html_body ON messages BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+	await assert.rejects(
+		post(app.draftsRoute, "/api/drafts", { ...forwardOf(source), html: '<img src="cid:orphan@gone">' }),
+	);
+	assert.deepEqual(await state(), before);
+});

@@ -68,7 +68,10 @@ import type {
 	ComposeThreading,
 } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
-import { listedAttachments, refusedAttachments } from "./compose-attachment-utils";
+import { refusedAttachments } from "./compose-attachment-utils";
+import { displayedPictureHtml } from "./composer-picture-utils";
+import { useComposePictures } from "./use-compose-pictures";
+import { REMOVAL_LIMIT_MS, usePendingRemovals, type StripPictures } from "./use-pending-removals";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
@@ -114,7 +117,7 @@ export function ComposeForm({
 	// Set once Write with Kite inserts text; the draft save records it, so a reopened draft still counts at send.
 	const [aiAssisted, setAiAssisted] = useState(false);
 	const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
-	// Attachments the draft holds server-side: a forwarded message's files and those the autosave stored.
+	// Attachments the draft holds server-side, pictures in the text included: a forward's and the autosave's.
 	const [storedAttachments, setStoredAttachments] = useState<ComposeStoredAttachment[]>([]);
 	const [attachmentPolicy, setAttachmentPolicy] = useState<ComposeAttachmentPolicy>({
 		maxMb: 25,
@@ -151,6 +154,7 @@ export function ComposeForm({
 	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
+	const removals = usePendingRemovals();
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -238,6 +242,7 @@ export function ComposeForm({
 		// Preparing or showing an assistant draft's send review: a save now would void the review.
 		{ paused: agentRevision !== null && (loading || agentReview !== null) },
 	);
+	const pictures = useComposePictures({ draftId: draftSaves.draftId ?? draftId, files: storedAttachments, html });
 
 	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
 		sending: !!sending,
@@ -287,7 +292,7 @@ export function ComposeForm({
 				const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
 				setHtml(stored.body);
 				setQuotedHtml(stored.quoted);
-				setStoredAttachments(listedAttachments(draft.attachments));
+				setStoredAttachments(draft.attachments ?? []);
 				setLoadedDraftMailboxId(draft.mailboxId);
 				setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
 			})
@@ -352,6 +357,13 @@ export function ComposeForm({
 		const sender = tabAccount();
 		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
 		setLoading(true);
+		// A file being removed is gone before the send, or it would still go out. A failed removal has said so.
+		const strip = await removals.settle();
+		if (!strip) {
+			outgoing?.forget();
+			setLoading(false);
+			return;
+		}
 		// A save still running may be the POST that creates the draft, or may be storing its files.
 		cancelPendingSave();
 		draftSaves.skip();
@@ -361,13 +373,17 @@ export function ComposeForm({
 		const currentDraftId = draftSaves.draftId;
 		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
+		// Read before the wait: a file removed during it takes its pictures with it here too.
+		const authored = strip(html);
+		const quoted = quotedHtml && strip(quotedHtml);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
-		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(html), quotedHtml));
+		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(authored), quoted));
 		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
-		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
+		const written = { html: authored, quotedHtml: quoted };
+		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, ...written };
 		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender };
 		const body = buildSendFormData({
 			attachments: unsent,
@@ -596,7 +612,7 @@ export function ComposeForm({
 		setToast(message);
 	}
 
-	/** `lost`: files a refused send named, which are listed even when inline, so they can be removed. */
+	/** `lost`: files a refused send named, which are listed even when the text names them, so they can be removed. */
 	async function loadStoredAttachments(id: string | null, lost?: string[]) {
 		if (!id) {
 			setStoredAttachments([]);
@@ -604,7 +620,8 @@ export function ComposeForm({
 		}
 		try {
 			const draft = await fetchDraft(id);
-			setStoredAttachments(listedAttachments(draft.attachments, lost));
+			setStoredAttachments(draft.attachments ?? []);
+			if (lost) pictures.markLost(lost);
 		} catch {
 			setStoredAttachments([]);
 		}
@@ -646,15 +663,30 @@ export function ComposeForm({
 		router.push("/inbox");
 	}
 
-	async function removeStoredAttachment(attachmentId: string) {
+	function removeStoredAttachment(attachmentId: string) {
+		removals.track(deleteStoredAttachment(attachmentId));
+	}
+
+	/** False when the server did not remove the file, which stays on the message. */
+	async function deleteStoredAttachment(attachmentId: string): Promise<StripPictures | false> {
 		const id = draftSaves.draftId;
-		if (!id) return;
-		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" });
-		if (!res.ok) {
+		const file = storedAttachments.find((item) => item.id === attachmentId);
+		if (!id || !file) return (value) => value;
+		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, {
+			method: "DELETE",
+			signal: AbortSignal.timeout(REMOVAL_LIMIT_MS),
+		}).catch(() => null);
+		// Not found: the file is already gone (removed in another tab, or an earlier answer got lost).
+		if (!res?.ok && res?.status !== 404) {
 			setToast({ type: "error", message: t("Could not remove attachment") });
-			return;
+			return false;
 		}
+		// Its picture goes with it, also from the quote and also when undo brings it back.
+		const strip = pictures.forget(file);
+		setHtml(strip);
+		setQuotedHtml((current) => (current ? strip(current) : current));
 		setStoredAttachments((current) => current.filter((item) => item.id !== attachmentId));
+		return strip;
 	}
 
 	function addAttachments(files: FileList | File[] | null) {
@@ -665,6 +697,7 @@ export function ComposeForm({
 			attachmentPolicy,
 			[...storedAttachments.map((item) => item.size), ...attachments.map((attachment) => attachment.file.size)],
 			nextFiles.map((file) => file.size),
+			storedAttachments.length > pictures.listed.length,
 		);
 		if (refused) {
 			setToast({ type: "error", message: refused });
@@ -686,12 +719,13 @@ export function ComposeForm({
 		<ComposeAttachmentList
 			draftId={draftSaves.draftId ?? draftId}
 			localAttachments={attachments}
-			storedAttachments={storedAttachments}
+			storedAttachments={pictures.listed}
+			pictureSizes={storedAttachments.filter((file) => !pictures.listed.includes(file)).map((file) => file.size)}
 			cloudThresholdBytes={attachmentPolicy.cloudThresholdBytes}
 			cloudLinks={attachmentPolicy.cloudLinks}
 			onFocusFallback={() => attachButton.current?.focus()}
 			onRemoveLocal={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
-			onRemoveStored={(id) => void removeStoredAttachment(id)}
+			onRemoveStored={removeStoredAttachment}
 		/>
 	);
 
@@ -735,9 +769,9 @@ export function ComposeForm({
 					cc={recipientsToHeader(cc) || undefined}
 					bcc={recipientsToHeader(bcc) || undefined}
 					subject={subject}
-					html={joinQuotedHtml(html, quotedHtml)}
+					html={displayedPictureHtml(joinQuotedHtml(html, quotedHtml), pictures.editor.files)}
 					attachmentNames={[
-						...storedAttachments.map((item) => item.filename),
+						...pictures.listed.map((item) => item.filename),
 						...attachments.map((item) => item.file.name),
 					]}
 					scheduledAt={scheduledAt}
@@ -773,6 +807,7 @@ export function ComposeForm({
 				data-compose-sheet={mode}
 				data-compose-state={minimized ? "minimized" : modalMode ? "modal" : "docked"}
 				tabIndex={-1}
+				inert={removals.waiting}
 				className={cn(frameClass, "focus:outline-none", sentInline && "hidden")}
 				{...composeFrameAria({ mode, minimized, modalMode })}
 				onKeyDown={(event) => {
@@ -855,6 +890,7 @@ export function ComposeForm({
 						disabled={loadingDraft}
 						placeholder={t("Write your message")}
 						footerContent={attachmentContent}
+						pictures={pictures.editor}
 						toolbarStart={
 							<>
 								<ComposeSendButtons

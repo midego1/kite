@@ -1,9 +1,17 @@
 import type { ClipboardPayload, DragPayload } from "./compose-drop-types";
 
+/**
+ * Set on a drag that starts in the editor. A browser lists a dragged picture as a file too, and moving one would
+ * otherwise attach a copy of it instead.
+ */
+export const EDITOR_DRAG_TYPE = "application/x-kite-editor";
+
 /** True when a drag carries files from the desktop. `types` is an array in current browsers and a DOMStringList in old ones. */
 export function dragHasFiles(transfer: DragPayload | null | undefined): boolean {
 	if (!transfer) return false;
-	if (Array.from(transfer.types ?? []).includes("Files")) return true;
+	const types = Array.from(transfer.types ?? []);
+	if (types.includes(EDITOR_DRAG_TYPE)) return false;
+	if (types.includes("Files")) return true;
 	return Array.from(transfer.items ?? []).some((item) => item.kind === "file");
 }
 

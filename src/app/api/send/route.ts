@@ -12,7 +12,7 @@ import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { storedFileRefusal } from "@/lib/email/missing-attachment";
-import { settleInlineFiles } from "@/lib/email/inline-picture-utils";
+import { withoutNewBrokenPictures } from "@/lib/email/draft-pictures";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { isAiAssistedDraft, learnFromComposerSend } from "@/lib/agent/writing-style";
 import { PAST_SCHEDULE_MESSAGE, isPastScheduledSend, resolveComposerSendTime } from "@/lib/email/undo-send-utils";
@@ -37,6 +37,8 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: PAST_SCHEDULE_MESSAGE }, { status: 400 });
 	}
 
+	let html = parsed.data.html;
+
 	// Files already stored on the draft (a forwarded message's attachments) ride
 	// along with whatever the composer uploaded in this request.
 	if (draftId) {
@@ -59,11 +61,9 @@ export async function POST(request: Request) {
 			if (refusal) return refusal;
 			throw err;
 		}
+		// A picture the stored draft no longer names and no file answers was removed, in another tab say.
+		if (html) html = await withoutNewBrokenPictures(env, draft, html, attachments);
 	}
-
-	// A picture the text shows goes inline; every other file goes as an attachment, so none arrives unseen. A picture
-	// no file answers is left out, so none arrives broken.
-	const html = settleInlineFiles(attachments, parsed.data.html);
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);
 	try {

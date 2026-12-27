@@ -196,29 +196,29 @@ test("the way back writes nothing but a cid: address into src, whatever the page
 	}
 });
 
-test("a cid: address is built anew: quotes, markup, capitals, entities and unknown ids stay one inert address", () => {
+test("a reference no file answers is written back as it was, a file's own by the file's name for it", () => {
 	const pictures = composerPictures("draft", [file("a", "Plan@x")]);
 	const cases = [
-		["CID:Plan@x", "cid:Plan@x"],
-		["  cId:Plan@x\n", "cid:Plan@x"],
-		["c\tid:Plan@x", "cid:Plan@x"],
-		['cid:"><img src=x onerror=alert(1)>', "cid:%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E"],
-		["cid:javascript:alert(1)", "cid:javascript:alert(1)"],
-		["cid:%22%20onerror=%22x", "cid:%22%20onerror=%22x"],
-		["cid:other@elsewhere", "cid:other@elsewhere"],
-		["cid:../../api/messages/other", "cid:../../api/messages/other"],
-		["cid:\uD800", "cid:%EF%BF%BD"],
+		"cid:plan@x",
+		"cid:<Plan@x>",
+		"CID:other@elsewhere",
+		'cid:"><img src=x onerror=alert(1)>',
+		"cid:javascript:alert(1)",
+		"cid:%22%20onerror=%22x",
+		"cid:../../api/messages/other",
 	];
-	for (const [value, expected] of cases)
+	for (const value of cases)
 		// From the note and from src, with the draft's files and without (before they load, and Write with Kite).
 		for (const element of [held(value, ""), held(null, value)])
 			for (const files of [pictures, null]) {
 				const clone = element.cloneNode(true);
-				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", expected]]], value);
+				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", value]]], value);
 			}
-	// Percent runs name the file they match; without the files the address stays as it was written.
-	assert.deepEqual(images(editorPictureHtml(held("cid:Plan%40x", ""), pictures)), [[["src", "cid:Plan@x"]]]);
-	assert.deepEqual(images(editorPictureHtml(held("cid:Plan%40x", ""), null)), [[["src", "cid:Plan%40x"]]]);
+	// A file of the draft is named by its own Content-ID; without the files the address stays as it was written.
+	for (const value of ["CID:Plan@x", "  cId:Plan@x\n", "c\tid:Plan@x", "cid:Plan%40x"]) {
+		assert.deepEqual(images(editorPictureHtml(held(value, ""), pictures)), [[["src", "cid:Plan@x"]]], value);
+		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [[["src", value]]], value);
+	}
 	// Entities are the parser's to decode: the same rules then apply to what they spell.
 	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
 	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);

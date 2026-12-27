@@ -3,18 +3,20 @@ import test from "node:test";
 import { jmapContext } from "./support/jmap-database.mjs";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
-/** What the files of a draft are in the mail that goes out. */
+/** The pictures in the text of a message being written, and what goes out of them. */
 // The rules on their own, with a source map: they are in the coverage gate.
-const { settleInlineFiles, withLinkedPictures, withoutRemovedPictures } = await bundleModules(
+const { withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures } = await bundleModules(
 	"kite-inline-picture-rules-",
-	[["settleInlineFiles, withLinkedPictures, withoutRemovedPictures", "src/lib/email/inline-picture-utils.ts"]],
-);
-const { buildMimeMessage, prepareCloudflareAttachments } = await bundleModules(
-	"kite-inline-picture-send-",
 	[
-		["buildMimeMessage", "src/lib/email/mime-build-utils.ts"],
-		["prepareCloudflareAttachments", "src/lib/email/cloud-attachment-utils.ts"],
+		[
+			"withLinkedPictures, withoutNewUnansweredPictures, withoutRemovedPictures",
+			"src/lib/email/inline-picture-utils.ts",
+		],
 	],
+);
+const { prepareCloudflareAttachments } = await bundleModules(
+	"kite-inline-picture-send-",
+	[["prepareCloudflareAttachments", "src/lib/email/cloud-attachment-utils.ts"]],
 	// A wide slice of the app: its gated utility files are covered by their own tests.
 	{ sourcemap: false },
 );
@@ -25,26 +27,6 @@ const file = (filename, contentId, disposition = "inline", size = 4) => ({
 	content: new ArrayBuffer(size),
 	contentId,
 	disposition,
-});
-
-test("a file the text shows goes inline with its Content-ID, every other one as an attachment", () => {
-	const files = [
-		file("plan.png", "<plan@x>", "attachment"),
-		file("twin.png", "plan@x"),
-		file("logo.png", "logo@x"),
-		file("upload.png", undefined, "attachment"),
-	];
-	settleInlineFiles(files, '<p>Plan</p><img src="cid:plan%40x">');
-
-	assert.deepEqual(
-		files.map(({ disposition, contentId }) => [disposition, contentId]),
-		[
-			["inline", "plan@x"],
-			["attachment", null],
-			["attachment", null],
-			["attachment", null],
-		],
-	);
 });
 
 test("a removed file takes only the pictures it alone answered", () => {
@@ -59,38 +41,23 @@ test("a removed file takes only the pictures it alone answered", () => {
 	assert.equal(withoutRemovedPictures(html, { contentId: null }, []), html);
 });
 
-test("a picture no file answers is not sent, and nothing else of the HTML changes", () => {
-	// Fresh each time: settling marks the files.
-	const files = () => [file("plan.png", "<plan@x>"), file("notes.pdf", "notes@x")];
+test("a new picture no file answers is left out, and nothing else of the HTML changes", () => {
+	const files = [file("plan.png", "<plan@x>"), file("notes.pdf", "notes@x")];
+	const without = (html, stored = null) => withoutNewUnansweredPictures(html, stored, files);
 	const kept = '<p>Plan</p><img src="cid:plan%40x"><img src="https://example.org/a.png"><img alt="none">';
-	// A forwarded mail that quoted a picture without its part, and a file removed while the send was on its way.
 	const html = `${kept}<IMG alt="a > b" SRC = 'cid:orphan&#64;gone'><a href="cid:gone@x">x</a><img src="cid:logo@x" />`;
 
-	assert.equal(settleInlineFiles(files(), html), `${kept}<a href="cid:gone@x">x</a>`);
-	// A file that is there answers, whatever its type; without any file, nothing does.
-	assert.equal(settleInlineFiles(files(), '<img src="cid:notes@x">'), '<img src="cid:notes@x">');
-	assert.equal(settleInlineFiles([], '<p>a</p><img src="cid:orphan@gone" alt="orphan">'), "<p>a</p>");
-	assert.equal(settleInlineFiles(files(), undefined), undefined);
+	assert.equal(without(html), `${kept}<a href="cid:gone@x">x</a>`);
+	// A file that is there answers, whatever its type.
+	assert.equal(without('<img src="cid:notes@x">'), '<img src="cid:notes@x">');
+	assert.equal(withoutNewUnansweredPictures('<p>a</p><img src="cid:orphan@gone" alt="orphan">', null, []), "<p>a</p>");
 });
 
-test("the built message relates the shown picture to the HTML and attaches the rest", () => {
-	const attachments = [file("plan.png", "plan@x"), file("logo.png", "logo@x")];
-	const html = '<p>Plan</p><img src="cid:plan@x">';
-	settleInlineFiles(attachments, html);
-	const { raw } = buildMimeMessage({
-		from: "a@example.com",
-		to: ["b@example.org"],
-		subject: "Plan",
-		html,
-		attachments,
-	});
-	const message = new TextDecoder().decode(raw);
+test("a reference the stored draft already holds stays, however it is written now", () => {
+	const stored = '<p>Old</p><img src="cid:<logo@x>"><img src="CID:Other@x">';
+	const html = '<img src="cid:%3Clogo@x%3E"><img src="cid:Other@x"><img src="cid:other@x">';
 
-	const [beforeRelated] = message.split("multipart/related");
-	assert.match(beforeRelated, /multipart\/mixed/);
-	assert.equal(message.match(/^Content-ID: .*$/gm)?.join(), "Content-ID: <plan@x>");
-	assert.match(message, /Content-Disposition: inline; filename="plan.png"/);
-	assert.match(message, /Content-Disposition: attachment; filename="logo.png"/);
+	assert.equal(withoutNewUnansweredPictures(html, stored, []), '<img src="cid:%3Clogo@x%3E"><img src="cid:Other@x">');
 });
 
 test("a picture that becomes a link is shown from it, and only the image address changes", () => {
@@ -138,14 +105,7 @@ test("Cloudflare sends a picture too large for the mail as a link, and keeps the
 });
 
 test("a reference means one file: the Content-ID as written before its decoded reading", () => {
-	const files = [file("literal.png", "plan%40x"), file("decoded.png", "plan@x")];
 	const html = '<img src="cid:plan%40x">';
-	settleInlineFiles(files, html);
-
-	assert.deepEqual(
-		files.map(({ disposition }) => disposition),
-		["inline", "attachment"],
-	);
 	// The one that travels keeps the address, though the other reading has a link.
 	const links = new Map([
 		["plan%40x", null],

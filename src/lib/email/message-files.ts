@@ -194,7 +194,7 @@ export async function attachFiles(
 export async function insertWithAttachmentsOf(
 	env: CloudflareEnv,
 	fromMessageId: string,
-	to: { messageId: string; userId: string; insert: NewMessage["insert"] },
+	to: { messageId: string; userId: string; insert: NewMessage["insert"]; also?: NewMessage["also"] },
 ): Promise<{ attachments: AttachmentMetadata[]; missing: string[] }> {
 	const rows = await getDb(env)
 		.select(ATTACHMENT_ROW_COLUMNS)
@@ -209,8 +209,8 @@ export async function insertWithAttachmentsOf(
 			contentId: source.contentId,
 		},
 	}));
-	const { messageId, userId, insert } = to;
-	const copies = await attachFiles(env, { messageId, userId, message: { insert, withoutLost: true } }, files);
+	const { messageId, userId, insert, also } = to;
+	const copies = await attachFiles(env, { messageId, userId, message: { insert, also, withoutLost: true } }, files);
 	return {
 		attachments: copies.filter((copy) => copy !== null),
 		missing: rows.filter((_, index) => !copies[index]).map((row) => row.filename),

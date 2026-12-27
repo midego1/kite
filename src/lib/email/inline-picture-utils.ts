@@ -1,7 +1,6 @@
 /**
- * What the files of a draft are in the mail that goes out, decided by the HTML that is sent: a file an `<img>` of its
- * text names is inline, with that Content-ID; every other file is an ordinary attachment. Whether a style hides the
- * picture is not judged here (that takes a DOM): the composer lists such a file, so the sender still sees it.
+ * The `<img>`s of a message being written that name their file by Content-ID (`cid:`): which of them leave the HTML,
+ * and where one points when its file travels as a link. Everything else of the HTML stays byte for byte.
  */
 import { Tokenizer, type TokenizerCallbacks } from "htmlparser2";
 import type { AttachmentContent } from "./attachment-types";
@@ -84,14 +83,23 @@ function withoutImages(html: string, drop: (value: string) => boolean): string {
 }
 
 /**
- * The HTML without the pictures no file of the message answers: they would arrive as broken pictures. Such a reference
- * comes from a forwarded mail that quoted a picture without carrying it, or from a file removed while the message was
- * on its way. A file that cannot be read now is not among these: loading the files refuses the send first. For HTML
- * Kite's composer wrote; a mail app's own draft is submitted as it is.
+ * The HTML without the pictures that are new with it and have no file: `stored`, the draft as it is stored, did not name
+ * them and no file of the message answers them. Such a picture was removed from the message meanwhile, or never had a
+ * file, and would arrive broken. A reference the stored draft already holds stays, however it is spelled: a mail app may
+ * name a file in ways Kite cannot follow, and a broken picture is less bad than a lost one.
  */
-export function withoutUnansweredPictures(html: string, files: Pick<AttachmentContent, "contentId">[]): string {
+export function withoutNewUnansweredPictures(
+	html: string,
+	stored: string | null,
+	files: Pick<AttachmentContent, "contentId">[],
+): string {
+	const held = new Set(imagesOf(stored ?? "").flatMap(({ src }) => (src ? cidUrlIds(src.value) : [])));
 	const known = new Set(files.map(fileContentId));
-	return withoutImages(html, (value) => referencedId(value, known) === undefined);
+	// Compared by every reading of the address, so that the same one encoded anew is still held.
+	return withoutImages(
+		html,
+		(value) => !cidUrlIds(value).some((id) => held.has(id)) && referencedId(value, known) === undefined,
+	);
 }
 
 /** The HTML without the pictures of a removed file that none of the remaining files answers. */
@@ -106,37 +114,6 @@ export function withoutRemovedPictures(
 		html,
 		(value) => referencedId(value, gone) !== undefined && referencedId(value, known) === undefined,
 	);
-}
-
-/**
- * Settles the files and the HTML of a draft as it is sent, and returns that HTML. Marks each file in place (a copy
- * would lose which stored row it was read from). Of files that share a Content-ID the first is the one the text shows,
- * as in the reader and the composer.
- */
-export function settleInlineFiles(
-	files: Pick<AttachmentContent, "disposition" | "contentId">[],
-	html: string | null | undefined,
-): string | undefined {
-	const sent = html ? withoutUnansweredPictures(html, files) : undefined;
-	const ids = files.map(fileContentId);
-	const known = new Set(ids);
-	const shown = new Set<string>();
-	for (const { src } of sent ? imagesOf(sent) : []) {
-		const id = src && referencedId(src.value, known);
-		if (id) shown.add(id);
-	}
-	files.forEach((file, index) => {
-		const id = ids[index];
-		// Taken out as it is used: a second file with the same Content-ID is not the one shown.
-		if (id && shown.delete(id)) {
-			file.disposition = "inline";
-			file.contentId = id;
-		} else {
-			file.disposition = "attachment";
-			file.contentId = null;
-		}
-	});
-	return sent;
 }
 
 /**

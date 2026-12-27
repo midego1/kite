@@ -71,6 +71,7 @@ import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { refusedAttachments } from "./compose-attachment-utils";
 import { displayedPictureHtml } from "./composer-picture-utils";
 import { useComposePictures } from "./use-compose-pictures";
+import { REMOVAL_LIMIT_MS, usePendingRemovals, type StripPictures } from "./use-pending-removals";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
 import { responseError } from "./response-error-utils";
@@ -153,8 +154,7 @@ export function ComposeForm({
 	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
-	// Removals the server has not answered yet.
-	const [removals] = useState(() => new Set<Promise<boolean>>());
+	const removals = usePendingRemovals();
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -358,7 +358,8 @@ export function ComposeForm({
 		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
 		setLoading(true);
 		// A file being removed is gone before the send, or it would still go out. A failed removal has said so.
-		if ((await Promise.all(removals)).includes(false)) {
+		const strip = await removals.settle();
+		if (!strip) {
 			outgoing?.forget();
 			setLoading(false);
 			return;
@@ -372,13 +373,17 @@ export function ComposeForm({
 		const currentDraftId = draftSaves.draftId;
 		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
+		// Read before the wait: a file removed during it takes its pictures with it here too.
+		const authored = strip(html);
+		const quoted = quotedHtml && strip(quotedHtml);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
-		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(html), quotedHtml));
+		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(authored), quoted));
 		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
-		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
+		const written = { html: authored, quotedHtml: quoted };
+		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, ...written };
 		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender };
 		const body = buildSendFormData({
 			attachments: unsent,
@@ -658,22 +663,21 @@ export function ComposeForm({
 		router.push("/inbox");
 	}
 
-	/** Keeps the removal until it is answered, for a send to wait for. */
 	function removeStoredAttachment(attachmentId: string) {
-		const removal = deleteStoredAttachment(attachmentId);
-		removals.add(removal);
-		void removal.finally(() => removals.delete(removal));
+		removals.track(deleteStoredAttachment(attachmentId));
 	}
 
 	/** False when the server did not remove the file, which stays on the message. */
-	async function deleteStoredAttachment(attachmentId: string): Promise<boolean> {
+	async function deleteStoredAttachment(attachmentId: string): Promise<StripPictures | false> {
 		const id = draftSaves.draftId;
 		const file = storedAttachments.find((item) => item.id === attachmentId);
-		if (!id || !file) return true;
-		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" }).catch(
-			() => null,
-		);
-		if (!res?.ok) {
+		if (!id || !file) return (value) => value;
+		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, {
+			method: "DELETE",
+			signal: AbortSignal.timeout(REMOVAL_LIMIT_MS),
+		}).catch(() => null);
+		// Not found: the file is already gone (removed in another tab, or an earlier answer got lost).
+		if (!res?.ok && res?.status !== 404) {
 			setToast({ type: "error", message: t("Could not remove attachment") });
 			return false;
 		}
@@ -682,7 +686,7 @@ export function ComposeForm({
 		setHtml(strip);
 		setQuotedHtml((current) => (current ? strip(current) : current));
 		setStoredAttachments((current) => current.filter((item) => item.id !== attachmentId));
-		return true;
+		return strip;
 	}
 
 	function addAttachments(files: FileList | File[] | null) {
@@ -803,6 +807,7 @@ export function ComposeForm({
 				data-compose-sheet={mode}
 				data-compose-state={minimized ? "minimized" : modalMode ? "modal" : "docked"}
 				tabIndex={-1}
+				inert={removals.waiting}
 				className={cn(frameClass, "focus:outline-none", sentInline && "hidden")}
 				{...composeFrameAria({ mode, minimized, modalMode })}
 				onKeyDown={(event) => {

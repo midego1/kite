@@ -71,14 +71,15 @@ function referenceOf(image: Element): string | null {
 	return null;
 }
 
-/** The address an image is saved and sent with, when it stands for a `cid:` picture: always built anew. */
+/**
+ * The address an image is saved and sent with, when it stands for a `cid:` picture: the file's own name, or for one no
+ * file answers the reference as it was written, so that the draft keeps it.
+ */
 function savedReference(image: Element, pictures: ComposerPictures | null): string | undefined {
 	const held = referenceOf(image);
 	if (held === null) return pictures?.referenceFor(image.getAttribute("src") ?? "");
 	const file = pictures?.find(held);
-	// A file of this message names itself; without one the id is all there is, as it was written.
-	const own = file && pictures?.referenceFor(file.url);
-	return own ?? cidReference(cidUrlIds(held)[0] ?? "");
+	return (file && pictures?.referenceFor(file.url)) || held;
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */

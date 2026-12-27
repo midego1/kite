@@ -196,7 +196,9 @@ test("a picture no file answers is neither shown as an empty box nor sent", asyn
 	}
 });
 
-test("Send pressed while a removal is still on its way waits for it, and stops when it fails", async ({ browser }) => {
+test("Send waits for a removal on its way, takes no input meanwhile, and gives up on a failed one", async ({
+	browser,
+}) => {
 	test.setTimeout(150_000);
 	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
 	try {
@@ -212,14 +214,16 @@ test("Send pressed while a removal is still on its way waits for it, and stops w
 		const popup = await popOut(await forward(racing));
 		await expect(chip(popup, "logo.png")).toBeVisible();
 
-		// The removal is held before it reaches the server; `fails` is what the server then says.
+		// The removal is held before it reaches the server; `answer` is what then happens to it.
 		let release = () => {};
-		let fails = true;
+		let answer: "none" | "fails" | "gone" = "none";
 		let held = Promise.resolve();
 		await page.route(/\/api\/drafts\/[^/]+\/attachments\/[^/]+$/, async (route) => {
 			if (route.request().method() !== "DELETE") return route.fallback();
 			await held;
-			if (fails) return route.fulfill({ status: 500, json: { error: "no" } });
+			if (answer === "fails") return route.fulfill({ status: 500, json: { error: "no" } });
+			// Removed elsewhere first, so the server answers that there is no such file.
+			await api.delete(new URL(route.request().url()).pathname);
 			await route.fallback();
 		});
 		let sends = 0;
@@ -230,21 +234,38 @@ test("Send pressed while a removal is still on its way waits for it, and stops w
 			held = new Promise<void>((resolve) => (release = resolve));
 			await popup.getByRole("button", { name: "Remove logo.png" }).click();
 			await press();
-			// Nothing leaves while the file may still be on the message.
+			// Nothing leaves while the file may still be on the message, and nothing typed now could be left behind.
+			await expect(popup).toHaveAttribute("inert", "");
+			await page.keyboard.type("Too late");
 			await page.waitForTimeout(1_500);
 			expect(sends).toBe(0);
-			release();
 		};
+		const refused = async () => {
+			await expect(popup).not.toHaveAttribute("inert");
+			await expect(popup.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+			await expect(chip(popup, "logo.png")).toBeVisible();
+			await expect(popup.getByText("Too late")).toHaveCount(0);
+			expect(sends).toBe(0);
+		};
+		const failed = page.getByText("Could not remove attachment");
 
+		// Never answered: the wait has an end.
 		await removeAndSend(() => send(popup));
-		await expect(page.getByText("Could not remove attachment")).toBeVisible();
-		await expect(popup.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
-		await expect(chip(popup, "logo.png")).toBeVisible();
-		expect(sends).toBe(0);
+		await expect(failed).toBeVisible({ timeout: 20_000 });
+		await refused();
+		await expect(failed).toBeHidden({ timeout: 20_000 });
 
-		fails = false;
-		// Already addressed.
-		await removeAndSend(() => popup.getByRole("button", { name: "Send", exact: true }).click());
+		// Already addressed from here on.
+		const press = () => popup.getByRole("button", { name: "Send", exact: true }).click();
+		answer = "fails";
+		await removeAndSend(press);
+		release();
+		await expect(failed).toBeVisible();
+		await refused();
+
+		answer = "gone";
+		await removeAndSend(press);
+		release();
 		const sent = await sentMessage(smtp, 0);
 		expect(sent.html).toContain("Our logo:");
 		expect(sent.html).not.toContain("<img");
@@ -254,13 +275,18 @@ test("Send pressed while a removal is still on its way waits for it, and stops w
 	}
 });
 
-/** A draft as a mail app saves one over JMAP: a picture in its HTML, named by Content-ID. */
-async function draftFromAnotherApp(api: APIRequestContext, token: string, subject: string): Promise<string> {
+/** A draft as a mail app saves one over JMAP: a picture in its HTML, named by `reference`. */
+async function draftFromAnotherApp(
+	api: APIRequestContext,
+	token: string,
+	subject: string,
+	{ localPart = "support", reference = `room@${token}` } = {},
+): Promise<string> {
 	await confirmIdentity(api);
 	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
 		mailboxes: { id: string; localPart: string; hostname: string }[];
 	};
-	const mailbox = mailboxes.find((item) => item.localPart === "support");
+	const mailbox = mailboxes.find((item) => item.localPart === localPart);
 	expect(mailbox).toBeDefined();
 	const made = await api.post("/api/api-keys", {
 		data: { name: `draft ${token}`, scopes: ["jmap"], mailboxIds: [mailbox!.id] },
@@ -293,7 +319,7 @@ async function draftFromAnotherApp(api: APIRequestContext, token: string, subjec
 			draft: {
 				mailboxIds: { [drafts.id]: true },
 				keywords: { $draft: true },
-				from: [{ email: "support@example.com" }],
+				from: [{ email: `${localPart}@example.com` }],
 				to: [{ email: "noor@example.org" }],
 				subject,
 				bodyStructure: {
@@ -305,7 +331,7 @@ async function draftFromAnotherApp(api: APIRequestContext, token: string, subjec
 				},
 				bodyValues: {
 					"1": {
-						value: `<div>The room:</div><div><img src="cid:room@${token}" alt="Room" width="40" height="40"></div>`,
+						value: `<div>The room:</div><div><img src="cid:${reference}" alt="Room" width="40" height="40"></div>`,
 					},
 				},
 			},
@@ -365,4 +391,38 @@ test("a draft from another app shows its picture, which is listed once it is del
 			return [draft.htmlBody.includes("cid:"), draft.attachments.length];
 		})
 		.toEqual([false, 0]);
+});
+
+test("a draft from another app keeps a picture it names in capitals, through the composer's save and Send", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const { token, to, api, page, smtp, send, close } = await sender(browser);
+	try {
+		const reference = `ROOM@${token}`;
+		const id = await draftFromAnotherApp(api, token, `Capitals ${token}`, {
+			localPart: to.split("@")[0],
+			reference,
+		});
+		const saved = page.waitForResponse(
+			(response) => response.request().method() === "PATCH" && response.url().endsWith(`/api/drafts/${id}`),
+		);
+		await page.goto(`/drafts/${id}`);
+		// The composer saves what it opened, untouched.
+		expect((await saved).status()).toBe(200);
+		const { draft } = (await (await api.get(`/api/drafts/${id}`)).json()) as { draft: { htmlBody: string } };
+		expect(draft.htmlBody).toContain(`src="cid:${reference}"`);
+
+		const composer = page.locator("[data-compose-sheet]").first();
+		// The lookup does not follow the capitals, so the file is listed as well.
+		await expect(chip(composer, "room.png")).toBeVisible();
+		await send(composer);
+		const sent = await sentMessage(smtp, 0);
+		expect(sent.html).toContain(`src="cid:${reference}"`);
+		expect(
+			sent.attachments.map(({ filename, disposition, contentId }) => ({ filename, disposition, contentId })),
+		).toEqual([{ filename: "room.png", disposition: "inline", contentId: `<room@${token}>` }]);
+	} finally {
+		await close();
+	}
 });

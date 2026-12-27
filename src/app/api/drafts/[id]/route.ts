@@ -10,7 +10,7 @@ import type { DraftRouteParams } from "./types";
 import { selectDraftWithBody } from "./utils";
 import { draftSendableFields, getDraftSender, readDraftPayload, userOwnsDraft } from "../utils";
 import { listMessageAttachments } from "@/lib/email/attachments";
-import { withoutUnansweredPictures } from "@/lib/email/inline-picture-utils";
+import { withoutNewBrokenPictures } from "@/lib/email/draft-pictures";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { parseAgentScheduledAt } from "@/lib/agent/schedule";
 import { draftSaveChangesPayload } from "@/lib/agent/approvals/snapshot-utils";
@@ -76,9 +76,10 @@ export async function PATCH(request: Request, { params }: DraftRouteParams) {
 	}
 
 	const next = draftSendableFields(sender, input);
-	// A mail app that submits the draft sends its HTML as it is: no picture is stored that no file of the draft answers.
-	if (next.htmlBody && /<img/i.test(next.htmlBody))
-		next.htmlBody = withoutUnansweredPictures(next.htmlBody, await listMessageAttachments(env, id)) || null;
+	// A picture this save brings that has no file (removed meanwhile in another tab, say) is not stored.
+	if (next.htmlBody)
+		next.htmlBody =
+			(await withoutNewBrokenPictures(env, draft, next.htmlBody, await listMessageAttachments(env, id))) || null;
 	// An autosave of an untouched composer writes the same values; it must not count as an edit of an
 	// assistant draft, or it invalidates the send review the user is looking at.
 	if (agent && !draftSaveChangesPayload({ ...draft, scheduledAt: agent.scheduledAt }, { ...next, scheduledAt }))

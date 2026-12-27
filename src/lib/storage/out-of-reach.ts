@@ -125,6 +125,16 @@ function asToldFailure(error: unknown): unknown {
 	return isAnswerAboutObject(error) ? new ObjectRefusedError(error) : null;
 }
 
+/** The store behind an error that `reachObject` made of a status: the router's own lookups need not reach that one. */
+const failedStores = new WeakMap<StorageOutOfReachError, Pick<KiteBucket, "head">>();
+
+/** `asToldFailure` of a read from `bucket`, which it notes when the status is the store's own. */
+function toldBy(bucket: Pick<KiteBucket, "head">, error: unknown): unknown {
+	const told = asToldFailure(error);
+	if (told !== error && told instanceof StorageOutOfReachError) failedStores.set(told, bucket);
+	return told;
+}
+
 /**
  * Reads one object of one store, and tells what a failure is about. An answer about the object itself throws
  * `ObjectRefusedError`. After any other failure one lookup asks whether the store answers at all (`answers`); if not, it
@@ -140,14 +150,14 @@ export async function reachObject<T>(
 	try {
 		return await read();
 	} catch (error) {
-		const told = asToldFailure(error);
+		const told = toldBy(bucket, error);
 		if (told) throw told;
 		if (!(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
 	}
 	try {
 		return await read();
 	} catch (error) {
-		const told = asToldFailure(error);
+		const told = toldBy(bucket, error);
 		if (told) throw told;
 		const denied = error instanceof AwsError && error.status >= 400 && error.status < 500;
 		if (!denied && !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
@@ -157,8 +167,9 @@ export async function reachObject<T>(
 
 /**
  * `reachObject` for a reader that must not call one object an outage. A 503 or 429 counts as the store's own there, but
- * some stores answer it for one damaged object, for good. So after such an answer one lookup asks whether the store does
- * answer; if so the read is tried once more, and then throws `ObjectUnreadableError`.
+ * some stores answer it for one damaged object, for good. So after such an answer a lookup asks whether the store does
+ * answer; if so the read is tried once more, and then throws `ObjectUnreadableError`. Behind the router the store that
+ * failed is asked itself too: a mail in cold storage is in a store that a lookup of another key never reaches.
  */
 export async function reachObjectOnly<T>(
 	bucket: Pick<KiteBucket, "head">,
@@ -173,6 +184,8 @@ export async function reachObjectOnly<T>(
 		return await reachObject(bucket, key, read);
 	} catch (error) {
 		if (!ownStatus(error) || !(await answers(bucket, key))) throw error;
+		const failed = failedStores.get(error as StorageOutOfReachError);
+		if (failed && failed !== bucket && !(await answers(failed, key))) throw error;
 	}
 	try {
 		return await reachObject(bucket, key, read);

@@ -1975,6 +1975,9 @@ impl Engine {
 		let mut bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
 		let not_found = answer.strings("notFound");
 		self.remove_gone(&not_found)?;
+		if !not_found.is_empty() {
+			(self.notify)(SyncEvent::Changed);
+		}
 		let answered: HashSet<&str> =
 			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
 		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
@@ -2411,6 +2414,9 @@ impl Engine {
 				self.note_refetch(back)?;
 				return Err(error.into());
 			}
+			// One of them may still wait for its body, and that moment may have passed while it was gone.
+			self.stand_ins_known = false;
+			self.bodies_later_at.get_or_insert_with(|| Instant::now() + BODIES_LATER);
 			self.queued(&back.iter().cloned().collect::<Vec<_>>());
 			if done > 0 {
 				self.tell(mail_notice("no_undo", ""));

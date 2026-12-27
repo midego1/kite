@@ -1306,7 +1306,10 @@ fn a_body_kite_cannot_hand_over_now_comes_later_and_holds_up_no_other() {
 
 /// A mail server whose storage refuses the HTML of one mail and says so (`kite:bodyUnavailable`).
 fn refusing(name: &str, id: &str) -> Setup {
-	let mut kite = standard_mail();
+	refusing_in(name, id, standard_mail())
+}
+
+fn refusing_in(name: &str, id: &str, mut kite: Kite) -> Setup {
 	kite.refused.insert(id.into());
 	let setup = setup(name, kite);
 	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
@@ -1396,6 +1399,18 @@ fn a_refused_body_becomes_whole_once_kite_reads_it_again() {
 		let heard = if opened { SyncEvent::BodiesReady(t2) } else { SyncEvent::Changed };
 		assert!(setup.events.lock().unwrap().contains(&heard), "an open conversation shows it");
 	}
+}
+
+#[test]
+fn a_mail_found_gone_while_its_body_is_asked_for_leaves_the_screen() {
+	let mut setup = refusing("refused-gone", "e3");
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().mail.retain(|mail| mail.id != "e3");
+	setup.engine.stand_ins_at = Some((Instant::now(), 0));
+	setup.events.lock().unwrap().clear();
+	assert!(setup.engine.retry_stand_ins().unwrap());
+	assert!(inbox(setup.engine.store(), None).iter().all(|row| row.thread_id != "t2"));
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::Changed), "the list draws itself again");
 }
 
 #[test]

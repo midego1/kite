@@ -208,6 +208,31 @@ for (const runtime of RUNTIMES) {
 		assert.deepEqual([api.status, api.body.messages.map((row) => row.bodyUnavailable)], [200, [undefined, undefined]]);
 	});
 
+	test(`a cold store that refuses everything is an outage, one mail in it is not (${runtime})`, async (t) => {
+		const kite = await fixture(t, { runtime });
+		const key = addMail(kite, "far");
+		// New mail goes to the default store, which answers; this one was moved to the other.
+		kite.database.db.exec("DELETE FROM storage_routes");
+		kite.database.db
+			.prepare(
+				"INSERT INTO object_locations (key, object_class, store_id, size, moved_at) VALUES (?, 'mail', 'sto_mail', 10, 1)",
+			)
+			.run(key);
+		app.clearStorageConfigCache();
+		assert.equal(htmlOf((await getBodies(kite, ["far"])).result.list[0]), HTML);
+
+		for (const fault of [READ_FAULTS[503], READ_FAULTS[429], READ_FAULTS[500], "network"]) {
+			kite.state.fault = () => fault;
+			assert.equal((await getBodies(kite, ["far"])).result.type, "serverUnavailable");
+			assert.equal((await list(kite)).status, 503);
+			kite.state.fault = (method, path) => (method === "GET" && path === `/mail/${key}` ? fault : null);
+			const { result } = await getBodies(kite, ["far"]);
+			assert.ok(JSON.stringify(result.list[0].bodyValues).includes(TEXT));
+			assert.deepEqual([result.list.length, result.notFound], [1, []]);
+			assert.equal((await list(kite)).body.messages[0].bodyUnavailable, true);
+		}
+	});
+
 	test(`a store that fails by chance loses no mail and says nothing is gone (${runtime})`, async (t) => {
 		const kite = await fixture(t, { runtime });
 		const ids = Array.from({ length: 12 }, (_, index) => `m${index}`);

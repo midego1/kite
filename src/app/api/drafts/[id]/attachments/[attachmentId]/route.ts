@@ -13,22 +13,35 @@ type DraftAttachmentRouteParams = {
 };
 
 /**
- * Takes the removed file's pictures out of the stored HTML. The composer does so too and saves, but it may be closed
- * first, and a mail app that submits the draft sends its HTML as it is.
+ * Takes the pictures of the file being removed out of the stored HTML. The composer does so too and saves, but it may
+ * be closed first, and a mail app that submits the draft sends its HTML as it is.
  */
-async function dropPicturesOf(
-	env: CloudflareEnv,
-	draft: { id: string; htmlBody: string | null },
-	removed: { contentId: string | null },
-) {
-	if (!draft.htmlBody || !removed.contentId) return;
-	const kept = withoutRemovedPictures(draft.htmlBody, removed, await listMessageAttachments(env, draft.id));
-	if (kept === draft.htmlBody) return;
-	// Only over the HTML that was read: a save that came in meanwhile is newer, and the composer saves once more.
-	await getDb(env)
-		.update(messages)
-		.set({ htmlBody: kept || null })
-		.where(and(eq(messages.id, draft.id), eq(messages.htmlBody, draft.htmlBody)));
+async function dropPicturesOf(env: CloudflareEnv, draftId: string, removedId: string) {
+	const files = await listMessageAttachments(env, draftId);
+	const removed = files.find((file) => file.id === removedId);
+	if (!removed?.contentId) return;
+	const others = files.filter((file) => file !== removed);
+	const db = getDb(env);
+	const drafted = eq(messages.id, draftId);
+	// Only over the HTML that was read: a save that comes in meanwhile is newer, so that one is read and cleaned.
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const [draft] = await db.select({ html: messages.htmlBody }).from(messages).where(drafted).limit(1);
+		if (!draft?.html) return;
+		const kept = withoutRemovedPictures(draft.html, removed, others);
+		if (kept === draft.html) return;
+		const written = await db
+			.update(messages)
+			.set({ htmlBody: kept || null })
+			.where(and(drafted, eq(messages.htmlBody, draft.html)))
+			.returning({ id: messages.id });
+		if (written.length) return;
+	}
+}
+
+/** The pictures before the file: should that fail, the file is still there and removing it again does both. */
+async function removeDraftFile(env: CloudflareEnv, draftId: string, attachmentId: string) {
+	await dropPicturesOf(env, draftId, attachmentId);
+	return deleteMessageAttachment(env, draftId, attachmentId);
 }
 
 /** Drop one file from a draft, e.g. an attachment carried over by Forward the user does not want to send. */
@@ -38,17 +51,17 @@ export async function DELETE(request: Request, { params }: DraftAttachmentRouteP
 	const { user, error } = await requireSessionUser(env, request);
 	if (error) return error;
 	const db = getDb(env);
-	const [draft] = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
+	const owned = { userId: messages.userId, status: messages.status };
+	const [draft] = await db.select(owned).from(messages).where(eq(messages.id, id)).limit(1);
 
 	if (!userOwnsDraft(draft, user.id)) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
 	}
 
-	const removed = await deleteMessageAttachment(env, id, attachmentId);
+	const removed = await removeDraftFile(env, id, attachmentId);
 	if (!removed) {
 		return NextResponse.json({ error: "Attachment not found" }, { status: 404 });
 	}
-	await dropPicturesOf(env, draft, removed);
 	await db
 		.update(agentDraftMetadata)
 		.set({ revision: sql`${agentDraftMetadata.revision} + 1`, humanEditedAt: new Date() })

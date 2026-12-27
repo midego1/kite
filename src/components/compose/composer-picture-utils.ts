@@ -17,7 +17,10 @@ const PIXEL = /^\s*(?:0*\.\d+|0*1(?:\.0*)?)\s*(?:px)?\s*$/i;
 /** A `cid:` address from its first character on. */
 const CID_ADDRESS = /^cid:./i;
 /** What no address holds. */
-const NOT_IN_AN_ADDRESS = /[\s\p{Cc}"'<>]/u;
+const NOT_IN_AN_ADDRESS = /[\s\p{Cc}]/u;
+
+/** A quote or an angle bracket as an address spells it, which names the same file. */
+const spelledOut = (mark: string) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`;
 
 /**
  * A `cid:` address built from a Content-ID alone: the scheme is written here and everything that is not plainly part
@@ -78,7 +81,8 @@ function referenceOf(image: Element): string | null {
 /**
  * The address an image is saved and sent with, when it stands for a `cid:` picture: the file's own name, or for one no
  * file answers the reference as it was written, so that the draft keeps it. Text read from the page is written only
- * when it is plainly a `cid:` address; `null` for any other, which is then left out. Undefined keeps what is there.
+ * as a `cid:` address from its first character, with nothing in it that could be markup; `null` for any other, which
+ * is then left out. Undefined keeps what is there.
  */
 function savedReference(image: Element, pictures: ComposerPictures | null): string | null | undefined {
 	const held = referenceOf(image);
@@ -87,7 +91,7 @@ function savedReference(image: Element, pictures: ComposerPictures | null): stri
 	const own = file && pictures?.referenceFor(file.url);
 	if (own) return own;
 	if (!CID_ADDRESS.test(held) || NOT_IN_AN_ADDRESS.test(held)) return null;
-	return held;
+	return held.replace(/["'<>]/g, spelledOut);
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */

@@ -246,9 +246,14 @@ const NOT_PLAIN = [
 	"cid:x\u0085y",
 	"cid:",
 	'cid:"><img src=x onerror=alert(1)>',
-	"cid:x'onerror='alert(1)",
-	"cid:<svg/onload=alert(1)>",
 	" cid:javascript:alert(1)",
+];
+/** Quotes and angle brackets are written the way an address spells them, which names the same file. */
+const SPELLED_OUT = [
+	["cid:<Plan@x>", "cid:%3CPlan@x%3E"],
+	["cid:<svg/onload=alert(1)>", "cid:%3Csvg/onload=alert(1)%3E"],
+	["cid:x'onerror='alert(1)", "cid:x%27onerror=%27alert(1)"],
+	['cid:"><script>', "cid:%22%3E%3Cscript%3E"],
 ];
 /** Another address in front of or behind a `cid:` one. */
 const OTHER_SCHEME = [
@@ -270,12 +275,15 @@ function journey(html, pictures) {
 
 const sources = (html) => images(html).flatMap((attributes) => attributes.filter(([name]) => name === "src"));
 
-test("only a plain cid: address is ever written into src; anything else is left out", () => {
+test("only a cid: address without markup is ever written into src; anything else is left out", () => {
 	const pictures = composerPictures("draft", [file("a", "plan@x")]);
 	for (const value of NOT_PLAIN)
 		for (const element of [held(value, ""), held(null, value), held(value, "https://tracker.example/p.png")])
 			for (const files of [pictures, null])
 				assert.deepEqual(images(editorPictureHtml(element.cloneNode(true), files)), [[]], JSON.stringify(value));
+	for (const [value, written] of SPELLED_OUT)
+		for (const element of [held(value, ""), held(null, value)])
+			assert.deepEqual(images(editorPictureHtml(element, pictures)), [[["src", written]]], value);
 	// From a stored draft, through the composer and out again.
 	for (const value of [...NOT_PLAIN, ...OTHER_SCHEME]) {
 		const image = held(null, value).innerHTML;

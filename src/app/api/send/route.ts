@@ -55,14 +55,14 @@ export async function POST(request: Request) {
 		if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
 		try {
 			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
+			// A picture the stored draft no longer names and no file answers was removed, in another tab say.
+			html = await withoutNewBrokenPictures(env, draft, html, attachments);
 		} catch (err) {
 			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
 			const refusal = storedFileRefusal(err);
 			if (refusal) return refusal;
 			throw err;
 		}
-		// A picture the stored draft no longer names and no file answers was removed, in another tab say.
-		html = await withoutNewBrokenPictures(env, draft, html, attachments);
 	}
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);

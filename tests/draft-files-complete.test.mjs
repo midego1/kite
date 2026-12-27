@@ -1006,6 +1006,59 @@ test("a removed file's picture goes with it, whichever way the draft is sent", a
 	await t.test("a mail app submits it", async () => assert.equal((await appSend(id)).html, shown));
 });
 
+test("a removal that cannot clean the draft keeps the file, and a second one does both", async (t) => {
+	const { database, htmlOf, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = htmlOf(id);
+	database.db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF html_body ON messages BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], [written, true]);
+	database.db.exec("DROP TRIGGER refuse");
+	await removeFile(id, "plan.png");
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>Plan</p><img src="cid:orphan@gone">', false]);
+});
+
+test("a save that comes in while a file is removed is the text that gets cleaned", async (t) => {
+	const { database, env, htmlOf, original, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const newer = '<p>Newer</p><img src="cid:plan@x">';
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saved = false;
+	// The save lands between reading the stored text and writing the cleaned one.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!saved && /^update "messages" set "html_body"/.test(statement)) {
+			saved = true;
+			database.db.prepare("UPDATE messages SET html_body = ? WHERE id = ?").run(newer, id);
+		}
+		return prepare(statement);
+	});
+
+	await removeFile(id, "plan.png");
+	assert.deepEqual([saved, htmlOf(id)], [true, "<p>Newer</p>"]);
+});
+
+test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {
+	const { database, env, bucket, original, post, sent } = await pictureDrafts(t);
+	const id = await original();
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
+		.run(`bodies/${id}.html`, id);
+	const down = async () => {
+		throw new Error("connection refused");
+	};
+	// The store answers neither the read nor the lookup beside it.
+	for (const method of ["get", "head", "list"]) {
+		const real = bucket[method].bind(bucket);
+		t.mock.method(env.BUCKET, method, (key, ...rest) =>
+			String(key?.prefix ?? key).startsWith("bodies/") ? down() : real(key, ...rest),
+		);
+	}
+
+	const answer = await post(app.sendRoute, "/api/send", { ...WEB, draftId: id, html: '<img src="cid:new@x">' });
+	assert.deepEqual([answer.status, answer.body.code, sent.length], [503, "STORAGE_OUT_OF_REACH", 0]);
+});
+
 test("an autosave of what is stored does not count as an edit of an assistant draft", async (t) => {
 	const { database, htmlOf, original, save, all } = await pictureDrafts(t);
 	const id = await original();

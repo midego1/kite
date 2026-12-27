@@ -254,13 +254,13 @@ export async function loadMessageAttachmentContents(
 /**
  * Removes one attachment from a message: the row, then its object unless another row (the sent copy of a draft, the
  * message a draft forwards) still names it. A 'raw' row is refused, since its bytes are part of the message itself;
- * drafts never have one. Returns false when no such row is on that message, else the removed file's Content-ID.
+ * drafts never have one. Returns false when no such row is on that message.
  */
 export async function deleteMessageAttachment(
 	env: CloudflareEnv,
 	messageId: string,
 	attachmentId: string,
-): Promise<false | { contentId: string | null }> {
+): Promise<boolean> {
 	const deleted = await getDb(env)
 		.delete(messageAttachments)
 		.where(
@@ -270,10 +270,10 @@ export async function deleteMessageAttachment(
 				sql.raw(ATTACHMENT_OBJECT_ROWS_SQL),
 			),
 		)
-		.returning({ r2Key: messageAttachments.r2Key, contentId: messageAttachments.contentId });
+		.returning({ r2Key: messageAttachments.r2Key });
 	if (deleted.length === 0) return false;
 	await deleteUnreferencedObjects(env, { attachmentKeys: attachmentObjectKeys(deleted) });
-	return { contentId: deleted[0].contentId };
+	return true;
 }
 
 /** The object keys of a message's attachment rows, read before the message (and with it the rows) is deleted. */

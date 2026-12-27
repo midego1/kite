@@ -104,6 +104,27 @@ test("Cloudflare sends a picture too large for the mail as a link, and keeps the
 	);
 });
 
+test("the link a picture is shown from is that of the file the composer showed, however it goes along", async (t) => {
+	const { database, ctx } = await jmapContext(t);
+	database.db.exec(`
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, status, created_at)
+			VALUES ('message-1', 'owner', 'mbx-000', 'outbound', 'owner@example.com', 'b@example.org', 'queued', 1);
+		INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, disposition, content_id, created_at)
+			VALUES ('first', 'message-1', 'first.png', 'image/png', 4000000, 'attachments/message-1/first', 'attachment', 'same@x', 1);
+	`);
+	const env = { ...ctx.env, APP_URL: "https://kite.test" };
+	// A mail app's attachment that its HTML shows, too large for the mail, and an inline file that shares its Content-ID.
+	const first = { ...file("first.png", "<same@x>", "attachment", 4_000_000), storageId: "first" };
+	const prepared = await prepareCloudflareAttachments(env, [first, file("second.png", "same@x")], {
+		subject: "Plan",
+		html: '<img src="cid:same@x">',
+		headers: {},
+	});
+
+	assert.match(prepared.sentHtml, /^<img src="https:\/\/kite\.test\/[^"]+">/);
+	assert.match(prepared.html, /^<img src="cid:same@x">/);
+});
+
 test("a reference means one file: the Content-ID as written before its decoded reading", () => {
 	const html = '<img src="cid:plan%40x">';
 	// The one that travels keeps the address, though the other reading has a link.

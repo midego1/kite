@@ -30,13 +30,17 @@ export async function prepareCloudflareAttachments(
 	const linked: { filename: string; size: number; url: string }[] = [];
 	// Each picture in the text by its Content-ID: its link, or null while it travels with the mail.
 	const pictures = new Map<string, string | null>();
+	const contentId = (file: AttachmentContent) => file.contentId?.replace(/^<|>$/g, "");
+	// Of files that share a Content-ID the first is the one the text shows, however it goes along.
+	const shown = new Map<string, AttachmentContent>();
+	for (const file of attachments.toReversed()) shown.set(contentId(file) ?? "", file);
+	shown.delete("");
 	// Pictures in the text first: they are the ones that lose their place when they become links.
 	const inline = attachments.filter((attachment) => attachment.disposition === "inline");
 	for (const attachment of [...inline, ...attachments.filter((other) => !inline.includes(other))]) {
 		const size = attachment.content.byteLength;
-		const name = attachment.disposition === "inline" ? attachment.contentId?.replace(/^<|>$/g, "") : undefined;
-		// Of pictures that share a Content-ID the first is the one the text shows.
-		const picture = name && !pictures.has(name) ? name : undefined;
+		const name = contentId(attachment);
+		const picture = name && shown.get(name) === attachment ? name : undefined;
 		if (picture) pictures.set(picture, null);
 		const encodedSize = Math.ceil(size / 3) * 4 + 2048;
 		if (

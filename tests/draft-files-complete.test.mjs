@@ -1038,6 +1038,51 @@ test("a save that comes in while a file is removed is the text that gets cleaned
 	assert.deepEqual([saved, htmlOf(id)], [true, "<p>Newer</p>"]);
 });
 
+test("two removals at once of files that share a Content-ID take their picture out", async (t) => {
+	const { database, env, htmlOf, create, upload, files, removeFile, stored } = await pictureDrafts(t);
+	const twin = async (name) => ({
+		blobId: await upload(name, "image/png", name),
+		type: "image/png",
+		name,
+		cid: "twin@x",
+	});
+	const result = await create({
+		htmlBody: [{ partId: "t", type: "text/html" }],
+		bodyValues: { t: { value: '<p>Twins</p><img src="cid:twin@x">' } },
+		attachments: [await twin("a.png"), await twin("b.png")],
+	});
+	const id = stored(result).id;
+
+	const prepare = env.DB.prepare.bind(env.DB);
+	// The other removal saw this file and so left the picture; it is done just before this one deletes.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (/^delete from "message_attachments"/.test(statement))
+			database.db.prepare("DELETE FROM message_attachments WHERE message_id = ? AND filename = 'b.png'").run(id);
+		return prepare(statement);
+	});
+
+	await removeFile(id, "a.png");
+	assert.deepEqual([htmlOf(id), Object.keys(files(id))], ["<p>Twins</p>", []]);
+});
+
+test("a draft that keeps changing keeps the file, so that removing it again can clean it", async (t) => {
+	const { database, env, htmlOf, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saves = 0;
+	// Every cleaned text is written too late: another save has come in each time.
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (/^update "messages" set "html_body"/.test(statement))
+			database.db
+				.prepare("UPDATE messages SET html_body = ? WHERE id = ?")
+				.run(`<p>${(saves += 1)}</p><img src="cid:plan@x">`, id);
+		return prepare(statement);
+	});
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>3</p><img src="cid:plan@x">', true]);
+});
+
 test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {
 	const { database, env, bucket, original, post, sent } = await pictureDrafts(t);
 	const id = await original();

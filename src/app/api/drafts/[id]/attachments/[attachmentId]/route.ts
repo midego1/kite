@@ -13,14 +13,12 @@ type DraftAttachmentRouteParams = {
 };
 
 /**
- * Takes the pictures of the file being removed out of the stored HTML. The composer does so too and saves, but it may
- * be closed first, and a mail app that submits the draft sends its HTML as it is.
+ * Takes the pictures of a file that is going, or gone, out of the stored HTML. The composer does so too and saves, but
+ * it may be closed first, and a mail app that submits the draft sends its HTML as it is.
  */
-async function dropPicturesOf(env: CloudflareEnv, draftId: string, removedId: string) {
-	const files = await listMessageAttachments(env, draftId);
-	const removed = files.find((file) => file.id === removedId);
-	if (!removed?.contentId) return;
-	const others = files.filter((file) => file !== removed);
+async function dropPicturesOf(env: CloudflareEnv, draftId: string, removed: { id: string; contentId: string | null }) {
+	if (!removed.contentId) return;
+	const others = (await listMessageAttachments(env, draftId)).filter((file) => file.id !== removed.id);
 	const db = getDb(env);
 	const drafted = eq(messages.id, draftId);
 	// Only over the HTML that was read: a save that comes in meanwhile is newer, so that one is read and cleaned.
@@ -36,12 +34,19 @@ async function dropPicturesOf(env: CloudflareEnv, draftId: string, removedId: st
 			.returning({ id: messages.id });
 		if (written.length) return;
 	}
+	throw new Error("The draft kept changing while a picture was taken out of it");
 }
 
-/** The pictures before the file: should that fail, the file is still there and removing it again does both. */
+/**
+ * The pictures before the file: should that fail, the file is still there and removing it again does both. Once more
+ * after it, because a removal running beside this one may have taken the other file that answered them.
+ */
 async function removeDraftFile(env: CloudflareEnv, draftId: string, attachmentId: string) {
-	await dropPicturesOf(env, draftId, attachmentId);
-	return deleteMessageAttachment(env, draftId, attachmentId);
+	const removed = (await listMessageAttachments(env, draftId)).find((file) => file.id === attachmentId);
+	if (removed) await dropPicturesOf(env, draftId, removed);
+	const deleted = await deleteMessageAttachment(env, draftId, attachmentId);
+	if (removed && deleted) await dropPicturesOf(env, draftId, removed);
+	return deleted;
 }
 
 /** Drop one file from a draft, e.g. an attachment carried over by Forward the user does not want to send. */

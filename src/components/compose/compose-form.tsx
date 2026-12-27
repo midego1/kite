@@ -153,6 +153,8 @@ export function ComposeForm({
 	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
+	// Removals the server has not answered yet.
+	const [removals] = useState(() => new Set<Promise<boolean>>());
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -355,6 +357,12 @@ export function ComposeForm({
 		const sender = tabAccount();
 		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
 		setLoading(true);
+		// A file being removed is gone before the send, or it would still go out. A failed removal has said so.
+		if ((await Promise.all(removals)).includes(false)) {
+			outgoing?.forget();
+			setLoading(false);
+			return;
+		}
 		// A save still running may be the POST that creates the draft, or may be storing its files.
 		cancelPendingSave();
 		draftSaves.skip();
@@ -650,20 +658,31 @@ export function ComposeForm({
 		router.push("/inbox");
 	}
 
-	async function removeStoredAttachment(attachmentId: string) {
+	/** Keeps the removal until it is answered, for a send to wait for. */
+	function removeStoredAttachment(attachmentId: string) {
+		const removal = deleteStoredAttachment(attachmentId);
+		removals.add(removal);
+		void removal.finally(() => removals.delete(removal));
+	}
+
+	/** False when the server did not remove the file, which stays on the message. */
+	async function deleteStoredAttachment(attachmentId: string): Promise<boolean> {
 		const id = draftSaves.draftId;
 		const file = storedAttachments.find((item) => item.id === attachmentId);
-		if (!id || !file) return;
-		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" });
-		if (!res.ok) {
+		if (!id || !file) return true;
+		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" }).catch(
+			() => null,
+		);
+		if (!res?.ok) {
 			setToast({ type: "error", message: t("Could not remove attachment") });
-			return;
+			return false;
 		}
 		// Its picture goes with it, also from the quote and also when undo brings it back.
 		const strip = pictures.forget(file);
 		setHtml(strip);
 		setQuotedHtml((current) => (current ? strip(current) : current));
 		setStoredAttachments((current) => current.filter((item) => item.id !== attachmentId));
+		return true;
 	}
 
 	function addAttachments(files: FileList | File[] | null) {
@@ -702,7 +721,7 @@ export function ComposeForm({
 			cloudLinks={attachmentPolicy.cloudLinks}
 			onFocusFallback={() => attachButton.current?.focus()}
 			onRemoveLocal={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
-			onRemoveStored={(id) => void removeStoredAttachment(id)}
+			onRemoveStored={removeStoredAttachment}
 		/>
 	);
 

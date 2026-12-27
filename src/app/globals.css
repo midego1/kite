@@ -1102,7 +1102,8 @@ html:has(#kite-boot-failure) .loader-frozen {
 [data-compose-editor] .email-body img {
 	display: inline-block;
 }
-/* A picture no file of the message answers: it is not sent, so no empty box stands for it. */
+/* A picture with nothing to draw gets no empty box. A file that cannot be drawn is listed and sent all the same;
+   a picture no file of the message answers is not sent. */
 [data-compose-editor] img[data-kite-cid][src=""] {
 	display: none;
 }

@@ -196,13 +196,10 @@ test("a picture no file answers is neither shown as an empty box nor sent", asyn
 	}
 });
 
-test("Send pressed while a removal is still on its way does not send the removed file's picture", async ({
-	browser,
-}) => {
+test("Send pressed while a removal is still on its way waits for it, and stops when it fails", async ({ browser }) => {
 	test.setTimeout(150_000);
 	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
 	try {
-		// The server has removed the file, the text on screen still names it.
 		const racing = `Racing ${token}`;
 		await deliverInbound(api, {
 			from: "Noor <noor@example.org>",
@@ -214,21 +211,41 @@ test("Send pressed while a removal is still on its way does not send the removed
 		});
 		const popup = await popOut(await forward(racing));
 		await expect(chip(popup, "logo.png")).toBeVisible();
-		let answer = () => {};
-		const held = new Promise<void>((resolve) => (answer = resolve));
-		let removed = false;
+
+		// The removal is held before it reaches the server; `fails` is what the server then says.
+		let release = () => {};
+		let fails = true;
+		let held = Promise.resolve();
 		await page.route(/\/api\/drafts\/[^/]+\/attachments\/[^/]+$/, async (route) => {
 			if (route.request().method() !== "DELETE") return route.fallback();
-			const response = await route.fetch();
-			removed = response.ok();
 			await held;
-			await route.fulfill({ response });
+			if (fails) return route.fulfill({ status: 500, json: { error: "no" } });
+			await route.fallback();
 		});
-		await popup.getByRole("button", { name: "Remove logo.png" }).click();
-		await expect.poll(() => removed).toBe(true);
-		await send(popup);
+		let sends = 0;
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname === "/api/send") sends += 1;
+		});
+		const removeAndSend = async (press: () => Promise<void>) => {
+			held = new Promise<void>((resolve) => (release = resolve));
+			await popup.getByRole("button", { name: "Remove logo.png" }).click();
+			await press();
+			// Nothing leaves while the file may still be on the message.
+			await page.waitForTimeout(1_500);
+			expect(sends).toBe(0);
+			release();
+		};
+
+		await removeAndSend(() => send(popup));
+		await expect(page.getByText("Could not remove attachment")).toBeVisible();
+		await expect(popup.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+		await expect(chip(popup, "logo.png")).toBeVisible();
+		expect(sends).toBe(0);
+
+		fails = false;
+		// Already addressed.
+		await removeAndSend(() => popup.getByRole("button", { name: "Send", exact: true }).click());
 		const sent = await sentMessage(smtp, 0);
-		answer();
 		expect(sent.html).toContain("Our logo:");
 		expect(sent.html).not.toContain("<img");
 		expect(sent.attachments).toEqual([]);

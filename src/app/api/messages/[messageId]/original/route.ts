@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
+import { answeringOutOfReach, foundOrGone } from "@/lib/storage/out-of-reach";
 import type { MessageOriginalRouteParams } from "./types";
 
 export async function GET(request: Request, { params }: MessageOriginalRouteParams) {
@@ -31,13 +32,16 @@ export async function GET(request: Request, { params }: MessageOriginalRoutePara
 		return new Response("Original source was not retained for this message.", { status: 404 });
 	}
 
-	const object = await env.BUCKET.get(message.rawR2Key);
-	if (!object) return new Response("Original source is unavailable.", { status: 404 });
-	return new Response(object.body, {
-		headers: {
-			"Content-Type": "text/plain; charset=utf-8",
-			"Cache-Control": "private, no-store",
-			"X-Content-Type-Options": "nosniff",
-		},
-	});
+	const rawKey = message.rawR2Key;
+	return answeringOutOfReach(async () => {
+		const object = await foundOrGone(env, rawKey, () => env.BUCKET.get(rawKey));
+		if (!object) return new Response("Original source is unavailable.", { status: 404 });
+		return new Response(object.body, {
+			headers: {
+				"Content-Type": "text/plain; charset=utf-8",
+				"Cache-Control": "private, no-store",
+				"X-Content-Type-Options": "nosniff",
+			},
+		});
+	}, "text");
 }

@@ -2,7 +2,7 @@ import { generateText } from "ai";
 import { eq } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { agentJobs, mailboxes, messages } from "@/db/schema";
-import { claimAgentJob, failAndRequeueAgentJob, skipAgentJob } from "../jobs/lease";
+import { claimAgentJob, failAndRequeueAgentJob, isLastAttempt, skipAgentJob } from "../jobs/lease";
 import { getAgentProviderConfig } from "../provider";
 import { externalProviderRefused } from "../external-provider";
 import { ExternalProviderNotAllowedError, selectAutoReadModel } from "../auto-read/auto-read-model";
@@ -48,7 +48,7 @@ async function prepare(env: CloudflareEnv, db: AppDatabase, job: AgentJobRow) {
 		ownerUserId: mailbox.userId,
 		mailboxType: mailbox.type,
 	});
-	const context = await loadTriageContext(env, source, mailbox.userId);
+	const context = await loadTriageContext(env, source, mailbox.userId, { lastTry: isLastAttempt(job) });
 	const gate = await lineGateFor(db, { settings, source, mailbox, facts: context.facts });
 	if (gate) return { skip: gate } as const;
 	return { skip: null, install, settings, source, mailbox, context } as const;

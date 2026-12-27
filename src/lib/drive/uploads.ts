@@ -2,12 +2,13 @@ import { and, asc, eq, gt, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import { driveItems, driveUploadParts } from "@/db/schema/drive";
 import { newId } from "@/lib/ids";
+import { isStoreUnreachable, reachStore } from "@/lib/storage/out-of-reach";
 import { getDriveItem, getDriveRole } from "./access";
 import { toDriveItemDtos } from "./dto";
 import { fail, notFound, ok } from "./errors";
 import { editableFolder } from "./items";
 import { canEditDrive, driveObjectKey, normalizeDriveName } from "./name-utils";
-import { browserSigner, bucketOfItem, multipartOf, newDriveStore, storeOfItem } from "./objects";
+import { abortMultipart, browserSigner, bucketOfItem, multipartOf, newDriveStore, storeOfItem } from "./objects";
 import { countUploadsInProgress, getQuotaLimit, reserveDriveFile } from "./quota";
 import { QUOTA_ERROR } from "./quota-utils";
 import { writeDriveChange } from "./revisions";
@@ -154,14 +155,13 @@ export async function startUpload(env: CloudflareEnv, user: DriveUser, body: unk
 	try {
 		// Multipart uploads need at least one part, so an empty file is simply stored.
 		if (request.size === 0) {
-			await store.bucket.put(reserved.objectKey, new Uint8Array(0), {
-				httpMetadata: { contentType: request.contentType },
-			});
+			const httpMetadata = { contentType: request.contentType };
+			await reachStore(() => store.bucket.put(reserved.objectKey, new Uint8Array(0), { httpMetadata }));
 			return await finishRow(env, user, row, 0);
 		}
-		const upload = await multipartOf(store.bucket).create(reserved.objectKey, {
-			httpMetadata: { contentType: request.contentType },
-		});
+		const upload = await reachStore(() =>
+			multipartOf(store.bucket).create(reserved.objectKey, { httpMetadata: { contentType: request.contentType } }),
+		);
 		await db.update(driveItems).set({ uploadId: upload.uploadId }).where(eq(driveItems.id, id));
 		return uploadAnswer({ ...row, uploadId: upload.uploadId }, [], false, mode);
 	} catch (error) {
@@ -210,7 +210,8 @@ export async function putUploadPart(
 	}
 	if (!request.body || Number(request.headers.get("content-length")) !== expected)
 		return fail(400, "Invalid part size");
-	const part = await upload.uploadPart(partNumber, request.body);
+	const bytes = request.body;
+	const part = await reachStore(() => upload.uploadPart(partNumber, bytes));
 	return recordPart(env, item.id, partNumber, part.etag, expected);
 }
 
@@ -256,10 +257,12 @@ export async function presignUploadParts(
 
 /**
  * Removes an upload's row (its parts cascade) and what was sent, and says whether it did: an upload that a complete
- * finished meanwhile is a file now and stays (aborting a finished multipart upload leaves its object alone).
+ * finished meanwhile is a file now and stays (aborting a finished multipart upload leaves its object alone). While the
+ * store cannot be reached the row stays, for a second try or for `purgeDrive`: it alone names the parts to clean up.
  */
 async function discardUpload(env: CloudflareEnv, item: DriveRow): Promise<boolean> {
-	await (await multipartFor(env, item))?.abort().catch(() => undefined);
+	const upload = await multipartFor(env, item);
+	if (upload) await reachStore(() => abortMultipart(upload));
 	// The reservation no longer counts toward the owner's usage.
 	const [removed] = await writeDriveChange(
 		env,
@@ -286,7 +289,9 @@ export async function completeUpload(env: CloudflareEnv, user: DriveUser, id: st
 	let size: number;
 	try {
 		size = (await upload.complete(parts.map(({ partNumber, etag }) => ({ partNumber, etag })))).size;
-	} catch {
+	} catch (error) {
+		// The parts are still there, so the same request can be sent again.
+		if (isStoreUnreachable(error)) return reachStore(() => Promise.reject(error));
 		return fail(409, "Could not complete the upload; send the parts again");
 	}
 	if (size !== item.size) {

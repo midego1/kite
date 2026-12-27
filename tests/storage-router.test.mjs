@@ -203,7 +203,11 @@ test("an object written under a stale config is still found, and a failing store
 	fake.state.denied.add("GetObject");
 	t.after(() => fake.state.denied.delete("GetObject"));
 	assert.equal(await text(await routed.BUCKET.get("inbound/stray.eml")), "written by a stale isolate");
-	await assert.rejects(routed.BUCKET.get("inbound/only-on-s3.eml"), /Access Denied|AccessDenied/);
+	await assert.rejects(routed.BUCKET.get("inbound/only-on-s3.eml"), (error) => {
+		assert.equal(error.name, "StorageOutOfReachError");
+		assert.match(error.cause.message, /Access Denied|AccessDenied/);
+		return true;
+	});
 });
 
 test("the config is cached for 30 seconds and a save clears it", async (t) => {

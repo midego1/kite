@@ -148,7 +148,8 @@ export async function readBlob(
 		if (object) return { body: object.body, type: "message/rfc822", name: `${row.id}.eml`, size: object.size };
 	}
 	// Outbound and imported mail keeps no raw copy; rebuild a minimal RFC 5322 message.
-	const { htmlBody, textBody } = await loadMessageBody(ctx.env, row);
+	// A client keeps what it downloads, so a body that is out of reach fails instead of being left out.
+	const { htmlBody, textBody } = await loadMessageBody(ctx.env, row, { strict: true });
 	const lines = [
 		`From: ${row.fromAddr}`,
 		`To: ${row.toAddr}`,

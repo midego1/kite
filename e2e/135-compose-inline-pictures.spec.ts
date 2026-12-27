@@ -213,6 +213,14 @@ test("a draft from another app shows its picture, which is listed once it is del
 	await expectDrawn(body, "Room");
 	await expect(chip(composer, "room.png")).toHaveCount(0);
 
+	// The last chip going leaves no list, though the picture stays stored with the draft: Attach takes the focus.
+	await composer
+		.locator('input[type="file"]')
+		.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+	await expect(chip(composer, "notes.txt")).toHaveAttribute("data-compose-attachment-state", "saved");
+	await removeFile(composer, "notes.txt");
+	await expect(composer.getByRole("button", { name: "Attach files" })).toBeFocused();
+
 	const deletePicture = async () => {
 		await body.focus();
 		await body.getByRole("img", { name: "Room" }).evaluate((image) => {

@@ -41,6 +41,8 @@ export function ComposeAttachmentList({
 		const pending = pendingFocus.current;
 		if (!pending || keys.split("|").includes(pending.removed)) return;
 		pendingFocus.current = null;
+		// No chip left, but the list can stay: pictures in the text are still stored with the draft.
+		if (!pending.next) return fallback.current();
 		const chips = [...(list.current?.querySelectorAll<HTMLElement>("[data-compose-attachment-key]") ?? [])];
 		const next = chips.find((chip) => chip.dataset.composeAttachmentKey === pending.next);
 		next?.querySelector("button")?.focus();

@@ -20,7 +20,11 @@ const HAS_IMAGE = /<img\b/i;
 function cidReference(contentId: string): string {
 	// A lone half of a surrogate pair has no encoding and would throw.
 	const encoded = encodeURIComponent(contentId.replace(/\p{Surrogate}/gu, "\uFFFD"));
-	return `cid:${encoded.replace(/%(?:24|26|2B|2C|2F|3A|3B|3D|40)/g, decodeURIComponent)}`;
+	// A `%XX` the id already holds stays as it is, so that the address finds the same file again.
+	const plain = encoded.replace(/%25([0-9a-f]{2})|%(?:24|26|2B|2C|2F|3A|3B|3D|40)/gi, (match, held?: string) =>
+		held ? `%${held}` : decodeURIComponent(match),
+	);
+	return `cid:${plain}`;
 }
 
 /** Only the draft's own files, by ids Kite made: a reference is nothing but a key to look one of them up with. */
@@ -69,9 +73,9 @@ function savedReference(image: Element, pictures: ComposerPictures | null): stri
 	const held = referenceOf(image);
 	if (held === null) return pictures?.referenceFor(image.getAttribute("src") ?? "");
 	const file = pictures?.find(held);
-	// A file of this message names itself; without one the id is all there is, percent-decoded.
+	// A file of this message names itself; without one the id is all there is, as it was written.
 	const own = file && pictures?.referenceFor(file.url);
-	return own ?? cidReference(cidUrlIds(held).pop() ?? "");
+	return own ?? cidReference(cidUrlIds(held)[0] ?? "");
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */

@@ -197,7 +197,6 @@ test("a cid: address is built anew: quotes, markup, capitals, entities and unkno
 		["CID:Plan@x", "cid:Plan@x"],
 		["  cId:Plan@x\n", "cid:Plan@x"],
 		["c\tid:Plan@x", "cid:Plan@x"],
-		["cid:Plan%40x", "cid:Plan@x"],
 		['cid:"><img src=x onerror=alert(1)>', "cid:%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E"],
 		["cid:javascript:alert(1)", "cid:javascript:alert(1)"],
 		["cid:%22%20onerror=%22x", "cid:%22%20onerror=%22x"],
@@ -212,6 +211,9 @@ test("a cid: address is built anew: quotes, markup, capitals, entities and unkno
 				const clone = element.cloneNode(true);
 				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", expected]]], value);
 			}
+	// Percent runs name the file they match; without the files the address stays as it was written.
+	assert.deepEqual(images(editorPictureHtml(held("cid:Plan%40x", ""), pictures)), [[["src", "cid:Plan@x"]]]);
+	assert.deepEqual(images(editorPictureHtml(held("cid:Plan%40x", ""), null)), [[["src", "cid:Plan%40x"]]]);
 	// Entities are the parser's to decode: the same rules then apply to what they spell.
 	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
 	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);
@@ -235,4 +237,22 @@ test("a forwarded mail, a reopened draft and the folded quote bring no note or s
 		assert.equal(editorPictureHtml(editor(displayedPictureHtml(saved, pictures)), pictures), saved);
 		assert.match(saved, /src="cid:plan@x"/);
 	}
+});
+
+test("a saved address finds the same file again, also for Content-IDs that differ only by percent encoding", () => {
+	const files = [
+		file("a", "plan%40x@studio"),
+		file("b", "plan%2540x@studio"),
+		file("c", "plan@x@studio"),
+		file("d", "half%done@studio"),
+	];
+	const pictures = composerPictures("draft", files);
+	const saved = '<img src="cid:plan%40x@studio"><img src="cid:plan%2540x@studio"><img src="cid:half%25done@studio">';
+	const shown = displayedPictureHtml(saved, pictures);
+
+	assert.deepEqual(
+		images(shown).map((attributes) => new Map(attributes).get("src")),
+		[url("a"), url("b"), url("d")],
+	);
+	assert.equal(editorPictureHtml(editor(shown), pictures), saved);
 });

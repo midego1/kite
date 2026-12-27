@@ -98,4 +98,31 @@ test("Cloudflare sends a picture too large for the mail as a link, and keeps the
 	assert.match(prepared.html, /^<img src="cid:big@x"><img src="cid:small@x">/);
 	assert.match(prepared.html, /Download file/);
 	assert.match(prepared.sentHtml, /Download file/);
+
+	// The link is written once for every place the picture is used, and all of those count towards the limit.
+	await assert.rejects(
+		prepareCloudflareAttachments({ ...ctx.env, APP_URL: "https://kite.test" }, [large], {
+			subject: "Plan",
+			html: '<img src="cid:big@x">'.repeat(100_000),
+			headers: {},
+		}),
+		/even with download links/,
+	);
+});
+
+test("a reference means one file: the Content-ID as written before its decoded reading", () => {
+	const files = [file("literal.png", "plan%40x"), file("decoded.png", "plan@x")];
+	const html = '<img src="cid:plan%40x">';
+	settleInlineFiles(files, html);
+
+	assert.deepEqual(
+		files.map(({ disposition }) => disposition),
+		["inline", "attachment"],
+	);
+	// The one that travels keeps the address, though the other reading has a link.
+	const links = new Map([
+		["plan%40x", null],
+		["plan@x", "https://kite.test/a"],
+	]);
+	assert.equal(withLinkedPictures(html, links), html);
 });

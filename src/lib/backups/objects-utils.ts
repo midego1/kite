@@ -360,6 +360,11 @@ export function restoreResult(
 	};
 }
 
+/** Whether a part names any file. One that names none is not written. */
+export function namesFiles({ objects, missing, failed, kept = [] }: BackupObjectsManifestPart): boolean {
+	return objects.length + missing.length + failed.length + kept.length > 0;
+}
+
 /**
  * The run after a batch: past its last row, on to the next source when this one ran out, with the totals added and
  * the next step. `done` is set when every source is finished. A batch that handled nothing writes no manifest part,
@@ -369,10 +374,8 @@ export function advanceCopyRun(
 	run: BackupObjectsCopyRun,
 	batch: { lastId: string | null; exhausted: boolean; part: BackupObjectsManifestPart },
 ): { next: BackupObjectsCopyRun; done: boolean } {
-	const { objects, missing, failed } = batch.part;
-	const wrotePart = objects.length + missing.length + failed.length > 0;
 	const totals = moveCopyRun(addPart(run, batch.part, isExactCopy(run)), run.step + 1);
-	if (wrotePart) totals.part += 1;
+	if (namesFiles(batch.part)) totals.part += 1;
 	if (!batch.exhausted) return { next: { ...totals, after: batch.lastId ?? run.after }, done: false };
 	const source = BACKUP_OBJECT_SOURCES[BACKUP_OBJECT_SOURCES.indexOf(run.source) + 1];
 	return source ? { next: { ...totals, source, after: null }, done: false } : { next: totals, done: true };

@@ -70,6 +70,7 @@ export async function listBackups(env: CloudflareEnv) {
 				objectsRecovered: mark.recovered ?? 0,
 				objectsKept: mark.kept ?? 0,
 				objectsSearchUnfinished: isListUnfinished(mark),
+				objectsMissingUnknown: !!row.objectsMissing && !mark.exact,
 				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
 				kept: kept.get(row.id) ?? null,
 			};

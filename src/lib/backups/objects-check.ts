@@ -54,8 +54,9 @@ type Digest = { md5: string; sha256: string };
 /** What an object holds; null when it could not be read to its end, whatever the reason. */
 export async function digestOf({ store, head }: FoundObject, key: string): Promise<Digest | null> {
 	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+	let asked: ReturnType<typeof store.bucket.get> | undefined;
 	try {
-		const object = await withinTime(STALLED_MS, () => store.bucket.get(key));
+		const object = await withinTime(STALLED_MS, () => (asked = store.bucket.get(key)));
 		if (!object?.body) return null;
 		reader = (object.body as ReadableStream<Uint8Array>).getReader();
 		const open = reader;
@@ -76,7 +77,9 @@ export async function digestOf({ store, head }: FoundObject, key: string): Promi
 		return null;
 	} finally {
 		// Not awaited: a read that stands still may never let go.
-		reader?.cancel().catch(() => undefined);
+		if (reader) reader.cancel().catch(() => undefined);
+		// It may still come after its time, and would keep its connection open.
+		else asked?.then((late) => late?.body?.cancel()).catch(() => undefined);
 	}
 }
 
@@ -108,7 +111,6 @@ export async function judgeCopy(
 	const sameSize = source.head.size === copy.head.size;
 	if (sameSize && sameByEtag(source.head, copy.head)) return "same";
 	const stated = statedMd5(copy.head);
-	if (!sameSize && !stated) return "differs";
 	const held = await digestOf(copy, copyKey);
 	const proven = !!held && held.md5 === stated;
 	if (!sameSize) return proven ? "changed" : held ? "differs" : "unknown";

@@ -245,6 +245,8 @@ export type BackupObjectsView = {
 	objectsRecovered: number;
 	objectsKept: number;
 	objectsSearchUnfinished: boolean;
+	/** `objectsMissing` may only have been out of reach: they were not looked for with an exact copy. */
+	objectsMissingUnknown: boolean;
 	/** The copy waits to try the files again that it could not copy. */
 	objectsWaiting: boolean;
 	/** Why retention keeps this backup although it is older than the limit; `database`: for its database alone. */

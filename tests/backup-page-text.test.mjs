@@ -50,6 +50,7 @@ const backup = (overrides = {}) => ({
 	objectsRecovered: 0,
 	objectsKept: 0,
 	objectsSearchUnfinished: false,
+	objectsMissingUnknown: false,
 	objectsRestore: null,
 	...overrides,
 });
@@ -103,15 +104,17 @@ test("files that are gone are counted apart, and an old backup is not called com
 	const both = lines({ completeness: "incomplete", objectsFailed: 3, objectsUnreachable: 3, objectsMissing: 1 });
 	assert.equal(both.length, 3);
 	assert.match(both[2], /^neutral: 1 mail file was already gone/);
-	assert.equal(badge({ completeness: "unknown", objectsMissing: 2 }), "completed");
+	assert.equal(badge({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true }), "completed");
 	assert.match(
-		lines({ completeness: "unknown", objectsMissing: 2 })[1],
+		lines({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true })[1],
 		/^warning: 2 mail files were not found\. .* Retry copying to find out\.$/,
 	);
 });
 
 test("copies that were not checked, changed since or found again are said, each in a sentence of its own", () => {
 	const unchecked = { completeness: "unknown", objectsUnchecked: 3 };
+	const both = lines({ ...unchecked, objectsMissing: 1, objectsMissingUnknown: true });
+	assert.match(both[2], /^warning: 1 mail file was not found/, "not called gone because other copies were not checked");
 	assert.equal(badge(unchecked), "completed");
 	assert.deepEqual(lines({ ...unchecked, objectsMissing: 1 }), [
 		HOLDS,
@@ -200,11 +203,14 @@ test("a restore warns before it starts and names what it knows", () => {
 	assert.match(warning, /• Email "0"\n(• .*\n){4}and 2 more\n\n1 mail file was already gone .*\n• plan\.pdf$/);
 	assert.doesNotMatch(lib.restoreWarning(short, null), /•/, "without names it still says how many");
 	assert.match(
-		lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 2 }), null),
+		lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true }), null),
 		/^This backup may be incomplete: 2 mail files were not found/,
 	);
 	const doubt = { copy: [{ id: "0", why: "unknown", name: "plan.pdf" }], restore: [] };
-	assert.match(lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 1 }), doubt), /\n• plan\.pdf$/);
+	assert.match(
+		lib.restoreWarning(backup({ completeness: "unknown", objectsMissing: 1, objectsMissingUnknown: true }), doubt),
+		/\n• plan\.pdf$/,
+	);
 	assert.match(lib.restoreWarning(backup({ objectsStatus: "failed" }), null), /stopped before it finished/);
 });
 

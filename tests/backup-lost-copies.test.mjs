@@ -419,6 +419,91 @@ test("a refused copy whose original is gone is said to be found, not gone, and c
 	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
 });
 
+test("a refused copy that cannot be read is not written over either when its original has another size now", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, failing, requests, row, backUp, work, copyOf } = fixture;
+	fixture.etags.backups = encrypted;
+	fixture.headers.backups = () => ({});
+	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	stores.mail.set(FILE, encode("raw mail 7, and more of it"));
+	requests.length = 0;
+	await work();
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.ok(!requests.some((request) => /(PUT|DELETE) .*\/files\//.test(request)));
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+});
+
+test("a batch of nothing but found copies is written down, so that a later Retry looks at them again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, failing, row, listed, backUp, retry, damage } = fixture;
+	fixture.etags.backups = encrypted;
+	fixture.headers.backups = () => ({});
+	const BODY = "bodies/msg-00.html";
+	failing.backups = (key, method) => method === "GET" && key.endsWith(BODY);
+	const id = await backUp();
+	stores.mail.delete(BODY);
+	damage(id, FILE);
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.equal((await listed(id)).objectsKept, 1);
+	assert.ok(fixture.partOf(id, BODY), "a part names it");
+	failing.backups = never;
+	stores.mail.set(BODY, originals.get(BODY));
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+});
+
+test("a found name in the list that is no mail file is not asked for, and counts as failed", async (t) => {
+	const { env, stores, row, backUp, restore, partOf } = await lostFixture(t);
+	const id = await backUp();
+	await env.BUCKET.put("drive/item", "a file of Drive");
+	const part = partOf(id, FILE);
+	stores.backups.set(
+		part,
+		encode(JSON.stringify({ ...JSON.parse(text(stores.backups.get(part))), kept: ["drive/item"] })),
+	);
+	const result = await restore(id);
+	assert.deepEqual([result.present, result.failed], [FILES, 1]);
+	assert.equal(row(id).objects_count, FILES);
+});
+
+test("a damaged part of files that had failed already does not count them twice", async (t) => {
+	const { failing, row, listed, backUp, retry, restore, damage } = await lostFixture(t);
+	failing.mail = (_key, method) => method === "GET";
+	const id = await backUp();
+	assert.deepEqual(totals(row(id)), ["completed", 0, FILES, 0]);
+	failing.mail = never;
+	damage(id, FILE);
+	await restore(id);
+	assert.deepEqual(totals(row(id)), ["completed", 0, FILES, 0]);
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal((await listed(id)).completeness, "complete");
+});
+
+test("a damaged part of files that were gone: the backup is not complete while its list cannot be read", async (t) => {
+	const { stores, row, listed, backUp, restore, damage } = await lostFixture(t);
+	stores.mail.clear();
+	const id = await backUp();
+	assert.deepEqual(totals(row(id)), ["completed", 0, 0, FILES]);
+	damage(id, FILE);
+	await restore(id);
+	assert.deepEqual(totals(row(id)), ["completed", 0, 20, FILES - 20]);
+	assert.equal((await listed(id)).completeness, "incomplete");
+});
+
+test("files not found by an older release stay not known beside copies that were not compared", async (t) => {
+	const { stores, row, listed, backUp, cursor, setCursor } = await lostFixture(t);
+	stores.mail.delete(FILE);
+	const id = await backUp();
+	assert.equal((await listed(id)).objectsMissingUnknown, false);
+	const { exactAt: _exactAt, ...run } = cursor(id);
+	setCursor(id, { ...run, unchecked: 1 });
+	assert.equal(row(id).objects_missing, 1);
+	assert.equal((await listed(id)).objectsMissingUnknown, true);
+});
+
 /** What a list can answer that is not one. */
 const NO_LIST = {
 	"answers 403": ({ failing }) => (failing.backups = (key) => !key && { status: 403, code: "AccessDenied" }),

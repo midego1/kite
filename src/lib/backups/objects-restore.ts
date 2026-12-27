@@ -183,7 +183,10 @@ async function restorePart(
 		suspect.has(key) || isRefusedCopy(refused, key, false) ? "refused" : "unchecked";
 	for (const key of new Set([...part.failed, ...part.missing]))
 		await count(key, () => lookForFile(env, prefix, key, trustLeft(key)));
-	for (const key of part.kept ?? []) await count(key, () => restoreFile(env, prefix, key, "refused"), "unverified");
+	for (const key of part.kept ?? []) {
+		if (isRestorableKey(key)) await count(key, () => restoreFile(env, prefix, key, "refused"), "unverified");
+		else tally.failed += 1;
+	}
 	return {
 		...run,
 		restored: run.restored + tally.restored + tally.unproven,
@@ -269,17 +272,23 @@ async function saveRestore(
 	// A list with a damaged part is not complete any more, and Retry makes it again. Counted once.
 	const lost = next.copy?.unsettled || next.copy?.listDamaged ? 0 : (progress.lost ?? 0);
 	if (lost) next.copy = { ...next.copy, listDamaged: true };
+	// They move from one count to another: some may have been counted as failed already, and the total stays the same.
+	const count = backup.objectsCount ?? 0;
+	const missing = backup.objectsMissing ?? 0;
+	const fromCount = Math.min(lost, count);
+	const fromMissing = Math.min(lost - fromCount, missing);
 	const result = restoreResult(next, new Date(), interrupted);
 	const saved = await changed(
 		env,
 		`UPDATE backups SET objects_cursor = ?, objects_status = ?, objects_restore = coalesce(?, objects_restore),
-		 objects_count = max(0, objects_count - ?), objects_failed = coalesce(objects_failed, 0) + ?,
+		 objects_count = ?, objects_missing = ?, objects_failed = ?,
 		 objects_updated_at = ? WHERE id = ? AND objects_cursor = ?`,
 		JSON.stringify(next),
 		done ? "completed" : "restoring",
 		done ? JSON.stringify(result) : null,
-		lost,
-		lost,
+		count - fromCount,
+		missing - fromMissing,
+		(backup.objectsFailed ?? 0) + fromCount + fromMissing,
 		seconds(Date.now()),
 		backup.id,
 		JSON.stringify(run),

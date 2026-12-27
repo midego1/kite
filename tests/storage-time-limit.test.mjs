@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
-const { reachObject, reachObjectOnly, StorageOutOfReachError, ObjectUnreadableError, AwsError } = await bundleModules(
-	"kite-storage-time-limit-",
-	[
+const { reachObject, reachObjectOnly, StorageOutOfReachError, ObjectUnreadableError, AwsError, digestOf } =
+	await bundleModules("kite-storage-time-limit-", [
 		["reachObject, reachObjectOnly, StorageOutOfReachError, ObjectUnreadableError", "src/lib/storage/out-of-reach.ts"],
 		["AwsError", "src/lib/aws/client.ts"],
-	],
-);
+		["digestOf", "src/lib/backups/objects-check.ts"],
+	]);
 const KEY = "inbound/one.eml";
 const never = () => new Promise(() => {});
 const settled = () => new Promise((resolve) => setImmediate(resolve));
@@ -41,4 +40,18 @@ test("a lookup that answers in time is the answer, and leaves no timer behind", 
 	const clear = t.mock.method(globalThis, "clearTimeout");
 	await assert.rejects(reachObject({ head: async () => null }, KEY, failWith(500)), ObjectUnreadableError);
 	assert.equal(clear.mock.callCount(), 2);
+});
+
+test("a file that comes after its time is let go of, so its connection does not stay open", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let arrive;
+	const get = () => new Promise((resolve) => (arrive = resolve));
+	const digest = digestOf({ store: { bucket: { get } }, head: { size: 3 } }, KEY);
+	await settled();
+	t.mock.timers.tick(30_000);
+	assert.equal(await digest, null);
+	let cancelled = false;
+	arrive({ size: 3, body: new ReadableStream({ cancel: () => void (cancelled = true) }) });
+	await settled();
+	assert.equal(cancelled, true);
 });

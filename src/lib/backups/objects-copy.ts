@@ -33,6 +33,7 @@ import {
 	manifestParts,
 	MAX_COPY_WAITS,
 	moveCopyRun,
+	namesFiles,
 	nextAgain,
 	OBJECTS_BATCH_SIZE,
 	parseObjectsRun,
@@ -100,7 +101,7 @@ async function walkStep(
 ): Promise<Progress> {
 	const page = await readPage(env, run);
 	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger);
-	if (part.objects.length + part.missing.length + part.failed.length)
+	if (namesFiles(part))
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part, { neverWritten: fresh });
 	const { next, done } = advanceCopyRun(run, { lastId, exhausted: page.exhausted && !rest.length, part });
 	if (!done || !run.rebuild) return { next, done };

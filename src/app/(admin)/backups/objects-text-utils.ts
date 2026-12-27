@@ -31,10 +31,6 @@ const goneText = (count: number) =>
 const unknownText = (count: number) =>
 	`${mailFiles(count)} ${were(count)} not found. When this backup was made, Kite could not yet tell files that are gone from files it could not reach.`;
 
-/** Not known because files were not found, rather than because copies were not checked. */
-const missingUnknown = (backup: BackupItem) =>
-	backup.completeness === "unknown" && !backup.objectsUnchecked && !backup.objectsSearchUnfinished;
-
 const uncheckedText = (count: number) =>
 	`${mailFiles(count)} in this backup could not be compared with the original yet, so Kite does not know whether ${count === 1 ? "it is" : "they are"} right.`;
 
@@ -88,7 +84,7 @@ function shortfall(backup: BackupItem): BackupLine[] {
 			text: `${mailFiles(changed)} ${changed === 1 ? "has" : "have"} changed since this backup was made. The backup keeps ${changed === 1 ? "it" : "them"} as ${changed === 1 ? "it was" : "they were"}.`,
 			tone: "neutral",
 		});
-	if (missingUnknown(backup) && objectsMissing)
+	if (backup.objectsMissingUnknown && objectsMissing)
 		lines.push({ text: `${unknownText(objectsMissing)} Retry copying to find out.`, tone: "warning" });
 	else if (objectsMissing) lines.push({ text: goneText(objectsMissing), tone: "neutral" });
 	return [...lines, ...searchLines(backup)];
@@ -195,7 +191,7 @@ export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | n
 		);
 	if (missing)
 		parts.push(
-			`${missingUnknown(backup) ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(notFound, missing)}`,
+			`${backup.objectsMissingUnknown ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(notFound, missing)}`,
 		);
 	return parts.join("\n\n") || null;
 }

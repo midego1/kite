@@ -878,6 +878,7 @@
 	"Download all": "تنزيل الكل",
 	"Some attachments are missing from storage: {names}": "بعض المرفقات غير موجودة في التخزين: {names}",
 	"These attachments are too large to download together.": "هذه المرفقات أكبر من أن تُنزَّل معًا.",
+	"The file storage cannot be reached right now. Try again in a moment.": "يتعذّر الوصول إلى تخزين الملفات الآن. حاول مرة أخرى بعد قليل.",
 	"The attachments could not be downloaded.": "تعذّر تنزيل المرفقات.",
 	"Read-only mail can't be answered or forwarded.": "لا يمكن الرد على البريد المخصص للقراءة فقط أو إعادة توجيهه.",
 	"You can read this shared mailbox but not reply or forward from it.": "يمكنك قراءة صندوق البريد المشترك هذا، لكن لا يمكنك الرد أو إعادة التوجيه منه.",

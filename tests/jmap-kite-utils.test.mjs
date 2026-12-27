@@ -26,7 +26,13 @@ const utils = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).hre
 
 test("the session names every property and filter, and a get answers one only when asked for with the capability", () => {
 	assert.deepEqual(utils.kiteMailSurface(), {
-		emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+		emailProperties: [
+			"kite:authWarning",
+			"kite:attachmentRisk",
+			"kite:snoozedUntil",
+			"kite:noteCount",
+			"kite:bodyUnavailable",
+		],
 		mailboxProperties: ["kite:color", "kite:unreadEmails", "kite:totalEmails"],
 		emailQueryFilters: ["kite:screening"],
 	});

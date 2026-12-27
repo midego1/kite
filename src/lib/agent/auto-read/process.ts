@@ -207,6 +207,7 @@ async function triage(env: CloudflareEnv, db: AppDatabase, job: AgentJobRow): Pr
 		capabilities: settings.capabilities,
 		model: null,
 		automaticOnly: stepsOnly,
+		lastTry: isLastAttempt(job),
 	};
 	const modelRun = await decideModel({ env, job, settings, context, install, stepRun, stepsOnly, oneLine: wantLine });
 	const steps = await runModuleTriageSteps({ ...stepRun, model: withoutLine(modelRun.model?.result) });

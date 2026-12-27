@@ -5,7 +5,14 @@ import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, ObjectUnreadableError, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import {
+	foundOrGone,
+	ObjectRefusedError,
+	ObjectUnreadableError,
+	reachObject,
+	reachObjectOnly,
+	StorageOutOfReachError,
+} from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -41,8 +48,13 @@ export type LoadBodiesOptions = {
 	 * only to a reader with `onTextOnly`, which says so; for any other it throws `ObjectUnreadableError`.
 	 */
 	strict?: boolean;
-	/** Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`. */
-	onTextOnly?: (id: string, why: TextOnlyReason) => void;
+	/**
+	 * Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`.
+	 * `lasting` is false when reading it again later may work. `storedSize` is the bytes of both bodies when it was stored.
+	 */
+	onTextOnly?: (id: string, why: TextOnlyReason, lasting: boolean, storedSize: number | null) => void;
+	/** A store that still answers a lookup is never out of reach (`reachObjectOnly`). Needs `strict`. */
+	perObject?: boolean;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -65,57 +77,68 @@ function isMissingKeyColumn(error: unknown): boolean {
 	return missingColumnFromError(error) === KEY_COLUMN;
 }
 
-/** The ids among `ids` whose HTML body is in the Mail store; none before migration 0074. */
-export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
+/** The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id: string; size: number | null }[]> {
 	const db = getDb(env);
 	try {
 		const rows = await queryInChunks(ids, (chunk) =>
 			db
-				.select({ id: messageBodyKeys.id, key: keyColumn })
+				.select({ id: messageBodyKeys.id, key: keyColumn, size: messageBodyKeys.bodySize })
 				.from(messageBodyKeys)
 				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn))),
 		);
-		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key)).map((row) => row.id);
+		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key));
 	} catch (error) {
 		if (isMissingKeyColumn(error)) return [];
 		throw error;
 	}
 }
 
-type ReadBody = { html: string } | TextOnlyReason;
+/** The ids among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
+	return (await offloadedBodies(env, ids)).map((row) => row.id);
+}
+
+type ReadBody = { html: string } | { why: TextOnlyReason; lasting: boolean };
 
 async function readBody(
 	env: CloudflareEnv,
 	id: string,
-	{ strict = false, onTextOnly }: LoadBodiesOptions,
+	{ strict = false, onTextOnly, perObject }: LoadBodiesOptions,
 ): Promise<ReadBody> {
 	const key = htmlBodyObjectKey(id);
+	const reach = perObject ? reachObjectOnly : reachObject;
 	const text = async () => (await env.BUCKET.get(key))?.text() ?? null;
 	try {
 		// The text is part of the read, so a body that breaks off on its way is told from a store that went away too.
-		const html = await (strict ? foundOrGone(env, key, () => reachObject(env.BUCKET, key, text)) : text());
-		return html === null ? "gone" : { html };
+		const html = await (strict ? foundOrGone(env, key, () => reach(env.BUCKET, key, text)) : text());
+		return html === null ? { why: "gone", lasting: true } : { html };
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
 		const refused = error instanceof ObjectUnreadableError;
-		if (!strict || (refused && onTextOnly)) return "unreadable";
+		if (!strict || (refused && onTextOnly)) return { why: "unreadable", lasting: error instanceof ObjectRefusedError };
 		if (refused) throw error;
 		throw new MessageBodyUnavailableError(id, { cause: error });
 	}
 }
 
 /** The HTML bodies of `ids` by message id, a few object reads at a time; the first that fails a `strict` read ends it. */
-async function readBodies(env: CloudflareEnv, ids: string[], options: LoadBodiesOptions): Promise<Map<string, string>> {
+async function readBodies(
+	env: CloudflareEnv,
+	stored: { id: string; size: number | null }[],
+	options: LoadBodiesOptions,
+): Promise<Map<string, string>> {
 	const html = new Map<string, string>();
-	const queue = [...ids];
+	const queue = [...stored];
 	const worker = async () => {
-		for (let id = queue.shift(); id; id = queue.shift()) {
+		for (let next = queue.shift(); next; next = queue.shift()) {
+			const { id, size } = next;
 			const body = await readBody(env, id, options).catch((error: unknown) => {
 				queue.length = 0;
 				throw error;
 			});
-			if (typeof body === "object") html.set(id, body.html);
-			else if (options.strict) options.onTextOnly?.(id, body);
+			if ("html" in body) html.set(id, body.html);
+			else if (options.strict) options.onTextOnly?.(id, body.why, body.lasting, size);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(BODY_READ_CONCURRENCY, queue.length) }, worker));
@@ -136,18 +159,49 @@ export async function loadMessageBodies<T extends BodyRow>(
 	const candidates = rows.filter((row) => row.htmlBody === null && !(options.textFirst && row.textBody));
 	if (candidates.length === 0) return rows;
 	const known = options.offloaded ? new Set(options.offloaded) : null;
-	const ids = known
-		? candidates.filter((row) => known.has(row.id)).map((row) => row.id)
-		: await offloadedMessageIds(
+	const stored = known
+		? candidates.filter((row) => known.has(row.id)).map((row) => ({ id: row.id, size: null }))
+		: await offloadedBodies(
 				env,
 				candidates.map((row) => row.id),
 			);
-	if (ids.length === 0) return rows;
-	const html = await readBodies(env, ids, options);
+	if (stored.length === 0) return rows;
+	const html = await readBodies(env, stored, options);
 	return rows.map((row) => {
 		const body = row.htmlBody === null ? html.get(row.id) : undefined;
 		return body === undefined ? row : withoutDerivedText({ ...row, htmlBody: body }, body);
 	});
+}
+
+/**
+ * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API). An outage throws
+ * `MessageBodyUnavailableError`, which ends when the outage does. A store that answers but does not hand over some
+ * bodies may go on refusing them for good, so those messages show their text, holding up nothing, and carry
+ * `bodyUnavailable` for the answer to say so. A body that is gone, or archived, shows its text without it; `sizes` has
+ * the size of each such message as stored, so it does not depend on what was read.
+ */
+export async function loadBodiesForApps<T extends BodyRow>(
+	env: CloudflareEnv,
+	rows: T[],
+): Promise<{ rows: (T & { bodyUnavailable?: true })[]; sizes: Map<string, number> }> {
+	const unavailable = new Set<string>();
+	const sizes = new Map<string, number>();
+	const loaded = await loadMessageBodies(env, rows, {
+		strict: true,
+		perObject: true,
+		onTextOnly: (id, _why, lasting, storedSize) => {
+			if (!lasting) unavailable.add(id);
+			if (storedSize !== null) sizes.set(id, storedSize);
+		},
+	});
+	const marked = loaded.map((row) => (unavailable.has(row.id) ? { ...row, bodyUnavailable: true as const } : row));
+	return { rows: marked, sizes };
+}
+
+/** The bytes of both bodies of the rows whose HTML is in the Mail store, by message id, without reading it. */
+export async function offloadedBodySizes(env: CloudflareEnv, rows: BodyRow[]): Promise<Map<string, number>> {
+	const ids = rows.filter((row) => row.htmlBody === null).map((row) => row.id);
+	return new Map((await offloadedBodies(env, ids)).flatMap(({ id, size }) => (size === null ? [] : [[id, size]])));
 }
 
 /** How many of the messages in `scope` have their HTML body in the Mail store; none before migration 0074. */

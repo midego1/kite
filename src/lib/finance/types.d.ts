@@ -41,6 +41,8 @@ export type DetectStepInput = {
 	};
 	attachments: StepAttachment[];
 	model: Record<string, unknown> | null;
+	/** The message is not read again after this. */
+	lastTry?: boolean;
 };
 
 /** The columns of a tracked subscription the detector matches against. */

@@ -524,6 +524,8 @@ test("review 2: a message that fails once is retried, one that keeps failing is 
 	db.db.prepare("UPDATE messages SET raw_r2_key = 'raw/' || id WHERE id IN (?, ?)").run(flaky, broken);
 	let flakyCalls = 0;
 	env.BUCKET = {
+		// The store itself answers, so it is about this one file and not an outage, which the scan would wait out.
+		head: async () => null,
 		get: async (key) => {
 			if (key === `raw/${flaky}` && flakyCalls++ === 0) throw new Error("storage hiccup");
 			if (key === `raw/${broken}`) throw new Error("storage unavailable");

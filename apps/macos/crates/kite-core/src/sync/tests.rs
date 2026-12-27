@@ -69,6 +69,8 @@ struct Kite {
 	badge_fails: bool,
 	/// `kite:authWarning` by message id, answered only to a request that names `urn:kite:app` and asks for it.
 	warnings: HashMap<String, Value>,
+	/// Mail whose HTML the storage refuses: its text is answered, marked with `kite:bodyUnavailable` when asked for.
+	refused: HashSet<String>,
 }
 
 fn rfc3339(timestamp: i64) -> String {
@@ -366,6 +368,13 @@ impl Kite {
 									let snoozed = self.snoozed.contains(&mail.id);
 									email["kite:snoozedUntil"] =
 										if snoozed { json!(rfc3339(now() + 3_600)) } else { Value::Null };
+								}
+								let refused = self.refused.contains(&mail.id);
+								if bodies && refused {
+									email["htmlBody"] = email["textBody"].clone();
+								}
+								if kite && asks("kite:bodyUnavailable") {
+									email["kite:bodyUnavailable"] = json!(refused);
 								}
 								if kite && asks("kite:authWarning") {
 									email["kite:authWarning"] =
@@ -1244,6 +1253,217 @@ fn a_failed_body_request_marks_nothing_unavailable() {
 	assert!(setup.engine.store().messages_without_body(10).unwrap().is_empty());
 	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap();
 	assert!(setup.engine.store().thread(t1.key).unwrap().iter().all(|message| message.html.is_some()));
+}
+
+/// While Kite's mail storage is out of reach a body is neither lost nor in the way: the others arrive, an opened
+/// conversation shows its preview, and the body comes once Kite hands it over again.
+#[test]
+fn a_body_kite_cannot_hand_over_now_comes_later_and_holds_up_no_other() {
+	for opened in [false, true] {
+		let mut setup = setup(&format!("bodies-later-{opened}"), standard_mail());
+		setup.engine.step().unwrap();
+		let away = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+		let (shared, down) = (setup.kite.clone(), away.clone());
+		setup.transport.on(Method::Post, API, move |request: &Request| {
+			let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+			let call = &body["methodCalls"][0];
+			let ids = call[1]["ids"].as_array().cloned().unwrap_or_default();
+			let mut answered = shared.lock().unwrap().handle(&body);
+			let asks = call[1]["fetchHTMLBodyValues"] == true && ids.iter().any(|id| id == "e3");
+			if asks && down.load(std::sync::atomic::Ordering::Relaxed) {
+				answered["methodResponses"][0] = json!(["error", { "type": "serverUnavailable" }, call[2]]);
+			}
+			Ok(answer(200, answered))
+		});
+		run_until_idle(&mut setup.engine);
+		let store = setup.engine.store();
+		assert!(store.messages_without_body(100).unwrap().is_empty(), "not asked for over and over");
+		let rows = inbox(store, None);
+		let t1 = rows.iter().find(|row| row.thread_id == "t1").unwrap().key;
+		let t2 = rows.iter().find(|row| row.thread_id == "t2").unwrap().key;
+		assert!(store.thread(t1).unwrap().iter().all(|message| message.html.is_some()), "the others arrived");
+		assert_eq!(store.conversation_messages_without_body(&[t2]).unwrap(), ["e3"]);
+
+		setup.engine.handle(SyncCommand::Open(t2));
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_none(), "still away: the preview");
+
+		away.store(false, std::sync::atomic::Ordering::Relaxed);
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_none(), "not before its time");
+		if opened {
+			setup.engine.handle(SyncCommand::Open(t2));
+		} else {
+			setup.engine.bodies_later_at = Some(Instant::now());
+		}
+		setup.events.lock().unwrap().clear();
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_some(), "the whole mail");
+		let heard = if opened { SyncEvent::BodiesReady(t2) } else { SyncEvent::Changed };
+		assert!(setup.events.lock().unwrap().contains(&heard), "an open conversation shows it");
+	}
+}
+
+/// A mail server whose storage refuses the HTML of one mail and says so (`kite:bodyUnavailable`).
+fn refusing(name: &str, id: &str) -> Setup {
+	refusing_in(name, id, standard_mail())
+}
+
+fn refusing_in(name: &str, id: &str, mut kite: Kite) -> Setup {
+	kite.refused.insert(id.into());
+	let setup = setup(name, kite);
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", |_| {
+		let mut document = session();
+		document["capabilities"][crate::jmap::KITE_APP] =
+			json!({ "modules": [], "mail": { "emailProperties": ["kite:bodyUnavailable"] } });
+		Ok(answer(200, document))
+	});
+	setup
+}
+
+/// How often bodies of `id` were asked for.
+fn body_requests(setup: &Setup, id: &str) -> usize {
+	let kite = setup.kite.lock().unwrap();
+	let calls = kite.requests.iter().flat_map(|request| request["methodCalls"].as_array().unwrap());
+	calls
+		.filter(|call| {
+			call[1]["fetchHTMLBodyValues"] == true
+				&& call[1]["ids"].as_array().is_some_and(|ids| ids.iter().any(|asked| asked == id))
+		})
+		.count()
+}
+
+/// The text of a mail whose HTML Kite's storage refuses is the mail for now: it can be read and forwarded, however long
+/// that lasts, and the whole is asked for a limited number of times.
+#[test]
+fn a_refused_body_is_used_as_text_and_asked_for_again_a_few_times() {
+	let mut setup = refusing("refused", "e3");
+	run_until_idle(&mut setup.engine);
+	let t2 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t2").unwrap().key;
+	let forwarded = |setup: &Setup| {
+		let message = setup.engine.store().thread(t2).unwrap().remove(0);
+		assert!(message.body_fetched && !message.body_later, "a forward is offered");
+		let (parent, _, _) = crate::compose::reply::load_parent(&setup.engine.store().conn, "e3").unwrap().unwrap();
+		assert!(!parent.pending && !parent.later, "and does not wait");
+		(parent.text, parent.html)
+	};
+	assert_eq!(forwarded(&setup), ("Body of e3".to_string(), None));
+	assert_eq!(body_requests(&setup, "e3"), 1);
+	for step in 0..STAND_IN_TRIES {
+		let (at, planned) = setup.engine.stand_ins_at.expect("asked again later");
+		assert_eq!(planned, step);
+		let wait = at - Instant::now();
+		assert!(
+			wait <= STAND_IN_DELAYS[step as usize] && wait + Duration::from_secs(60) > STAND_IN_DELAYS[step as usize]
+		);
+		run_until_idle(&mut setup.engine);
+		assert_eq!(body_requests(&setup, "e3"), 1 + step as usize, "not before its time");
+		setup.engine.stand_ins_at = Some((Instant::now(), step));
+		run_until_idle(&mut setup.engine);
+		assert_eq!(body_requests(&setup, "e3"), 2 + step as usize);
+		assert_eq!(forwarded(&setup), ("Body of e3".to_string(), None));
+	}
+	assert_eq!(setup.engine.stand_ins_at, None, "it ends, and the text stays");
+	assert!(setup.engine.store().conversation_messages_without_body(&[t2]).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_body_becomes_whole_once_kite_reads_it_again() {
+	for opened in [false, true] {
+		let mut setup = refusing(&format!("refused-back-{opened}"), "e3");
+		run_until_idle(&mut setup.engine);
+		let t2 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t2").unwrap().key;
+		// Opening it asks again, uses up no try and writes nothing new.
+		let shown = setup.engine.store().thread_signature(t2).unwrap();
+		setup.engine.handle(SyncCommand::Open(t2));
+		run_until_idle(&mut setup.engine);
+		assert_eq!(body_requests(&setup, "e3"), 2);
+		assert_eq!(setup.engine.store().stand_in_step().unwrap(), Some(0));
+		assert_eq!(setup.engine.store().thread_signature(t2).unwrap(), shown);
+		// A new start finds what the last run left, and waits its time.
+		setup.engine.stand_ins_at = None;
+		setup.engine.stand_ins_known = false;
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.stand_ins_at.is_some_and(|(at, step)| step == 0 && at > Instant::now()));
+
+		setup.kite.lock().unwrap().refused.clear();
+		if opened {
+			setup.engine.handle(SyncCommand::Open(t2));
+		} else {
+			setup.engine.stand_ins_at = Some((Instant::now(), 0));
+		}
+		setup.events.lock().unwrap().clear();
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_some(), "the whole mail");
+		assert_eq!(setup.engine.store().stand_in_step().unwrap(), None);
+		let heard = if opened { SyncEvent::BodiesReady(t2) } else { SyncEvent::Changed };
+		assert!(setup.events.lock().unwrap().contains(&heard), "an open conversation shows it");
+	}
+}
+
+#[test]
+fn a_mail_found_gone_while_its_body_is_asked_for_leaves_the_screen() {
+	let mut setup = refusing("refused-gone", "e3");
+	run_until_idle(&mut setup.engine);
+	setup.kite.lock().unwrap().mail.retain(|mail| mail.id != "e3");
+	setup.engine.stand_ins_at = Some((Instant::now(), 0));
+	setup.events.lock().unwrap().clear();
+	assert!(setup.engine.retry_stand_ins().unwrap());
+	assert!(inbox(setup.engine.store(), None).iter().all(|row| row.thread_id != "t2"));
+	assert!(setup.events.lock().unwrap().contains(&SyncEvent::Changed), "the list draws itself again");
+}
+
+#[test]
+fn an_opened_conversation_gets_the_bodies_beside_one_kite_cannot_hand_over() {
+	let mut setup = setup("bodies-beside", standard_mail());
+	setup.engine.step().unwrap();
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap().key;
+	let ids = setup.engine.store().conversation_messages_without_body(&[t1]).unwrap();
+	assert!(ids.len() > 1);
+	let (shared, bad) = (setup.kite.clone(), ids[0].clone());
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let call = &body["methodCalls"][0];
+		let asks = call[1]["fetchHTMLBodyValues"] == true
+			&& call[1]["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| *id == *bad));
+		let mut answered = shared.lock().unwrap().handle(&body);
+		if asks {
+			answered["methodResponses"][0] = json!(["error", { "type": "serverUnavailable" }, call[2]]);
+		}
+		Ok(answer(200, answered))
+	});
+	// Another body was set aside a moment ago, so batches in the background are not split now.
+	setup.engine.bodies_later_at = Some(Instant::now() + BODIES_LATER);
+	setup.engine.open_conversation(t1).unwrap();
+	assert_eq!(setup.engine.store().conversation_messages_without_body(&[t1]).unwrap(), [ids[0].clone()]);
+}
+
+#[test]
+fn bodies_due_do_not_wake_an_engine_without_a_connection() {
+	// Already due, and due while the backoff after the failed try still runs.
+	assert_connects_once("bodies-offline", Duration::ZERO);
+	assert_connects_once("bodies-offline-later", Duration::from_millis(300));
+}
+
+fn assert_connects_once(name: &str, due_in: Duration) {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	let mut setup = setup(name, standard_mail());
+	let connects = Arc::new(AtomicUsize::new(0));
+	let seen = connects.clone();
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
+		seen.fetch_add(1, Ordering::Relaxed);
+		Ok(answer(503, json!({})))
+	});
+	assert!(setup.engine.bodies_later_at.is_some(), "a start asks for what an earlier run left");
+	setup.engine.bodies_later_at = Some(Instant::now() + due_in);
+	let (sender, receiver) = std::sync::mpsc::channel();
+	let stop = std::thread::spawn(move || {
+		std::thread::sleep(Duration::from_secs(1));
+		let _ = sender.send(SyncCommand::Shutdown);
+	});
+	setup.engine.run(&receiver);
+	stop.join().unwrap();
+	assert_eq!(connects.load(Ordering::Relaxed), 1, "the next try waits for the backoff");
 }
 
 #[test]

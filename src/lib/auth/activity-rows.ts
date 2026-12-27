@@ -1,5 +1,6 @@
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
+import { MAIL_FILES_LEFT_ACTION } from "@/lib/email/object-deletes-utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 import {
 	APP_SIGN_OUT_REASONS,
@@ -34,10 +35,12 @@ const LABELS: Record<string, string> = {
 	"agent.provider_deleted": "AI provider deleted",
 	[UNSUBSCRIBE_ONE_CLICK_ACTION]: "One-click unsubscribe",
 	[FILES_LEFT_ACTION]: "Files left behind",
+	[MAIL_FILES_LEFT_ACTION]: "Files left behind",
 };
 
 /** Besides the module changes. */
-const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, FILES_LEFT_ACTION];
+const FILES_LEFT_ACTIONS = [FILES_LEFT_ACTION, MAIL_FILES_LEFT_ACTION];
+const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, ...FILES_LEFT_ACTIONS];
 
 function getActivityLabel(action: string): string {
 	return Object.hasOwn(LABELS, action) ? LABELS[action] : action;
@@ -101,15 +104,16 @@ function describeModuleActivity(row: ActivityRow, metadata: ActivityMetadata): s
 	return metadata.allowed ? `Allowed ${user} to use ${name}` : `Restricted ${user} from ${name}`;
 }
 
-/** One plain sentence for Drive files that stayed in their store, or null for any other activity. */
+/** One plain sentence for files that stayed in their store, or null for any other activity. */
 function describeFilesLeftActivity(action: string, metadata: ActivityMetadata): string | null {
-	if (action !== FILES_LEFT_ACTION) return null;
+	if (!FILES_LEFT_ACTIONS.includes(action)) return null;
 	const files = metadata.files === 1 ? "1 file" : `${metadata.files ?? "Some"} files`;
-	return `Deleted from Drive; ${files} may still be in the storage (${metadata.storeId ?? "unknown store"})`;
+	const from = action === FILES_LEFT_ACTION ? "Deleted from Drive" : "Mail deleted for good";
+	return `${from}; ${files} may still be in the storage (${metadata.storeId ?? "unknown store"})`;
 }
 
 function activityIcon(action: string): ActivityIcon {
-	if (isModuleActivity(action) || action === FILES_LEFT_ACTION) return "module";
+	if (isModuleActivity(action) || FILES_LEFT_ACTIONS.includes(action)) return "module";
 	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return "unsubscribe";
 	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? "signOut" : "signIn";
 }

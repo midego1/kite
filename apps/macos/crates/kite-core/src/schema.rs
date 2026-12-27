@@ -98,8 +98,10 @@ END;
 ///   `fetched_last` (the id of the oldest message read, where the next page starts) and `complete` track how far
 ///   the offline window of this list has been filled; `may_set_seen` is the folder's `myRights.maySetSeen`.
 /// - `message.counterpart`: who a row shows (the sender, or for mail sent from here the first recipient);
-///   `message.body_state`: 0 until the body was fetched, 1 after, 2 when it could not be had; `message.size` is
-///   the server's size of the message, which body requests are batched by.
+///   `message.body_state`: 0 until the body was fetched, 1 after, 2 when it could not be had, 3 when the server
+///   cannot hand it over just now (it becomes 0 again after a while), 4 to 7 when it is here as the plain text of a
+///   formatted mail and the whole is asked for again (each step one try further, then 1);
+///   `message.size` is the server's size of the message, which body requests are batched by.
 /// - `attachment`: metadata of a message's attachments (bytes are fetched when asked for).
 /// - A partial index for Starred, and `message_folder_idx` for comparing a list's window with the server's.
 const V2: &str = "

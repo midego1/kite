@@ -3,7 +3,6 @@ import { getDb } from "@/db";
 import { storageMigrations, storageRoutes } from "@/db/schema/storage";
 import { newId } from "@/lib/ids";
 import { createLogger } from "@/lib/logger.mjs";
-import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { clearStorageConfigCache } from "./config";
 import { DEFAULT_STORE_ID, isRoutableClass } from "./config-utils";
@@ -29,6 +28,7 @@ import {
 	type MigrationSource,
 	type StorageMigrateMessage,
 } from "./migration-utils";
+import { beforeBodyColumn } from "./body-column";
 import { callStorageHook } from "./module-hooks";
 import { objectClassOf } from "./object-classes-utils";
 import { dropStaleLocationUnderLease, lookupObjectLocation, markOrphanCandidate } from "./object-locations";
@@ -54,19 +54,6 @@ async function enqueue(env: MigrationEnv, jobId: string, delaySeconds?: number):
 
 /** Offloaded HTML bodies (`src/lib/email/bodies.ts`); the column exists from migration 0074. */
 const BODY_KEY_COLUMN = "html_body_key";
-
-/**
- * Runs a query over `messages.html_body_key`, answering `whenPending` before migration 0074 added it.
- * @public Also used by `cold.ts`, whose mail sources are the same ones this file enumerates.
- */
-export async function beforeBodyColumn<T>(query: () => Promise<T>, whenPending: T): Promise<T> {
-	try {
-		return await query();
-	} catch (error) {
-		if (missingColumnFromError(error) === BODY_KEY_COLUMN) return whenPending;
-		throw error;
-	}
-}
 
 async function countKeys(env: MigrationEnv, objectClass: RoutableClass, fromStoreId: string): Promise<number> {
 	const first = async (sql: string) => Number((await env.DB.prepare(sql).first<{ n: number }>())?.n ?? 0);

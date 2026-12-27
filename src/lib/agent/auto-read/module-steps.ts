@@ -44,6 +44,8 @@ export type StepRunInput = {
 	model: unknown;
 	/** A steps-only pass for `Auto-Submitted` mail: only steps that opted in run. */
 	automaticOnly?: boolean;
+	/** The job's last attempt, so a step must do with what it can read. */
+	lastTry?: boolean;
 };
 
 export type StepRun = {
@@ -96,6 +98,7 @@ async function stepInput(input: StepRunInput): Promise<Record<string, JsonValue>
 				bodyText: input.bodyText,
 				attachments,
 				model: input.model,
+				lastTry: input.lastTry,
 				muted: (input.capabilities.mutedSenders ?? []).includes(input.facts.senderAddress),
 			}),
 		),

@@ -8,7 +8,7 @@ import { readRestoreJob } from "@/lib/backups/restore-job-store";
 import { isActiveRestore } from "@/lib/backups/restore-job-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
-import { beforeBodyColumn } from "./migration";
+import { beforeBodyColumn } from "./body-column";
 import { isRoutableClass } from "./config-utils";
 import type { StoragePlatformEnv } from "./index";
 import { markOrphanCandidate } from "./object-locations";

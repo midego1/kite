@@ -6,7 +6,7 @@ import { readLayoutPreferences } from "@/lib/preferences/layout";
 import { buildMessageCounts } from "@/app/api/messages/counts/utils";
 import type { FolderCount, MessageFolder } from "@/hooks/types";
 import type { CountRow } from "@/lib/messages/count-rows";
-import { attachmentRiskFor, authWarningFor, type KiteEmailProperty } from "./kite-utils";
+import { attachmentRiskFor, authWarningFor, KITE_BODY_UNAVAILABLE, type KiteEmailProperty } from "./kite-utils";
 import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
 import type { AccessibleMailbox, JmapContext, SystemRole } from "./types";
 
@@ -19,6 +19,7 @@ type KiteRow = {
 	fromAddr: string;
 	spamSignals: string | null;
 	snoozedUntil: Date | null;
+	bodyUnavailable?: true;
 };
 
 function missingTable(error: unknown): boolean {
@@ -108,6 +109,7 @@ export async function kiteEmailValues(
 			value["kite:attachmentRisk"] = attachmentRiskFor(attachments.get(row.id) ?? []);
 		if (wanted.has("kite:snoozedUntil")) value["kite:snoozedUntil"] = row.snoozedUntil?.toISOString() ?? null;
 		if (wanted.has("kite:noteCount")) value["kite:noteCount"] = notes.get(row.id) ?? 0;
+		if (wanted.has(KITE_BODY_UNAVAILABLE)) value[KITE_BODY_UNAVAILABLE] = !!row.bodyUnavailable;
 	}
 	return values;
 }

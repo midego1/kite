@@ -44,8 +44,8 @@ import { processRestoreMessage, runRestoreMaintenance } from "./src/lib/backups/
 import { isRestoreJobMessage } from "./src/lib/backups/restore-job-utils";
 import { runStorageMigrationMaintenance } from "./src/lib/storage/migration";
 import { processStorageQueueMessage, runColdStorageSweep, runStorageColdMaintenance } from "./src/lib/storage/cold";
-import { processAttachmentJob, runAttachmentJobMaintenance } from "./src/lib/email/attachment-storage-jobs";
-import { isAttachmentStorageJobMessage } from "./src/lib/email/attachment-storage-jobs-utils";
+import { runAttachmentJobMaintenance } from "./src/lib/email/attachment-storage-jobs";
+import { processMailStorageMessage } from "./src/lib/email/storage-queue";
 import { processAppendSent } from "./src/lib/external-accounts/submit";
 import { isAppendSentMessage } from "./src/lib/external-accounts/submit-utils";
 import { failStaleBackups } from "./src/lib/backups/service";
@@ -278,8 +278,8 @@ export default {
 					await processRestoreMessage(env, msg.body);
 				} else if (await processStorageQueueMessage(env, msg.body)) {
 					// A storage migration or cold storage sweep batch.
-				} else if (isAttachmentStorageJobMessage(msg.body)) {
-					await processAttachmentJob(env, msg.body);
+				} else if (await processMailStorageMessage(env, msg.body, { final })) {
+					// An attachment storage batch, or what a storage outage left to do.
 				} else if (isAppendSentMessage(msg.body)) {
 					await processAppendSent(env, msg.body);
 				} else if (

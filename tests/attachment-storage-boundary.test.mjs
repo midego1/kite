@@ -17,6 +17,7 @@ const DIRECT_READ_ALLOWLIST = new Set([ACCESSOR, JOB_BATCHES]);
  * other object row names a key, and the storage job's walks over object rows.
  */
 const OBJECT_COPIERS = [
+	"src/lib/email/object-deletes.ts",
 	"src/lib/backups/objects.ts",
 	"src/lib/backups/objects-copy.ts",
 	"src/lib/backups/objects-rebuild.ts",

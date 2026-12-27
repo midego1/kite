@@ -170,6 +170,35 @@ async function handlerFunctions(filename, source) {
  * body of their own. Everything else stays the generic object and Error.
  */
 const OPERATION_DETAILS = {
+	"GET /api/v1/messages": {
+		responses: {
+			200: {
+				description: "Success",
+				content: {
+					"application/json": {
+						schema: {
+							type: "object",
+							properties: {
+								messages: {
+									type: "array",
+									items: {
+										type: "object",
+										properties: {
+											bodyUnavailable: {
+												const: true,
+												description:
+													"Only on a formatted message whose HTML the file storage did not hand over now: htmlBody is null and textBody holds its text. Ask again later for the whole message. See docs/api.md#files-that-are-out-of-reach.",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
 	"POST /api/v1/send": {
 		requestProperties: {
 			confirmedSuppressed: {

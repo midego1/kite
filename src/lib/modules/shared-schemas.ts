@@ -130,6 +130,8 @@ export const triageStepSchemas: CapabilitySchemas = {
 		}),
 		attachments: stepAttachments,
 		model: json.nullable(),
+		/** The message is not read again after this: a step goes on without a file that is out of reach. */
+		lastTry: z.boolean().optional(),
 	}),
 	output: stepOutput,
 };

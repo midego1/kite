@@ -77,7 +77,9 @@ repoints rows with conditional updates, so it is safe to run at any time and aga
    gone are counted as "could not be processed" and stay as they were; they are
    missing on every release.
 4. Check `GET /api/admin/attachment-storage?verify=1`: `verify.missing` lists the
-   messages whose files are gone, and should be empty.
+   messages whose files are gone, and should be empty. That is only certain while
+   `verify.unreachable` and `verify.refused` are 0 too: those files could not be
+   checked. Check again when the storage answers.
 5. Take a database backup (with **Include mail files** if you use full backups), then
    roll back. With both switches off nothing new shares a file or is served from a
    raw message, so the counts stay at 0 until you upgrade again.

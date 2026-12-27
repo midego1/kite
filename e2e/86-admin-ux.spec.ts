@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
+import { sql } from "./support/drive";
 import { apiContext, signIn, uniqueToken } from "./support/helpers";
 
 const PASSWORD = "admin-ux-password-123";
@@ -129,6 +130,19 @@ test("the overview leads with what needs attention, then counts that open their 
 	await expect(page.getByTestId("backup-health-card")).toBeVisible();
 	await glance.getByTestId("stat-mailboxes").click();
 	await expect(page).toHaveURL(/\/mailboxes$/);
+});
+
+test("Activity names the files of deleted mail that stayed in the storage", async ({ page }) => {
+	const store = uniqueToken("store");
+	const metadata = JSON.stringify({ storeId: store, files: 2, objects: ["bodies/a.html", "bodies/b.html"] });
+	sql(
+		`INSERT INTO audit_logs (id, action, metadata, created_at) VALUES ('${store}', 'email.files_left_in_storage', '${metadata}', unixepoch())`,
+	);
+	await page.goto("/activity");
+	await expect(
+		page.getByText(`Mail deleted for good; 2 files may still be in the storage (${store})`).filter({ visible: true }),
+	).toBeVisible();
+	await expect(page.getByText("Files left behind").filter({ visible: true }).first()).toBeVisible();
 });
 
 test("the overview counts endpoint answers each admin only what they may read, and members not at all", async ({

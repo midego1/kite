@@ -8,7 +8,7 @@ import { SenderRefusedError } from "@/lib/email/sender-errors";
 import { replyThreadId, resolveThreadId } from "@/lib/email/threading";
 import { validateAttachments } from "@/lib/email/attachments";
 import { attachFiles } from "@/lib/email/message-files";
-import { canOffloadHtmlBodies, loadMessageBodies } from "@/lib/email/bodies";
+import { canOffloadHtmlBodies } from "@/lib/email/bodies";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/body-batches";
@@ -16,6 +16,7 @@ import { emailSetGate, jmapSender } from "./app-scope-utils";
 import { LIMITS } from "./constants";
 import { JmapError, invalidArguments, unsupportedFilter } from "./errors";
 import { decodeBlobId } from "./ids";
+import { withBodies } from "./email-bodies";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parsedDraftFrom, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { draftHeaders } from "./compose-utils";
@@ -39,9 +40,6 @@ import { deleteUpload, rawDraftKey, readUpload, storeRawDraftMime } from "./blob
 import type { Comparator, DraftRow, Filter, JmapContext, JmapMethodHandler, JmapSetError } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
-
-/** Email properties built from the bodies; anything else reads only the row, so offloaded HTML is not fetched. */
-const BODY_PROPERTIES = new Set(["size", "bodyStructure", "bodyValues", "textBody", "htmlBody"]);
 
 /** The insert of a draft, run with those of its files. Drafts are outbound mail that has not been sent. */
 function draftInsert(ctx: JmapContext, id: string, row: DraftRow) {
@@ -155,10 +153,7 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	// The state before the data: a change while reading is then reported again rather than skipped.
 	const state = await getEmailState(ctx);
 	const stored = await loadMessages(ctx, ids);
-	const rows =
-		fetchBodies || !properties || properties.some((key) => BODY_PROPERTIES.has(key))
-			? await loadMessageBodies(ctx.env, stored)
-			: stored;
+	const { rows, sizes } = await withBodies(ctx, stored, properties ?? null);
 	const attachments = await loadAttachmentsByMessage(
 		ctx,
 		rows.map((row) => row.id),
@@ -166,10 +161,13 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	// urn:kite:app properties, each only when asked for by name.
 	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, properties, !!ctx.kite);
 	const kite = await kiteEmailValues(ctx, rows, attachments, wanted, wanted.size ? await listJmapMailboxes(ctx) : []);
-	const found = new Set<string>();
+	const found = new Set(rows.map((row) => row.id));
 	const list = rows.map((row) => {
-		found.add(row.id);
-		const full = buildEmailObject(row, attachments.get(row.id) ?? [], { fetchBodies, maxBodyValueBytes });
+		const full = buildEmailObject(row, attachments.get(row.id) ?? [], {
+			fetchBodies,
+			maxBodyValueBytes,
+			bodyBytes: sizes.get(row.id),
+		});
 		if (!properties) return full;
 		const picked: Record<string, unknown> = { id: row.id };
 		const extra = kite.get(row.id) ?? {};

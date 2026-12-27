@@ -81,6 +81,10 @@ function attachmentPart(attachment: AttachmentRow): EmailBodyPart {
 	};
 }
 
+function emailSize(readBytes: number, bodyBytes: number | undefined, attachments: AttachmentRow[]) {
+	return (bodyBytes ?? readBytes) + attachments.reduce((total, item) => total + item.size, 0);
+}
+
 /**
  * The Email object (RFC 8621 §4.1) from a stored row. Bodies are the parsed
  * text and HTML Kite keeps; attachments become parts with blob ids the
@@ -89,7 +93,8 @@ function attachmentPart(attachment: AttachmentRow): EmailBodyPart {
 export function buildEmailObject(
 	row: MessageRow,
 	attachments: AttachmentRow[],
-	options: { fetchBodies: boolean; maxBodyValueBytes: number },
+	/** `bodyBytes`: the size of the bodies of a row whose HTML was not read. */
+	options: { fetchBodies: boolean; maxBodyValueBytes: number; bodyBytes?: number },
 ) {
 	const text = row.textBody ?? "";
 	const html = row.htmlBody ?? "";
@@ -147,7 +152,7 @@ export function buildEmailObject(
 		if (htmlPart) bodyValues["2"] = clip(html);
 	}
 
-	const size = textSize + htmlSize + attachments.reduce((total, item) => total + item.size, 0);
+	const size = emailSize(textSize + htmlSize, options.bodyBytes, attachments);
 	const preview = (row.snippet ?? htmlToReadableText(html) ?? text).replace(/\s+/g, " ").trim().slice(0, 256);
 	const references = row.references ? row.references.split(/\s+/).filter(Boolean) : null;
 	const from = toAddressObjects(row.fromAddr);

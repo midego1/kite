@@ -45,6 +45,8 @@ interface CloudflareEnv {
 		| import("./src/lib/storage/migration-utils").StorageMigrateMessage
 		| import("./src/lib/storage/cold-utils").StorageColdMessage
 		| import("./src/lib/email/attachment-storage-jobs-types").AttachmentStorageJobMessage
+		| import("./src/lib/email/object-deletes-utils").DeleteObjectsMessage
+		| import("./src/lib/spam/learn-later-utils").LearnRestMessage
 		| import("./src/lib/external-accounts/submit-utils").AppendSentMessage
 	>;
 	ASSETS: Fetcher;

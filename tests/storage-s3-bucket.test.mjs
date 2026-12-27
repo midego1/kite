@@ -246,3 +246,40 @@ test("metadata helpers refuse names S3 cannot carry and keep camelCase names", (
 	assert.equal(utils.bucketPath({ bucket: "b", addressing: "virtual" }), "/");
 	assert.equal(utils.objectPath({ bucket: "b", addressing: "path" }, "a b/c!"), "/b/a%20b/c%21");
 });
+
+test("a delete with a deadline ends there: no request starts after it, and the keys the store confirmed are named", async () => {
+	const asked = [];
+	const slow = new S3Bucket(config(), {
+		fetch: async (input) => {
+			asked.push(new URL(input.url ?? input).pathname.split("/").pop());
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			return new Response(null, { status: 204 });
+		},
+	});
+	const keys = Array.from({ length: 50 }, (_, index) => `key-${index}`);
+	const gone = [];
+	await assert.rejects(
+		slow.delete(keys, { deadline: performance.now() + 100, onDeleted: (key) => gone.push(key) }),
+		(error) => error.name === "TimeoutError" || error.name === "AbortError" || /time/i.test(error.message),
+	);
+	const count = asked.length;
+	assert.ok(gone.length >= 10 && count < keys.length, `${gone.length} gone, ${count} asked`);
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.equal(asked.length, count, "nothing goes on after it");
+});
+
+test("a delete whose credentials arrive after its deadline sends nothing", async () => {
+	let asked = 0;
+	const late = new S3Bucket(config(), {
+		credentials: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			return { accessKeyId: "id", secretAccessKey: "secret" };
+		},
+		fetch: async () => {
+			asked += 1;
+			return new Response(null, { status: 204 });
+		},
+	});
+	await assert.rejects(late.delete(["a", "b"], { deadline: performance.now() + 20 }), { name: "TimeoutError" });
+	assert.equal(asked, 0);
+});

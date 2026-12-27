@@ -107,7 +107,8 @@ sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its 
 100 conversations of every list, Inbox lists first, so the list paints after the second request; older mail, up to
 5,000 messages or 90 days per list, and the bodies follow in the background (at most 50 messages or 8 MB a request),
 which waits in Low Power Mode and on a battery under 20 %. A body Kite cannot hand over just now (its storage is out of
-reach) shows its preview, holds up no other and is asked for again after ten minutes, or when its conversation is opened. Until then it cannot be forwarded, since the forward would carry nothing of it.
+reach) shows its preview, holds up no other and is asked for again after ten minutes, or when its conversation is
+opened. Until then it cannot be forwarded, since the forward would carry nothing of it.
 
 Changes come from Kite's mail change log (B2): one request asks `Email/changes` from the state the cache holds, with
 an `Email/get` of what it says was created and of what was updated (back-references, so the messages come in the same

@@ -172,6 +172,10 @@ export class S3Object {
 }
 
 type RequestInit = Omit<AwsRequest, "config" | "service" | "host" | "scheme" | "path" | "fetch">;
+/** `deadline` is on the clock of `performance.now()`. */
+type StoreRequestInit = RequestInit & { deadline?: number };
+
+const outOfTime = () => new DOMException("The file storage did not answer in time", "TimeoutError");
 
 /**
  * fetch for a store's endpoint: on the Node server it connects only to an address checked under the storage flags,
@@ -217,9 +221,14 @@ export class S3Bucket {
 		return { accessKeyId, secretAccessKey, region: this.config.region };
 	}
 
-	private async request(key: string | null, init: RequestInit = {}): Promise<Response> {
+	private async request(key: string | null, { deadline, ...init }: StoreRequestInit = {}): Promise<Response> {
+		const config = await this.credentials();
+		// After the credentials, which take time of their own: no request starts past the deadline.
+		const timeLeft = (deadline ?? Infinity) - performance.now();
+		if (timeLeft <= 0) throw outOfTime();
+		if (timeLeft < Infinity) init.timeoutMs = Math.ceil(Math.min(init.timeoutMs ?? Infinity, timeLeft));
 		return awsRequest({
-			config: await this.credentials(),
+			config,
 			service: "s3",
 			host: bucketHost(this.config),
 			scheme: this.config.scheme,
@@ -267,15 +276,13 @@ export class S3Bucket {
 	async delete(keys: string | string[], options?: DeleteOptions): Promise<void> {
 		const list = Array.isArray(keys) ? keys : [keys];
 		for (let index = 0; index < list.length; index += 10) {
-			const timeLeft = (options?.deadline ?? Infinity) - performance.now();
-			if (timeLeft <= 0) throw new DOMException("The file storage did not answer in time", "TimeoutError");
-			const timeoutMs = Math.ceil(Math.min(options?.timeoutMs ?? Infinity, timeLeft));
 			const outcomes = await Promise.allSettled(
 				list.slice(index, index + 10).map(async (key) => {
 					try {
 						await this.request(key, {
 							method: "DELETE",
-							...(timeoutMs < Infinity ? { timeoutMs } : {}),
+							deadline: options?.deadline,
+							...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
 						});
 					} catch (error) {
 						if (!isMissing(error)) throw error;

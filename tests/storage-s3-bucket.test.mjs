@@ -267,3 +267,19 @@ test("a delete with a deadline ends there: no request starts after it, and the k
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	assert.equal(asked.length, count, "nothing goes on after it");
 });
+
+test("a delete whose credentials arrive after its deadline sends nothing", async () => {
+	let asked = 0;
+	const late = new S3Bucket(config(), {
+		credentials: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			return { accessKeyId: "id", secretAccessKey: "secret" };
+		},
+		fetch: async () => {
+			asked += 1;
+			return new Response(null, { status: 204 });
+		},
+	});
+	await assert.rejects(late.delete(["a", "b"], { deadline: performance.now() + 20 }), { name: "TimeoutError" });
+	assert.equal(asked, 0);
+});

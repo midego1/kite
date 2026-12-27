@@ -1327,8 +1327,14 @@ fn an_opened_conversation_gets_the_bodies_beside_one_kite_cannot_hand_over() {
 
 #[test]
 fn bodies_due_do_not_wake_an_engine_without_a_connection() {
+	// Already due, and due while the backoff after the failed try still runs.
+	assert_connects_once("bodies-offline", Duration::ZERO);
+	assert_connects_once("bodies-offline-later", Duration::from_millis(300));
+}
+
+fn assert_connects_once(name: &str, due_in: Duration) {
 	use std::sync::atomic::{AtomicUsize, Ordering};
-	let mut setup = setup("bodies-offline", standard_mail());
+	let mut setup = setup(name, standard_mail());
 	let connects = Arc::new(AtomicUsize::new(0));
 	let seen = connects.clone();
 	setup.transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
@@ -1336,6 +1342,7 @@ fn bodies_due_do_not_wake_an_engine_without_a_connection() {
 		Ok(answer(503, json!({})))
 	});
 	assert!(setup.engine.bodies_later_at.is_some(), "a start asks for what an earlier run left");
+	setup.engine.bodies_later_at = Some(Instant::now() + due_in);
 	let (sender, receiver) = std::sync::mpsc::channel();
 	let stop = std::thread::spawn(move || {
 		std::thread::sleep(Duration::from_secs(1));

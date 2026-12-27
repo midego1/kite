@@ -970,9 +970,9 @@ impl Engine {
 	/// coming due (a postponed or refused one).
 	fn next_wake(&self) -> Instant {
 		let mut wake = self.next_poll;
-		if let (Some(at), false) = (self.bodies_later_at, self.paused) {
-			// Only a moment still to come: one already due waits for the next step that reaches it, which without a
-			// connection is the next try to connect.
+		// Without a connection they wait for the next try to connect, whose backoff they must not cut short.
+		if let (Some(at), false, true) = (self.bodies_later_at, self.paused, self.client.is_some()) {
+			// Only a moment still to come: one already due waits for the next step that reaches it.
 			if at > Instant::now() {
 				wake = wake.min(at);
 			}

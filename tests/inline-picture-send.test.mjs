@@ -4,13 +4,17 @@ import { jmapContext } from "./support/jmap-database.mjs";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
 /** What the files of a draft are in the mail that goes out. */
-const { settleInlineFiles, withLinkedPictures, buildMimeMessage, prepareCloudflareAttachments } = await bundleModules(
+// The rules on their own, with a source map: they are in the coverage gate.
+const { settleInlineFiles, withLinkedPictures } = await bundleModules("kite-inline-picture-rules-", [
+	["settleInlineFiles, withLinkedPictures", "src/lib/email/inline-picture-utils.ts"],
+]);
+const { buildMimeMessage, prepareCloudflareAttachments } = await bundleModules(
 	"kite-inline-picture-send-",
 	[
-		["settleInlineFiles, withLinkedPictures", "src/lib/email/inline-picture-utils.ts"],
 		["buildMimeMessage", "src/lib/email/mime-build-utils.ts"],
 		["prepareCloudflareAttachments", "src/lib/email/cloud-attachment-utils.ts"],
 	],
+	// A wide slice of the app: its gated utility files are covered by their own tests.
 	{ sourcemap: false },
 );
 

@@ -1246,6 +1246,57 @@ fn a_failed_body_request_marks_nothing_unavailable() {
 	assert!(setup.engine.store().thread(t1.key).unwrap().iter().all(|message| message.html.is_some()));
 }
 
+/// While Kite's mail storage is out of reach a body is neither lost nor in the way: the others arrive, an opened
+/// conversation shows its preview, and the body comes once Kite hands it over again.
+#[test]
+fn a_body_kite_cannot_hand_over_now_comes_later_and_holds_up_no_other() {
+	for left_out in [false, true] {
+		let mut setup = setup(&format!("bodies-later-{left_out}"), standard_mail());
+		setup.engine.step().unwrap();
+		let away = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+		let (shared, down) = (setup.kite.clone(), away.clone());
+		setup.transport.on(Method::Post, API, move |request: &Request| {
+			let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+			let call = &body["methodCalls"][0];
+			let ids = call[1]["ids"].as_array().cloned().unwrap_or_default();
+			let mut answered = shared.lock().unwrap().handle(&body);
+			let asks = call[1]["fetchHTMLBodyValues"] == true && ids.iter().any(|id| id == "e3");
+			if asks && down.load(std::sync::atomic::Ordering::Relaxed) {
+				if left_out && ids.len() > 1 {
+					let list = answered["methodResponses"][0][1]["list"].as_array_mut().unwrap();
+					list.retain(|email| email["id"] != "e3");
+				} else {
+					answered["methodResponses"][0] = json!(["error", { "type": "serverUnavailable" }, call[2]]);
+				}
+			}
+			Ok(answer(200, answered))
+		});
+		run_until_idle(&mut setup.engine);
+		let store = setup.engine.store();
+		assert!(store.messages_without_body(100).unwrap().is_empty(), "not asked for over and over");
+		let rows = inbox(store, None);
+		let t1 = rows.iter().find(|row| row.thread_id == "t1").unwrap().key;
+		let t2 = rows.iter().find(|row| row.thread_id == "t2").unwrap().key;
+		assert!(store.thread(t1).unwrap().iter().all(|message| message.html.is_some()), "the others arrived");
+		assert_eq!(store.conversation_messages_without_body(&[t2]).unwrap(), ["e3"]);
+
+		setup.engine.handle(SyncCommand::Open(t2));
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_none(), "still away: the preview");
+
+		away.store(false, std::sync::atomic::Ordering::Relaxed);
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_none(), "not before its time");
+		if left_out {
+			setup.engine.handle(SyncCommand::Open(t2));
+		} else {
+			setup.engine.bodies_later_at = Some(Instant::now());
+		}
+		run_until_idle(&mut setup.engine);
+		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_some(), "the whole mail");
+	}
+}
+
 #[test]
 fn a_body_answer_too_large_to_read_is_asked_for_in_halves() {
 	let mut setup = setup("large", standard_mail());

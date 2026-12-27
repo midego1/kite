@@ -62,6 +62,8 @@ export function DownloadAllAttachmentsButton({ messageId }: { messageId: string 
 		if (outcome.kind === "missing")
 			toast.error(t("Some attachments are missing from storage: {names}", { names: outcome.filenames.join(", ") }));
 		else if (outcome.kind === "too-large") toast.error(t("These attachments are too large to download together."));
+		else if (outcome.kind === "out-of-reach")
+			toast.error(t("The file storage cannot be reached right now. Try again in a moment."));
 		else toast.error(t("The attachments could not be downloaded."));
 	}
 

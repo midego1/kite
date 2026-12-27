@@ -705,6 +705,22 @@ impl Store {
 		Ok(())
 	}
 
+	/// Sets bodies aside that the server cannot hand over just now: they show their preview and are not asked for in
+	/// the background until [`Store::retry_later_bodies`].
+	pub fn leave_bodies_for_later(&self, ids: &[String]) -> Result<()> {
+		let mut statement =
+			self.conn.prepare_cached("UPDATE message SET body_state = 3 WHERE id = ?1 AND body_state = 0")?;
+		for id in ids {
+			statement.execute(params![id])?;
+		}
+		Ok(())
+	}
+
+	/// Asks again for the bodies left for later. Answers how many there are.
+	pub fn retry_later_bodies(&self) -> Result<usize> {
+		self.conn.execute("UPDATE message SET body_state = 0 WHERE body_state = 3", [])
+	}
+
 	/// Up to `limit` messages whose body is not here yet, newest first.
 	pub fn messages_without_body(&self, limit: i64) -> Result<Vec<String>> {
 		Ok(self.messages_without_body_sized(limit)?.into_iter().map(|(id, _)| id).collect())
@@ -796,12 +812,13 @@ impl Store {
 		Ok((moved, gone))
 	}
 
-	/// The messages of conversations (their whole thread in its mailbox) whose body is not here yet.
+	/// The messages of conversations (their whole thread in its mailbox) whose body is not here yet, those left for
+	/// later included: a person who opens one asks for it now.
 	pub fn conversation_messages_without_body(&self, conversation_keys: &[i64]) -> Result<Vec<String>> {
 		let mut statement = self.conn.prepare_cached(
 			"SELECT m.id FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
-			 WHERE c.key = ?1 AND m.body_state = 0",
+			 WHERE c.key = ?1 AND m.body_state IN (0, 3)",
 		)?;
 		let mut ids = Vec::new();
 		for key in conversation_keys {
@@ -826,7 +843,7 @@ impl Store {
 
 	/// Kite's sender warnings, read again (`id`, as the cache keeps it). Only a body whose warning changed is written
 	/// (its revision moves, so the reader is built again). A message whose body Kite could not hand over
-	/// (`body_state` 2) has no body row: one is made for its warning, holding the preview as its text, which is what
+	/// (`body_state` 2 or 3) has no body row: one is made for its warning, holding the preview as its text, which is what
 	/// the reader shows for it anyway. A message whose body is still to come is left alone (the warning comes with
 	/// it). Answers how many changed.
 	pub fn set_auth_warnings(&self, warnings: &[(String, Option<String>)]) -> Result<usize> {
@@ -840,7 +857,7 @@ impl Store {
 			let mut unavailable = transaction.prepare_cached(
 				"INSERT INTO body (message_key, text, auth_warning)
 				 SELECT m.key, m.snippet, ?2 FROM message m
-				 WHERE m.id = ?1 AND m.body_state = 2 AND ?2 IS NOT NULL
+				 WHERE m.id = ?1 AND m.body_state IN (2, 3) AND ?2 IS NOT NULL
 				   AND NOT EXISTS (SELECT 1 FROM body WHERE message_key = m.key)",
 			)?;
 			for (id, warning) in warnings {

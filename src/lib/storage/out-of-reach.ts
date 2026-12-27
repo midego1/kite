@@ -157,17 +157,19 @@ export async function reachObject<T>(
 
 /**
  * Deletes what `remove` deletes for `items` of one store, and returns those it could not with the first error. After a
- * failure they are tried one by one while the store answers, so one object it refuses does not keep the others.
+ * failure they are tried one by one while the store answers, so one object it refuses does not keep the others. `remove`
+ * reports each key the store confirmed (`onDeleted`), and that one is not asked for again.
  */
 export async function removeFromStore<T>(
 	bucket: Pick<KiteBucket, "head">,
 	items: T[],
 	keyOf: (item: T) => string,
-	remove: (items: T[]) => Promise<void>,
+	remove: (items: T[], onDeleted: (key: string) => void) => Promise<void>,
 ): Promise<{ left: T[]; error?: unknown }> {
 	let error: unknown;
+	const gone = new Set<string>();
 	const tried = (some: T[]) =>
-		remove(some).then(
+		remove(some, (key) => gone.add(key)).then(
 			() => true,
 			(failure: unknown) => {
 				error ??= failure;
@@ -176,10 +178,11 @@ export async function removeFromStore<T>(
 		);
 	if (await tried(items)) return { left: [] };
 	const left: T[] = [];
-	for (const [index, item] of items.entries()) {
+	const rest = items.filter((item) => !gone.has(keyOf(item)));
+	for (const [index, item] of rest.entries()) {
 		if (await tried([item])) continue;
 		left.push(item);
-		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...items.slice(index + 1)], error };
+		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...rest.slice(index + 1)], error };
 	}
 	return { left, error };
 }
@@ -221,7 +224,9 @@ export function outOfReachResponse(error: unknown, as: "json" | "text" = "json")
 	const answer = unreadableFileAnswer(error);
 	if (!answer) return null;
 	const init = { status: answer.status, headers: answer.headers };
-	return as === "text" ? new Response(answer.error, init) : Response.json({ error: answer.error }, init);
+	if (as === "text") return new Response(answer.error, init);
+	const code = answer.status === 503 ? { code: "STORAGE_OUT_OF_REACH" } : {};
+	return Response.json({ error: answer.error, ...code }, init);
 }
 
 /** Reads of one object while the config keeps changing under them; each is loaded at most every few seconds. */

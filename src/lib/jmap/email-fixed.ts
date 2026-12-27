@@ -1,6 +1,7 @@
 import type { messages } from "@/db/schema";
-import { loadMessageBodies } from "@/lib/email/bodies";
 import { listJmapMailboxes } from "./access";
+import { withBodies } from "./email-bodies";
+import { JmapError } from "./errors";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { kiteEmailValues } from "./kite";
 import { KITE_EMAIL_PROPERTIES, requestedKiteProperties } from "./kite-utils";
@@ -63,7 +64,10 @@ function valueAt(email: Record<string, unknown>, key: string): unknown {
 
 /** The email as `Email/get` answers it, with the `header:` and, with urn:kite:app, `kite:` properties of `names`. */
 async function currentEmail(ctx: JmapContext, row: MessageRow, names: string[]): Promise<Record<string, unknown>> {
-	const [full] = await loadMessageBodies(ctx.env, [row]);
+	const {
+		rows: [full],
+		sizes,
+	} = await withBodies(ctx, [row], names);
 	const attachments = await loadAttachmentsByMessage(ctx, [row.id]);
 	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, names, !!ctx.kite);
 	const kite = wanted.size
@@ -71,7 +75,11 @@ async function currentEmail(ctx: JmapContext, row: MessageRow, names: string[]):
 		: undefined;
 	const headers = names.filter((name) => name.startsWith("header:"));
 	return {
-		...buildEmailObject(full, attachments.get(row.id) ?? [], { fetchBodies: true, maxBodyValueBytes: 0 }),
+		...buildEmailObject(full, attachments.get(row.id) ?? [], {
+			fetchBodies: true,
+			maxBodyValueBytes: 0,
+			bodyBytes: sizes.get(row.id),
+		}),
 		...Object.fromEntries(headers.map((name) => [name, resolveHeaderProperty(row, name)])),
 		...kite?.get(row.id),
 	};
@@ -88,7 +96,14 @@ export async function refuseFixedProperties(
 ): Promise<JmapSetError | null> {
 	const keys = fixedPatchKeys(patch, !!ctx.kite);
 	if (!keys.length) return null;
-	const email = await currentEmail(ctx, row, [...new Set(keys.map(patchedProperty))]);
+	let email: Record<string, unknown>;
+	try {
+		email = await currentEmail(ctx, row, [...new Set(keys.map(patchedProperty))]);
+	} catch (error) {
+		// Whether the client sent back the body it was given cannot be told now, so it is not told that it changed it.
+		if (!(error instanceof JmapError) || error.type !== "serverUnavailable") throw error;
+		return { type: "serverFail", description: error.message };
+	}
 	const bodyValues = email.bodyValues as Record<string, unknown>;
 	const unchanged = (key: string) => {
 		const value = patch[key];

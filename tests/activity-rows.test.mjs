@@ -54,6 +54,10 @@ test("files that stayed in the storage name the store, and the daily clean-up wh
 		actorEmail: "Daily clean-up",
 	});
 	assert.ok(!("actorEmail" in describeActivity(row("drive.files_left_in_storage", left))));
+	assert.equal(
+		describeActivity(row("email.files_left_in_storage", left)).summary,
+		"Mail deleted for good; 2 files may still be in the storage (sto_1)",
+	);
 });
 
 test("app sign-ins and sign-outs name the app and why it ended", () => {

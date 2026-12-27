@@ -47,6 +47,18 @@ await build({
 			export { GET as auditLogsRoute } from "./src/app/api/audit-logs/route.ts";
 			export { GET as activityRoute } from "./src/app/api/activity/route.ts";
 			export { GET as publicDriveRoute } from "./src/app/api/public/drive/[token]/content/route.ts";
+			export { POST as bulkRoute } from "./src/app/api/messages/bulk/route.ts";
+			export { POST as emptyRoute } from "./src/app/api/messages/empty/route.ts";
+			export { DELETE as draftRoute } from "./src/app/api/drafts/[id]/route.ts";
+			export { GET as apiMessagesRoute } from "./src/app/api/v1/messages/route.ts";
+			export { deleteMailboxWithContents } from "./src/lib/mailboxes/delete.ts";
+			export { runTrashRetention } from "./src/lib/email/trash-retention.ts";
+			export { deleteMessageWithObjects } from "./src/lib/email/message-cleanup.ts";
+			export { deleteObjectsOrLater } from "./src/lib/email/object-deletes.ts";
+			export { RESTORE_JOB_KEY } from "./src/lib/backups/restore-job-utils.ts";
+			export { startScan } from "./src/lib/finance/payment-scan.ts";
+			export { applySpamFeedbackWithReceipt } from "./src/lib/spam/feedback.ts";
+			export { undoSpamReceipt } from "./src/lib/spam/report-receipts.ts";
 			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
 			export { generateLinkToken, hashLinkToken } from "./src/lib/drive/link-utils.ts";
 			export { deleteStore } from "./src/lib/storage/stores.ts";

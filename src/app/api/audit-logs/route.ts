@@ -8,6 +8,7 @@ import { MODULE_AUDIT_ACTIONS } from "@/lib/modules/admin-utils";
 import { TELEMETRY_AUDIT_ACTIONS } from "@/lib/telemetry/telemetry-utils";
 import { MCP_TOOL_CALL_ACTION } from "@/lib/mcp/audit";
 import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
+import { MAIL_FILES_LEFT_ACTION } from "@/lib/email/object-deletes-utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 
 const LISTED_ACTIONS = [
@@ -17,10 +18,11 @@ const LISTED_ACTIONS = [
 	...TELEMETRY_AUDIT_ACTIONS,
 	UNSUBSCRIBE_ONE_CLICK_ACTION,
 	FILES_LEFT_ACTION,
+	MAIL_FILES_LEFT_ACTION,
 ];
 
 /** Actions `?action=` lists alone. */
-const ALONE = [MCP_TOOL_CALL_ACTION, FILES_LEFT_ACTION];
+const ALONE = [MCP_TOOL_CALL_ACTION, FILES_LEFT_ACTION, MAIL_FILES_LEFT_ACTION];
 
 export async function GET(request: Request) {
 	const access = await authorizeActivityRead(request);

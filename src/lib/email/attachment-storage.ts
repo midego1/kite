@@ -3,7 +3,6 @@ import { getDb } from "@/db";
 import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
-import { createLogger } from "@/lib/logger.mjs";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { attachmentObjectKey } from "./attachment-name-utils";
@@ -19,6 +18,7 @@ import {
 	toRawLocation,
 } from "./attachment-storage-utils";
 import { createBase64DecodeStream } from "./mime-index-utils";
+import { deleteObjectsOrLater, rememberDeletes } from "./object-deletes";
 import type {
 	AttachmentByteRange,
 	AttachmentRef,
@@ -29,8 +29,6 @@ import type {
 	ReferencedObjectKeys,
 	SharedAttachmentRow,
 } from "./attachment-storage-types";
-
-const log = createLogger("attachments");
 
 /** R2 accepts up to 1,000 keys in one delete call. */
 const R2_DELETE_BATCH = 1000;
@@ -490,7 +488,7 @@ async function findReferencedKeys(
  * Deletes the objects of rows that are already gone, keeping every object a remaining row still names
  * (`docs/specs/attachments-once.md` §5.4). Callers delete their rows first: if storage fails afterwards the cost is an
  * orphaned object, never a missing file that another message still uses. It never throws, since the rows are gone
- * and the request has done its work; keys it could not delete are logged (ids only) until an orphan sweep exists.
+ * and the request has done its work; what could not be deleted now is deleted later (`object-deletes.ts`).
  */
 export async function deleteUnreferencedObjects(
 	env: CloudflareEnv,
@@ -500,15 +498,10 @@ export async function deleteUnreferencedObjects(
 	try {
 		keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
 	} catch (error) {
+		// Whether a row still names these is asked again before they are deleted.
 		const { attachmentKeys, rawKeys } = referenceCheckedKeys(candidates);
-		log.error("attachment.objects_orphaned", { keys: [...attachmentKeys, ...rawKeys], error });
+		await rememberDeletes(env, { keys: [...attachmentKeys, ...rawKeys], stores: [] }, error);
 		keys = planObjectDeletion({ ownedKeys: candidates.ownedKeys }, { attachmentKeys: [], rawKeys: [] });
 	}
-	for (const batch of chunkArray(keys, R2_DELETE_BATCH)) {
-		try {
-			await env.BUCKET.delete(batch);
-		} catch (error) {
-			log.error("attachment.objects_orphaned", { keys: batch, error });
-		}
-	}
+	for (const batch of chunkArray(keys, R2_DELETE_BATCH)) await deleteObjectsOrLater(env, batch);
 }

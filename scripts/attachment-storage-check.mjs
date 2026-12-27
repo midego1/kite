@@ -177,6 +177,9 @@ async function crashAndConverge(action, crashAfter, before) {
 	return finished;
 }
 
+/** Whether a look-up says that no file is missing: it has to have seen them all as well. */
+const isWhole = ({ missing, unreachable, refused }) => missing.length === 0 && unreachable === 0 && refused === 0;
+
 async function main() {
 	await signIn();
 	const { mailboxes } = await json("/api/mailboxes");
@@ -215,7 +218,7 @@ async function main() {
 	);
 	check("files download byte-exact after materialize", await filesIntact(delivered));
 	const verified = await json("/api/admin/attachment-storage?verify=1");
-	check("verify reports nothing missing", verified.verify.missing.length === 0, verified.verify.missing);
+	check("verify saw every file and reports nothing missing", isWhole(verified.verify), verified.verify);
 
 	console.log("\nReclaim, killed after 2 messages");
 	await crashAndConverge("reclaim", 2, afterMaterialize);
@@ -229,7 +232,7 @@ async function main() {
 	);
 	check("files download byte-exact after reclaim", await filesIntact(delivered));
 	const reverified = await json("/api/admin/attachment-storage?verify=1");
-	check("verify still reports nothing missing", reverified.verify.missing.length === 0, reverified.verify.missing);
+	check("verify still saw every file and reports nothing missing", isWhole(reverified.verify), reverified.verify);
 
 	console.log("\nReclaim again");
 	const again = await waitForJob((await startJob("reclaim")).id);

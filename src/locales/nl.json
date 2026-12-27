@@ -875,6 +875,7 @@
 	"Download all": "Alles downloaden",
 	"Some attachments are missing from storage: {names}": "Sommige bijlagen ontbreken in de opslag: {names}",
 	"These attachments are too large to download together.": "Deze bijlagen zijn te groot om samen te downloaden.",
+	"The file storage cannot be reached right now. Try again in a moment.": "De bestandsopslag is nu niet bereikbaar. Probeer het zo opnieuw.",
 	"The attachments could not be downloaded.": "De bijlagen konden niet worden gedownload.",
 	"Read-only mail can't be answered or forwarded.": "Op alleen-lezen mail kun je niet antwoorden en je kunt die niet doorsturen.",
 	"You can read this shared mailbox but not reply or forward from it.": "Je kunt deze gedeelde mailbox lezen, maar er niet vanuit antwoorden of doorsturen.",

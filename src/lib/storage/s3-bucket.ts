@@ -27,7 +27,7 @@ import {
 	type HttpMetadata,
 	type RangeRequest,
 } from "./s3-utils";
-import type { PresignGetOptions, S3Credentials, S3Location, StoreSigner } from "./types";
+import type { KiteBucket, PresignGetOptions, S3Credentials, S3Location, StoreSigner } from "./types";
 
 /**
  * An S3-compatible bucket behind the R2 bucket API the app already uses (get with a range, head, put, delete,
@@ -189,6 +189,13 @@ export type S3BucketOptions = {
 	timeoutMs?: number | (() => number);
 };
 
+type DeleteOptions = { timeoutMs?: number; onDeleted?: (key: string) => void };
+
+/** Deletes from a store with the options above; the binding, which has none, gets the keys alone. */
+export function deleteFromBucket(bucket: KiteBucket, keys: string[], options: DeleteOptions): Promise<void> {
+	return bucket instanceof S3Bucket ? bucket.delete(keys, options) : bucket.delete(keys);
+}
+
 export class S3Bucket {
 	constructor(
 		readonly config: S3Location & Partial<S3Credentials>,
@@ -250,11 +257,12 @@ export class S3Bucket {
 	}
 
 	/** Deletes up to 10 keys at a time in parallel, as upstream does; a key that is already gone is fine. A
-	 * `timeoutMs` bounds each request, for a caller whose right to delete only lasts so long. */
-	async delete(keys: string | string[], options?: { timeoutMs?: number }): Promise<void> {
+	 * `timeoutMs` bounds each request, for a caller whose right to delete only lasts so long; `onDeleted` hears of each
+	 * key the store confirmed, so a delete that fails halfway still tells which ones are gone. */
+	async delete(keys: string | string[], options?: DeleteOptions): Promise<void> {
 		const list = Array.isArray(keys) ? keys : [keys];
 		for (let index = 0; index < list.length; index += 10) {
-			await Promise.all(
+			const outcomes = await Promise.allSettled(
 				list.slice(index, index + 10).map(async (key) => {
 					try {
 						await this.request(key, {
@@ -264,8 +272,11 @@ export class S3Bucket {
 					} catch (error) {
 						if (!isMissing(error)) throw error;
 					}
+					options?.onDeleted?.(key);
 				}),
 			);
+			const failed = outcomes.find((outcome) => outcome.status === "rejected");
+			if (failed) throw failed.reason;
 		}
 	}
 

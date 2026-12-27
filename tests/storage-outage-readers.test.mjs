@@ -193,7 +193,7 @@ for (const { runtime, outage, name } of SITUATIONS) {
 		// Only a store that is blocked, or whose settings are unknown, hides an object; a refused delete says so itself.
 		const refused = await removeChosen();
 		assert.equal(refused.status, 503, JSON.stringify(refused.body));
-		assert.match(refused.body.error, /did not delete 1 file/);
+		assert.match(refused.body.error, /did not delete 1 file, so nothing was deleted from Drive\./);
 		assert.equal(refused.body.code, "FILES_NOT_DELETED");
 		const unsaved = await save();
 		assert.equal(unsaved.status, 503, JSON.stringify(unsaved.body));
@@ -592,11 +592,60 @@ test("a delete the store stops halfway removes what it did delete, and the same 
 	const body = { action: "delete", ids: [...ids, "drv-folder"] };
 	const refused = await kite.post(app.driveBulkRoute, body);
 	assert.equal(refused.status, 503);
-	assert.match(refused.body.error, /did not delete 1 file/);
+	assert.match(refused.body.error, /did not delete 1 file\. Try/);
 	assert.deepEqual(items(), ["drv-b", "drv-folder"], "nothing is listed that is gone from the storage");
 	assert.equal((await kite.post(app.driveBulkRoute, { ...body, leaveFiles: true })).status, 200);
 	assert.deepEqual(items(), []);
 	assert.equal((await kite.post(app.driveBulkRoute, body)).status, 404);
+});
+
+test("with one file out of reach nothing is deleted, and the answer says so", async (t) => {
+	const kite = await outageFixture(t);
+	const trashedAt = Math.floor((Date.now() - DAY) / 1000);
+	addDriveItem(kite, "drv-away", { trashedAt });
+	addDriveItem(kite, "drv-here", { trashedAt });
+	await kite.raw.BUCKET.put("drive/drv-here", "drive file");
+	kite.database.db.exec("UPDATE drive_items SET store_id = 'default' WHERE id = 'drv-here'");
+	kite.setOutage("blocked");
+	const refused = await kite.post(app.driveBulkRoute, { action: "delete", ids: ["drv-away", "drv-here"] });
+	assert.equal(
+		refused.body.error,
+		"The file storage did not delete 1 file, so nothing was deleted from Drive. Try again in a moment.",
+	);
+	assert.equal(kite.all("SELECT id FROM drive_items").length, 2);
+	assert.ok(await kite.raw.BUCKET.head("drive/drv-here"));
+});
+
+test("a store that goes away halfway a delete keeps no row of a file it confirmed", async (t) => {
+	const kite = await outageFixture(t);
+	const trashedAt = Math.floor((Date.now() - DAY) / 1000);
+	const ids = Array.from({ length: 25 }, (_, index) => `drv-${String(index).padStart(2, "0")}`);
+	const keys = ids.map((id) => addDriveItem(kite, id, { trashedAt }));
+	kite.state.outageFrom = `/mail/${keys[20]}`;
+	const refused = await kite.post(app.driveBulkRoute, { action: "delete", ids });
+	assert.match(refused.body.error, /did not delete \d+ files?\. Try/);
+	const rows = kite.all("SELECT object_key AS key FROM drive_items").map(({ key }) => key);
+	assert.deepEqual(
+		rows.sort(),
+		keys.filter((key) => kite.objects.has(key)),
+	);
+	assert.ok(rows.length > 0 && rows.length < keys.length);
+});
+
+test("Activity names a file that stayed behind only when its row is gone", async (t) => {
+	const kite = await outageFixture(t);
+	addDriveItem(kite, "drv-away", { trashedAt: Math.floor((Date.now() - DAY) / 1000) });
+	kite.setOutage("blocked");
+	const batch = t.mock.method(kite.database, "batch", async () => {
+		throw new Error("D1_ERROR: secret detail");
+	});
+	const body = { action: "delete", ids: ["drv-away"], leaveFiles: true };
+	await kite.post(app.driveBulkRoute, body).catch(() => undefined);
+	const notes = () => kite.all("SELECT id FROM audit_logs WHERE action = 'drive.files_left_in_storage'").length;
+	assert.deepEqual([kite.all("SELECT id FROM drive_items").length, notes()], [1, 0]);
+	batch.mock.restore();
+	assert.equal((await kite.post(app.driveBulkRoute, body)).status, 200);
+	assert.deepEqual([kite.all("SELECT id FROM drive_items").length, notes()], [0, 1]);
 });
 
 test("deleting forever passes over what someone else owns, as it does over what is gone", async (t) => {

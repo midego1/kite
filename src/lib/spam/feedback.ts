@@ -1,16 +1,15 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, spamFeedback } from "@/db/schema";
-import { loadMessageBody } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import type { SessionUser } from "@/lib/auth/types";
 import { createAuditLog } from "@/lib/mailboxes/audit";
-import { buildFingerprint, prepareSpamContent, tokenizeMessage } from "./tokenizer";
-import { getReputationKeys } from "./analyzers/reputation";
+import { learnRestLater } from "./learn-later";
 import type { ReputationKey, SpamClassification } from "./types";
 import { findMissingRows, saveReceipt } from "./report-receipts";
 import type { SpamFeedbackResult } from "./report-receipts-types";
 import { trainingStatements } from "./training";
+import { trainingContent } from "./training-content";
 import { TOKENIZER_VERSION } from "./weights";
 
 export async function applySpamFeedback(
@@ -57,29 +56,15 @@ export async function applySpamFeedbackWithReceipt(
 		return { receiptId, ...place };
 	}
 
-	// Training tokenizes the HTML too (link hosts, markup), so an offloaded body is read whole.
-	const body = await loadMessageBody(env, message);
-	const parsed = {
-		subject: message.subject,
-		text: body.textBody,
-		html: body.htmlBody,
-		messageId: message.providerMessageId,
-		fromAddr: message.fromAddr,
-		toAddr: message.toAddr,
-		ccAddr: message.ccAddr,
-		bccAddr: message.bccAddr,
-		replyTo: null,
-		inReplyTo: message.inReplyTo,
-		references: message.references?.split(/\s+/).filter(Boolean) ?? [],
-		date: message.createdAt,
-		attachments: [],
-		bodyCut: false,
-	};
-	const prepared = prepareSpamContent(parsed);
-	const tokens = previous ? (JSON.parse(previous.trainingTokens) as string[]) : tokenizeMessage(parsed, prepared);
-	const keys = previous
-		? (JSON.parse(previous.reputationKeys) as ReputationKey[])
-		: getReputationKeys(parsed, buildFingerprint(parsed, prepared));
+	// What was trained the first time is what a changed report moves.
+	const content = previous
+		? {
+				tokens: JSON.parse(previous.trainingTokens) as string[],
+				keys: JSON.parse(previous.reputationKeys) as ReputationKey[],
+				partial: false,
+			}
+		: await trainingContent(env, message);
+	const { tokens, keys } = content;
 	const now = Math.floor(Date.now() / 1000);
 	const statements: D1PreparedStatement[] = [];
 	const missing = await findMissingRows(env, message.mailboxId, tokens, keys);
@@ -106,6 +91,7 @@ export async function applySpamFeedbackWithReceipt(
 		env.DB.prepare("UPDATE messages SET status = ?, folder_id = NULL WHERE id = ?").bind(status, messageId),
 	);
 	await env.DB.batch(statements);
+	if (content.partial) await learnRestLater(env, messageId);
 	await createAuditLog(env, {
 		actorUserId: user.id,
 		mailboxId: message.mailboxId,

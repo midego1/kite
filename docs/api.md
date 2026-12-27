@@ -281,7 +281,27 @@ original source, a shared file, Drive and its public links, `/jmap/download`) an
 be reached right now. Try again in a moment.", `Retry-After` in seconds and `Cache-Control: no-store`. A 404 means that
 the file is really gone, and a 500 with "The file storage does not hand over this file" and `Cache-Control: no-store`
 that the storage answers but did not hand over this file. That can last (archived by a bucket rule, a disabled encryption
-key, a damaged file) or pass (a storage that is half away), so ask again later, not in a loop. Deleting Drive items forever answers 503 `FILES_NOT_DELETED` when the storage did not delete all of their
+key, a damaged file) or pass (a storage that is half away), so ask again later, not in a loop. The 503 of a JSON route carries the code
+`STORAGE_OUT_OF_REACH`.
+
+An answer never holds the plain text of a formatted mail in place of its HTML while that may still come, because a
+client may keep what it gets:
+
+- **`GET /api/v1/messages`** answers 503 `BODY_UNAVAILABLE` with `Retry-After` while the HTML of a mail on the page is out
+  of reach. When the storage answers but does not hand over the HTML of some mails, the page comes with
+  `"bodyUnavailable": true` on those: they show their text, so ask for them again later.
+- **JMAP `Email/get`** answers the method error `serverUnavailable`
+  ([RFC 8620, section 3.6.2](https://www.rfc-editor.org/rfc/rfc8620#section-3.6.2)), for that call only, when it asks for
+  `bodyStructure`, `bodyValues`, `textBody` or `htmlBody` (or for no properties by name) of a mail whose HTML is out of reach. Ask again with
+  a growing delay, for fewer ids if you like. Everything else, `size` included, is answered as always. When the storage does not hand over the HTML of
+  some of the mails, those are left out: an id in neither `list` nor `notFound` exists, and cannot be read now. A call for
+  such mails alone answers `serverUnavailable`.
+- **JMAP `Email/set`** that sends a body property along with a change answers `serverFail` for that mail, because Kite
+  cannot see whether it is the same body.
+
+HTML that is gone for good, or archived by the storage, is answered as text, as before.
+
+Deleting Drive items forever answers 503 `FILES_NOT_DELETED` when the storage did not delete all of their
 files; the files it did delete are gone from Drive too, and the same request with `leaveFiles` (`true` in the body of `POST /api/drive/items/bulk`, `?leaveFiles=1` on
 `DELETE /api/drive/items/<id>`) removes the rest from Drive all the same. The bulk delete passes over ids that are gone or
 that the caller may not delete, and answers 404 only when none is left. The primary admin finds what stayed in the

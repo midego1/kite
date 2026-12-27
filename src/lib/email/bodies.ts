@@ -5,7 +5,13 @@ import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, ObjectUnreadableError, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import {
+	foundOrGone,
+	ObjectRefusedError,
+	ObjectUnreadableError,
+	reachObject,
+	StorageOutOfReachError,
+} from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -41,8 +47,11 @@ export type LoadBodiesOptions = {
 	 * only to a reader with `onTextOnly`, which says so; for any other it throws `ObjectUnreadableError`.
 	 */
 	strict?: boolean;
-	/** Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`. */
-	onTextOnly?: (id: string, why: TextOnlyReason) => void;
+	/**
+	 * Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`.
+	 * `lasting` is false when reading it again later may work.
+	 */
+	onTextOnly?: (id: string, why: TextOnlyReason, lasting: boolean) => void;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -65,24 +74,29 @@ function isMissingKeyColumn(error: unknown): boolean {
 	return missingColumnFromError(error) === KEY_COLUMN;
 }
 
-/** The ids among `ids` whose HTML body is in the Mail store; none before migration 0074. */
-export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
+/** The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id: string; size: number | null }[]> {
 	const db = getDb(env);
 	try {
 		const rows = await queryInChunks(ids, (chunk) =>
 			db
-				.select({ id: messageBodyKeys.id, key: keyColumn })
+				.select({ id: messageBodyKeys.id, key: keyColumn, size: messageBodyKeys.bodySize })
 				.from(messageBodyKeys)
 				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn))),
 		);
-		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key)).map((row) => row.id);
+		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key));
 	} catch (error) {
 		if (isMissingKeyColumn(error)) return [];
 		throw error;
 	}
 }
 
-type ReadBody = { html: string } | TextOnlyReason;
+/** The ids among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+export async function offloadedMessageIds(env: CloudflareEnv, ids: string[]): Promise<string[]> {
+	return (await offloadedBodies(env, ids)).map((row) => row.id);
+}
+
+type ReadBody = { html: string } | { why: TextOnlyReason; lasting: boolean };
 
 async function readBody(
 	env: CloudflareEnv,
@@ -94,11 +108,11 @@ async function readBody(
 	try {
 		// The text is part of the read, so a body that breaks off on its way is told from a store that went away too.
 		const html = await (strict ? foundOrGone(env, key, () => reachObject(env.BUCKET, key, text)) : text());
-		return html === null ? "gone" : { html };
+		return html === null ? { why: "gone", lasting: true } : { html };
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
 		const refused = error instanceof ObjectUnreadableError;
-		if (!strict || (refused && onTextOnly)) return "unreadable";
+		if (!strict || (refused && onTextOnly)) return { why: "unreadable", lasting: error instanceof ObjectRefusedError };
 		if (refused) throw error;
 		throw new MessageBodyUnavailableError(id, { cause: error });
 	}
@@ -114,8 +128,8 @@ async function readBodies(env: CloudflareEnv, ids: string[], options: LoadBodies
 				queue.length = 0;
 				throw error;
 			});
-			if (typeof body === "object") html.set(id, body.html);
-			else if (options.strict) options.onTextOnly?.(id, body);
+			if ("html" in body) html.set(id, body.html);
+			else if (options.strict) options.onTextOnly?.(id, body.why, body.lasting);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(BODY_READ_CONCURRENCY, queue.length) }, worker));
@@ -148,6 +162,32 @@ export async function loadMessageBodies<T extends BodyRow>(
 		const body = row.htmlBody === null ? html.get(row.id) : undefined;
 		return body === undefined ? row : withoutDerivedText({ ...row, htmlBody: body }, body);
 	});
+}
+
+/**
+ * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API): the text of a formatted message is never
+ * passed off as the whole message while its HTML may still come. An outage throws `MessageBodyUnavailableError`. A store
+ * that answers but does not hand over some bodies says so per message, in `unavailable`, so that one does not hold up
+ * the others. A body that is gone, or archived, shows its text.
+ */
+export async function loadBodiesForApps<T extends BodyRow>(
+	env: CloudflareEnv,
+	rows: T[],
+): Promise<{ rows: T[]; unavailable: ReadonlySet<string> }> {
+	const unavailable = new Set<string>();
+	const loaded = await loadMessageBodies(env, rows, {
+		strict: true,
+		onTextOnly: (id, _why, lasting) => {
+			if (!lasting) unavailable.add(id);
+		},
+	});
+	return { rows: loaded, unavailable };
+}
+
+/** The bytes of both bodies of the rows whose HTML is in the Mail store, by message id, without reading it. */
+export async function offloadedBodySizes(env: CloudflareEnv, rows: BodyRow[]): Promise<Map<string, number>> {
+	const ids = rows.filter((row) => row.htmlBody === null).map((row) => row.id);
+	return new Map((await offloadedBodies(env, ids)).flatMap(({ id, size }) => (size === null ? [] : [[id, size]])));
 }
 
 /** How many of the messages in `scope` have their HTML body in the Mail store; none before migration 0074. */

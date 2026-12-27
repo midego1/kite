@@ -346,6 +346,9 @@ test("the reader's button reads the check's answer and builds its links", () => 
 	assert.deepEqual(m.archiveCheckOutcome(404, { error: "Not found" }), { kind: "failed" });
 	assert.deepEqual(m.archiveCheckOutcome(413, null), { kind: "too-large" });
 	assert.deepEqual(m.archiveCheckOutcome(500, "oops"), { kind: "failed" });
+	// A storage that is away says so instead of the general error, from the check and from the frame alike.
+	assert.deepEqual(m.archiveCheckOutcome(503, null), { kind: "out-of-reach" });
+	assert.deepEqual(m.archiveFrameOutcome(JSON.stringify({ code: "STORAGE_OUT_OF_REACH" })), { kind: "out-of-reach" });
 });
 
 async function setup() {

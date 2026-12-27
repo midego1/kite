@@ -10,7 +10,8 @@
 //!   above it cannot make a page skip any. Paused in Low Power Mode and on a low battery (the app sends [`SyncCommand::SetPaused`]).
 //! - **Bodies.** Fetched newest first, at most 50 or 8 MB of mail per request, the open conversation before
 //!   anything else. A request that is too large or too slow is asked for again in halves, and a single message that
-//!   still fails is marked unavailable, so background work never stalls on one batch.
+//!   still fails is marked unavailable, so background work never stalls on one batch. A body Kite cannot hand over
+//!   just now (its storage is out of reach) is asked for again later.
 //! - **Changes.** Every poll asks `Email/changes` first. Kite answers `cannotCalculateChanges` until its change log
 //!   exists (B2), and then the revision fallback runs: the state string carries one revision per Kite mailbox, so
 //!   only the lists of mailboxes whose revision moved are read again, newest 200 each. Every message held here
@@ -159,6 +160,10 @@ struct PendingSearch {
 }
 /// Bodies per request.
 pub const BODY_BATCH: usize = 50;
+/// How long bodies Kite could not hand over (its mail storage was out of reach) wait before they are asked for again.
+const BODIES_LATER: Duration = Duration::from_secs(10 * 60);
+/// The method error that asks to try again later (RFC 8620, section 3.6.2).
+const SERVER_UNAVAILABLE: &str = "serverUnavailable";
 /// The offline window, per list: this many messages or this many days, whichever holds more.
 pub const OFFLINE_MESSAGES: i64 = 5_000;
 pub const OFFLINE_DAYS: i64 = 90;
@@ -585,6 +590,8 @@ pub struct Engine {
 	badge_at: Instant,
 	/// Single messages whose body request timed out once: a second time marks the body unavailable.
 	body_timeouts: HashSet<String>,
+	/// When the bodies Kite could not hand over just now are asked for again ([`BODIES_LATER`]); none while none wait.
+	bodies_later_at: Option<Instant>,
 	opened: VecDeque<i64>,
 	remote_images: VecDeque<i64>,
 	/// The search the server is to be asked.
@@ -670,6 +677,8 @@ impl Engine {
 			badge_state: None,
 			badge_at: Instant::now(),
 			body_timeouts: HashSet::new(),
+			// Bodies left for later by a run of the app before this one are asked for again at once.
+			bodies_later_at: Some(Instant::now()),
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
 			search: None,
@@ -921,6 +930,10 @@ impl Engine {
 		if self.backfill()? {
 			return Ok(true);
 		}
+		if self.bodies_later_at.is_some_and(|at| at <= Instant::now()) {
+			self.bodies_later_at = None;
+			self.store.retry_later_bodies()?;
+		}
 		let waiting = self.store.messages_without_body_sized(BODY_BATCH as i64)?;
 		if !waiting.is_empty() {
 			// The newest first, up to BODY_BYTES of mail (always at least one message).
@@ -944,6 +957,9 @@ impl Engine {
 	/// coming due (a postponed or refused one).
 	fn next_wake(&self) -> Instant {
 		let mut wake = self.next_poll;
+		if let (Some(at), false) = (self.bodies_later_at, self.paused) {
+			wake = wake.min(at);
+		}
 		if self.mail_due || self.poll_due {
 			wake = wake.min(self.sync_at);
 		}
@@ -1828,7 +1844,7 @@ impl Engine {
 	}
 
 	/// Fetches the bodies of `ids` in batches. Answers the ids whose bodies arrived: the others were gone, too large,
-	/// timed out twice or left unanswered (marked unavailable).
+	/// timed out twice (marked unavailable) or not to be had just now (asked for again later).
 	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<HashSet<String>> {
 		let mut arrived = HashSet::new();
 		for chunk in ids.chunks(BODY_BATCH) {
@@ -1841,6 +1857,10 @@ impl Engine {
 	/// for again in halves. A single message that is still too large is marked unavailable at once, one that times
 	/// out alone the second time, so background fetching never stalls on one message (and a dropped connection,
 	/// which fails the halves too, does not mark a whole batch).
+	///
+	/// Kite answers `serverUnavailable` while its mail storage cannot be reached, and leaves a body out that the
+	/// storage does not hand over: those are asked for again later, and the others are not held up. The first time a
+	/// batch is asked for in halves to find them; until [`BODIES_LATER`] has passed a whole batch waits at once.
 	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<Vec<String>> {
 		let warns = self.reads_auth_warnings();
 		let call = Call::new("Email/get", body_get_args(json!(ids), warns), "b");
@@ -1867,6 +1887,16 @@ impl Engine {
 			}
 			Err(error) => return Err(error.into()),
 		};
+		if matches!(method_answer(&answers, "b", "Email/get")?, Err(kind) if kind == SERVER_UNAVAILABLE) {
+			if ids.len() > 1 && self.bodies_later_at.is_none() {
+				let (first, second) = ids.split_at(ids.len() / 2);
+				let mut arrived = self.fetch_body_batch(first)?;
+				arrived.extend(self.fetch_body_batch(second)?);
+				return Ok(arrived);
+			}
+			self.leave_bodies_for_later(ids)?;
+			return Ok(Vec::new());
+		}
 		let answer = expect_method(&answers, "b", "Email/get", &["list"])?;
 		let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
 		let not_found = answer.strings("notFound");
@@ -1875,8 +1905,17 @@ impl Engine {
 		let answered: HashSet<&str> =
 			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
 		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
-		self.store.mark_bodies_unavailable(&unanswered)?;
+		if !unanswered.is_empty() {
+			self.leave_bodies_for_later(&unanswered)?;
+		}
 		Ok(bodies.into_iter().map(|body| body.id).collect())
+	}
+
+	/// Sets bodies aside that Kite cannot hand over just now; the preview stands in for them until they arrive.
+	fn leave_bodies_for_later(&mut self, ids: &[String]) -> Outcome<()> {
+		self.store.leave_bodies_for_later(ids)?;
+		self.bodies_later_at.get_or_insert_with(|| Instant::now() + BODIES_LATER);
+		Ok(())
 	}
 
 	/// Whether this Kite answers the reader's sender warning (B5): asked for with every body, and again as a

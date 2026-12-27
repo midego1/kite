@@ -51,23 +51,29 @@ function addMail({ database, objects }, id, { stored = true } = {}) {
 }
 
 async function jmap(kite, method, args) {
+	const [[name, result]] = await jmapCalls(kite, [[method, args, "a"]]);
+	return { name, result };
+}
+
+/** One request with several calls, as mail apps send them. */
+async function jmapCalls(kite, calls) {
 	const response = await app.handleJmapRequest(
 		new Request("https://kite.test/jmap/api", {
 			method: "POST",
 			headers: { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json" },
 			body: JSON.stringify({
 				using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-				methodCalls: [[method, { accountId: "owner", ...args }, "a"]],
+				methodCalls: calls.map(([method, args, id]) => [method, { accountId: "owner", ...args }, id]),
 			}),
 		}),
 		kite.env,
 	);
-	const [name, result] = (await response.json()).methodResponses[0];
-	return { name, result };
+	return (await response.json()).methodResponses;
 }
 const getBodies = (kite, ids, properties = BODY) =>
 	jmap(kite, "Email/get", { ids, properties, fetchHTMLBodyValues: true, fetchTextBodyValues: true });
 const htmlOf = (email) => email.bodyValues[email.htmlBody[0].partId]?.value;
+const TEXT = "A long letter";
 async function list(kite, search = "") {
 	const response = await kite.get(app.apiMessagesRoute, {}, search, { Authorization: `Bearer ${API_KEY}` });
 	return { status: response.status, headers: response.headers, body: await response.json() };
@@ -122,37 +128,58 @@ for (const { runtime, outage, name } of SITUATIONS) {
 
 for (const runtime of RUNTIMES) {
 	for (const [name, fault] of Object.entries(READ_FAULTS))
-		test(`one body that cannot be read holds up no other mail, and is never shown bare (${runtime}, ${name})`, async (t) => {
+		test(`one body that cannot be read comes as its text and holds up nothing (${runtime}, ${name})`, async (t) => {
 			const kite = await fixture(t, { runtime });
+			const [[, start]] = await jmapCalls(kite, [["Email/get", { ids: [] }, "s"]]);
 			const key = addMail(kite, "far");
 			for (const id of ["one", "two"]) addMail(kite, id);
 			kite.state.fault = (method, path) => (method === "GET" && path === `/mail/${key}` ? fault : null);
-
-			const { name: answered, result } = await getBodies(kite, ["far", "one", "two"]);
-			// 429 and 503 are about the whole store by themselves, so there the request is to be repeated.
-			if (answered === "error") {
-				assert.equal(result.type, "serverUnavailable");
-				assert.match(name, /429|503/);
-			} else {
-				assert.deepEqual(
-					result.list.map((email) => [email.id, htmlOf(email)]),
+			const everyMail = async () => {
+				// What Ltt.rs and the like send for new mail: they take `list` for all of it and move their state on.
+				const [[, changes], [name, got], [, threads]] = await jmapCalls(kite, [
+					["Email/changes", { sinceState: start.state }, "c"],
 					[
-						["one", HTML],
-						["two", HTML],
+						"Email/get",
+						{
+							"#ids": { resultOf: "c", name: "Email/changes", path: "/created" },
+							properties: [...BODY, "threadId"],
+							fetchHTMLBodyValues: true,
+						},
+						"g",
 					],
-				);
-				assert.deepEqual(result.notFound, [], "an app deletes what is not found");
-			}
-			const alone = await getBodies(kite, ["far"]);
-			assert.deepEqual([alone.name, alone.result.type], ["error", "serverUnavailable"]);
-			assert.equal((await getBodies(kite, ["one", "two"])).result.list.length, 2);
+					["Thread/get", { "#ids": { resultOf: "g", name: "Email/get", path: "/list/*/threadId" } }, "t"],
+				]);
+				assert.equal(name, "Email/get", JSON.stringify(got));
+				assert.deepEqual(changes.created.toSorted(), ["far", "one", "two"]);
+				assert.deepEqual(got.list.map((email) => email.id).toSorted(), ["far", "one", "two"]);
+				assert.deepEqual(got.notFound, [], "an app deletes what is not found");
+				assert.deepEqual(threads.list.flatMap((thread) => thread.emailIds).toSorted(), ["far", "one", "two"]);
+				const shown = Object.fromEntries(got.list.map((email) => [email.id, htmlOf(email)]));
+				assert.deepEqual(shown, { far: TEXT, one: HTML, two: HTML });
+				// Alone too: jmap-js repeats a call that says `serverUnavailable` before anything newer.
+				const alone = await getBodies(kite, ["far", "nowhere"]);
+				assert.deepEqual([alone.name, alone.result.list.map(htmlOf)], ["Email/get", [TEXT]]);
+				assert.deepEqual(alone.result.notFound, ["nowhere"]);
+			};
+			await everyMail();
+			await kite.advance(30 * HOUR);
+			await everyMail();
 
 			const api = await list(kite);
-			if (api.status === 503) assert.equal(api.body.code, "BODY_UNAVAILABLE");
-			else {
-				const marked = Object.fromEntries(api.body.messages.map((row) => [row.id, !!row.bodyUnavailable]));
-				assert.deepEqual(marked, { far: true, one: false, two: false });
-			}
+			assert.equal(api.status, 200);
+			const marked = Object.fromEntries(api.body.messages.map((row) => [row.id, row.bodyUnavailable]));
+			assert.deepEqual(marked, { far: true, one: undefined, two: undefined });
+
+			// A client sends back what it was given.
+			const {
+				result: { list: held },
+			} = await getBodies(kite, ["far"], [...BODY, "size"]);
+			assert.equal(held[0].size, HTML.length + 13);
+			const { id: _id, ...same } = held[0];
+			const { result: written } = await jmap(kite, "Email/set", {
+				update: { far: { ...same, "keywords/$seen": true } },
+			});
+			assert.ok("far" in written.updated, JSON.stringify(written));
 
 			kite.state.fault = null;
 			assert.deepEqual((await getBodies(kite, ["far", "one", "two"])).result.list.map(htmlOf), [HTML, HTML, HTML]);
@@ -181,23 +208,27 @@ for (const runtime of RUNTIMES) {
 		assert.deepEqual([api.status, api.body.messages.map((row) => row.bodyUnavailable)], [200, [undefined, undefined]]);
 	});
 
-	test(`a store that fails by chance answers a whole mail or "not now", never a bare one (${runtime})`, async (t) => {
+	test(`a store that fails by chance loses no mail and says nothing is gone (${runtime})`, async (t) => {
 		const kite = await fixture(t, { runtime });
 		const ids = Array.from({ length: 12 }, (_, index) => `m${index}`);
 		for (const id of ids) addMail(kite, id);
 		let seed = 7;
 		kite.state.fault = () => ((seed = (seed * 48271) % 2147483647) % 100 < 30 ? READ_FAULTS[500] : null);
-		const arrived = new Set();
-		for (let round = 0; round < 400 && arrived.size < ids.length; round++) {
-			const { name, result } = await getBodies(kite, ids.filter((id) => !arrived.has(id)).slice(0, 4));
-			if (name === "error") continue;
-			assert.deepEqual(result.notFound, []);
+		let whole = 0;
+		for (let round = 0; round < 60; round++) {
+			const asked = ids.slice(round % 9, (round % 9) + 4);
+			const { name, result } = await getBodies(kite, asked);
+			if (name === "error") {
+				assert.equal(result.type, "serverUnavailable");
+				continue;
+			}
+			assert.deepEqual([result.list.map((email) => email.id).toSorted(), result.notFound], [asked.toSorted(), []]);
 			for (const email of result.list) {
-				assert.equal(htmlOf(email), HTML);
-				arrived.add(email.id);
+				assert.ok([HTML, TEXT].includes(htmlOf(email)));
+				if (htmlOf(email) === HTML) whole += 1;
 			}
 		}
-		assert.equal(arrived.size, ids.length);
+		assert.ok(whole > 100, `${whole} whole mails`);
 	});
 }
 

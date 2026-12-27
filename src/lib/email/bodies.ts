@@ -10,6 +10,7 @@ import {
 	ObjectRefusedError,
 	ObjectUnreadableError,
 	reachObject,
+	reachObjectOnly,
 	StorageOutOfReachError,
 } from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
@@ -52,6 +53,8 @@ export type LoadBodiesOptions = {
 	 * `lasting` is false when reading it again later may work. `storedSize` is the bytes of both bodies when it was stored.
 	 */
 	onTextOnly?: (id: string, why: TextOnlyReason, lasting: boolean, storedSize: number | null) => void;
+	/** A store that still answers a lookup is never out of reach (`reachObjectOnly`). Needs `strict`. */
+	perObject?: boolean;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -101,13 +104,14 @@ type ReadBody = { html: string } | { why: TextOnlyReason; lasting: boolean };
 async function readBody(
 	env: CloudflareEnv,
 	id: string,
-	{ strict = false, onTextOnly }: LoadBodiesOptions,
+	{ strict = false, onTextOnly, perObject }: LoadBodiesOptions,
 ): Promise<ReadBody> {
 	const key = htmlBodyObjectKey(id);
+	const reach = perObject ? reachObjectOnly : reachObject;
 	const text = async () => (await env.BUCKET.get(key))?.text() ?? null;
 	try {
 		// The text is part of the read, so a body that breaks off on its way is told from a store that went away too.
-		const html = await (strict ? foundOrGone(env, key, () => reachObject(env.BUCKET, key, text)) : text());
+		const html = await (strict ? foundOrGone(env, key, () => reach(env.BUCKET, key, text)) : text());
 		return html === null ? { why: "gone", lasting: true } : { html };
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
@@ -170,26 +174,28 @@ export async function loadMessageBodies<T extends BodyRow>(
 }
 
 /**
- * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API): the text of a formatted message is never
- * passed off as the whole message while its HTML may still come. An outage throws `MessageBodyUnavailableError`. A store
- * that answers but does not hand over some bodies says so per message, in `unavailable`, so that one does not hold up
- * the others. A body that is gone, or archived, shows its text; `sizes` has the size of each such message as stored, so
- * it does not depend on what was read.
+ * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API). An outage throws
+ * `MessageBodyUnavailableError`, which ends when the outage does. A store that answers but does not hand over some
+ * bodies may go on refusing them for good, so those messages show their text, holding up nothing, and carry
+ * `bodyUnavailable` for the answer to say so. A body that is gone, or archived, shows its text without it; `sizes` has
+ * the size of each such message as stored, so it does not depend on what was read.
  */
 export async function loadBodiesForApps<T extends BodyRow>(
 	env: CloudflareEnv,
 	rows: T[],
-): Promise<{ rows: T[]; unavailable: ReadonlySet<string>; sizes: Map<string, number> }> {
+): Promise<{ rows: (T & { bodyUnavailable?: true })[]; sizes: Map<string, number> }> {
 	const unavailable = new Set<string>();
 	const sizes = new Map<string, number>();
 	const loaded = await loadMessageBodies(env, rows, {
 		strict: true,
+		perObject: true,
 		onTextOnly: (id, _why, lasting, storedSize) => {
 			if (!lasting) unavailable.add(id);
 			if (storedSize !== null) sizes.set(id, storedSize);
 		},
 	});
-	return { rows: loaded, unavailable, sizes };
+	const marked = loaded.map((row) => (unavailable.has(row.id) ? { ...row, bodyUnavailable: true as const } : row));
+	return { rows: marked, sizes };
 }
 
 /** The bytes of both bodies of the rows whose HTML is in the Mail store, by message id, without reading it. */

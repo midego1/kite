@@ -11,12 +11,12 @@ type MessageRow = typeof messages.$inferSelect;
  * offloaded body is read whole; `partial` says that it could not be read now and only the text was used.
  */
 export async function trainingContent(env: CloudflareEnv, message: MessageRow) {
-	let body = message;
+	let body: MessageRow & { bodyUnavailable?: true } = message;
 	let partial = false;
 	try {
 		const loaded = await loadBodiesForApps(env, [message]);
 		body = loaded.rows[0];
-		partial = loaded.unavailable.size > 0;
+		partial = !!body.bodyUnavailable;
 	} catch (error) {
 		if (!(error instanceof MessageBodyUnavailableError)) throw error;
 		partial = true;

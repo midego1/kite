@@ -161,8 +161,7 @@ export const emailGet: JmapMethodHandler = async (ctx, args) => {
 	// urn:kite:app properties, each only when asked for by name.
 	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, properties, !!ctx.kite);
 	const kite = await kiteEmailValues(ctx, rows, attachments, wanted, wanted.size ? await listJmapMailboxes(ctx) : []);
-	// What cannot be read now is in neither `list` nor `notFound`, which an app takes for deleted.
-	const found = new Set(stored.map((row) => row.id));
+	const found = new Set(rows.map((row) => row.id));
 	const list = rows.map((row) => {
 		const full = buildEmailObject(row, attachments.get(row.id) ?? [], {
 			fetchBodies,

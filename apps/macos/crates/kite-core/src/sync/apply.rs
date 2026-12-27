@@ -14,6 +14,11 @@ use crate::outbox::PendingMail;
 use crate::store::{Result, Store};
 use crate::{reader_text, schema};
 
+/// `message.body_state` of a body whose plain text stands in for HTML Kite could not read, before the first new try.
+const STAND_IN: i64 = 4;
+/// How often the whole mail is asked for again; each try is one state further.
+pub const STAND_IN_TRIES: i64 = 4;
+
 /// Where mail in a JMAP Mailbox goes locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -665,7 +670,7 @@ impl Store {
 				 ON CONFLICT (message_key) DO UPDATE SET html = excluded.html, text = excluded.text,
 				   auth_warning = excluded.auth_warning, revision = revision + 1",
 			)?;
-			let mut fetched = transaction.prepare_cached("UPDATE message SET body_state = 1 WHERE key = ?1")?;
+			let mut fetched = transaction.prepare_cached("UPDATE message SET body_state = ?2 WHERE key = ?1")?;
 			let mut clear = transaction.prepare_cached("DELETE FROM attachment WHERE message_key = ?1")?;
 			let mut attachment = transaction.prepare_cached(
 				"INSERT INTO attachment (message_key, blob_id, name, type, size, cid, inline) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -675,7 +680,7 @@ impl Store {
 					continue;
 				};
 				body.execute(params![key, item.html, searchable_text(item), item.auth_warning])?;
-				fetched.execute(params![key])?;
+				fetched.execute(params![key, if item.text_stands_in { STAND_IN } else { 1 }])?;
 				clear.execute(params![key])?;
 				for file in &item.attachments {
 					attachment.execute(params![
@@ -719,6 +724,46 @@ impl Store {
 	/// Asks again for the bodies left for later. Answers how many there are.
 	pub fn retry_later_bodies(&self) -> Result<usize> {
 		self.conn.execute("UPDATE message SET body_state = 0 WHERE body_state = 3", [])
+	}
+
+	/// The step (0 to [`STAND_IN_TRIES`] - 1) of the bodies whose text stands in that are asked for again soonest.
+	pub fn stand_in_step(&self) -> Result<Option<i64>> {
+		self.conn
+			.prepare_cached("SELECT min(body_state) FROM message WHERE body_state BETWEEN ?1 AND ?2")?
+			.query_row(params![STAND_IN, STAND_IN + STAND_IN_TRIES - 1], |row| row.get::<_, Option<i64>>(0))
+			.map(|state| state.map(|state| state - STAND_IN))
+	}
+
+	/// Up to `limit` messages at a step of [`Store::stand_in_step`], newest first, with their sizes.
+	pub fn stand_ins_sized(&self, step: i64, limit: i64) -> Result<Vec<(String, i64)>> {
+		let mut statement = self
+			.conn
+			.prepare_cached("SELECT id, size FROM message WHERE body_state = ?1 ORDER BY received_at DESC LIMIT ?2")?;
+		let rows = statement.query_map(params![STAND_IN + step, limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
+		rows.collect()
+	}
+
+	/// The messages among `ids` whose text already stands in: the same text again changes nothing.
+	pub fn standing_in(&self, ids: &[String]) -> Result<HashSet<String>> {
+		let mut statement = self.conn.prepare_cached("SELECT 1 FROM message WHERE id = ?1 AND body_state >= ?2")?;
+		let mut standing = HashSet::new();
+		for id in ids {
+			if statement.exists(params![id, STAND_IN])? {
+				standing.insert(id.clone());
+			}
+		}
+		Ok(standing)
+	}
+
+	/// Counts a try for the messages of `ids` still at `step`: after the last one their text is the body for good.
+	pub fn count_stand_in_try(&self, ids: &[String], step: i64) -> Result<()> {
+		let next = if step + 1 < STAND_IN_TRIES { STAND_IN + step + 1 } else { 1 };
+		let mut statement =
+			self.conn.prepare_cached("UPDATE message SET body_state = ?3 WHERE id = ?1 AND body_state = ?2")?;
+		for id in ids {
+			statement.execute(params![id, STAND_IN + step, next])?;
+		}
+		Ok(())
 	}
 
 	/// Up to `limit` messages whose body is not here yet, newest first.
@@ -813,12 +858,12 @@ impl Store {
 	}
 
 	/// The messages of conversations (their whole thread in its mailbox) whose body is not here yet, those left for
-	/// later included: a person who opens one asks for it now.
+	/// later and those whose text stands in included: a person who opens one asks for it now.
 	pub fn conversation_messages_without_body(&self, conversation_keys: &[i64]) -> Result<Vec<String>> {
 		let mut statement = self.conn.prepare_cached(
 			"SELECT m.id FROM conversation c
 			 JOIN message m ON m.mailbox_key = c.mailbox_key AND m.thread_id = c.thread_id
-			 WHERE c.key = ?1 AND m.body_state IN (0, 3)",
+			 WHERE c.key = ?1 AND m.body_state NOT IN (1, 2)",
 		)?;
 		let mut ids = Vec::new();
 		for key in conversation_keys {
@@ -1226,6 +1271,7 @@ pub(super) mod tests {
 					inline: false,
 				}],
 				auth_warning: None,
+				text_stands_in: false,
 			}])
 			.unwrap();
 		assert_eq!(store.messages_without_body(10).unwrap(), vec!["e2"]);
@@ -1244,6 +1290,7 @@ pub(super) mod tests {
 			html: Some(html.into()),
 			attachments: vec![],
 			auth_warning: None,
+			text_stands_in: false,
 		};
 		store.apply_bodies(&[again("<p>The <b>quarterly</b> NUMBERS</p>")]).unwrap();
 		let after = store.thread_signature(conversation).unwrap();

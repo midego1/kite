@@ -105,10 +105,7 @@ async function resolveQuery(
  * because its HTML cannot be read now (`bodyUnavailable`); while the store is out of reach the request answers 503.
  */
 async function withWholeBodies<T extends { id: string; htmlBody: string | null }>(env: CloudflareEnv, stored: T[]) {
-	const { rows, unavailable } = await loadBodiesForApps(env, stored);
-	return unavailable.size
-		? rows.map((row) => (unavailable.has(row.id) ? { ...row, bodyUnavailable: true } : row))
-		: rows;
+	return (await loadBodiesForApps(env, stored)).rows;
 }
 
 export async function GET(request: Request) {

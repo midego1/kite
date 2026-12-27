@@ -1,4 +1,4 @@
-const DELETE_OBJECTS_KIND = "mail.delete_objects";
+export const DELETE_OBJECTS_KIND = "mail.delete_objects";
 
 /** The audit action naming the files of deleted mail that stayed in their store, listed in Admin → Activity. */
 export const MAIL_FILES_LEFT_ACTION = "email.files_left_in_storage";

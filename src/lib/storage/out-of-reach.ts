@@ -156,6 +156,32 @@ export async function reachObject<T>(
 }
 
 /**
+ * `reachObject` for a reader that must not call one object an outage. A 503 or 429 counts as the store's own there, but
+ * some stores answer it for one damaged object, for good. So after such an answer one lookup asks whether the store does
+ * answer; if so the read is tried once more, and then throws `ObjectUnreadableError`.
+ */
+export async function reachObjectOnly<T>(
+	bucket: Pick<KiteBucket, "head">,
+	key: string,
+	read: () => Promise<T | null>,
+): Promise<T | null> {
+	const ownStatus = (error: unknown) =>
+		error instanceof StorageOutOfReachError &&
+		error.cause instanceof AwsError &&
+		STORE_STATUSES.has(error.cause.status);
+	try {
+		return await reachObject(bucket, key, read);
+	} catch (error) {
+		if (!ownStatus(error) || !(await answers(bucket, key))) throw error;
+	}
+	try {
+		return await reachObject(bucket, key, read);
+	} catch (error) {
+		throw ownStatus(error) ? new ObjectUnreadableError((error as Error).cause) : error;
+	}
+}
+
+/**
  * Deletes what `remove` deletes for `items` of one store, and returns those it could not with the first error. After a
  * failure they are tried one by one while the store answers, so one object it refuses does not keep the others. `remove`
  * reports each key the store confirmed (`onDeleted`), and that one is not asked for again.

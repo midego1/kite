@@ -254,7 +254,30 @@
 				"operationId": "getMessages",
 				"security": [{ "bearerAuth": ["read"] }],
 				"responses": {
-					"200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
+					"200": {
+						"description": "Success",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"messages": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"bodyUnavailable": {
+														"const": true,
+														"description": "Only on a formatted message whose HTML the file storage did not hand over now: htmlBody is null and textBody holds its text. Ask again later for the whole message. See docs/api.md#files-that-are-out-of-reach."
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
 					"400": { "$ref": "#/components/responses/Error" },
 					"401": { "$ref": "#/components/responses/Error" },
 					"404": { "$ref": "#/components/responses/Error" },

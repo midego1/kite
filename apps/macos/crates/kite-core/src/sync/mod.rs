@@ -11,7 +11,8 @@
 //! - **Bodies.** Fetched newest first, at most 50 or 8 MB of mail per request, the open conversation before
 //!   anything else. A request that is too large or too slow is asked for again in halves, and a single message that
 //!   still fails is marked unavailable, so background work never stalls on one batch. A body Kite cannot hand over
-//!   just now (its storage is out of reach) is asked for again later.
+//!   just now (its storage is out of reach) is asked for again later. One its storage refuses comes as plain text, which
+//!   is used like any other body, and the whole is asked for again a few times ([`STAND_IN_DELAYS`]).
 //! - **Changes.** Every poll asks `Email/changes` first. Kite answers `cannotCalculateChanges` until its change log
 //!   exists (B2), and then the revision fallback runs: the state string carries one revision per Kite mailbox, so
 //!   only the lists of mailboxes whose revision moved are read again, newest 200 each. Every message held here
@@ -54,6 +55,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use apply::STAND_IN_TRIES;
 pub use apply::{Applied, SyncList, Target};
 pub use triage::MailAction;
 
@@ -61,8 +63,9 @@ use crate::account::{AuthError, Credentials};
 use crate::http::{HttpError, Transport};
 use crate::images;
 use crate::jmap::{
-	AUTH_WARNING, Answer, CORE, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES, JmapClient, JmapError,
-	JmapMailbox, KITE_APP, MAIL, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, auth_warning_of, body_get_args, result_ids,
+	AUTH_WARNING, Answer, BODY_UNAVAILABLE, CORE, Call, EmailBody, EmailFlags, EmailSummary, FLAG_PROPERTIES,
+	JmapClient, JmapError, JmapMailbox, KITE_APP, MAIL, MAILBOX_PROPERTIES, SUMMARY_PROPERTIES, auth_warning_of,
+	body_get_args, result_ids,
 };
 use crate::models::Folder;
 use crate::new_mail::NewMail;
@@ -162,6 +165,14 @@ struct PendingSearch {
 pub const BODY_BATCH: usize = 50;
 /// How long bodies Kite could not hand over (its mail storage was out of reach) wait before they are asked for again.
 const BODIES_LATER: Duration = Duration::from_secs(10 * 60);
+/// How long the plain text of a formatted mail stands in before the whole mail is asked for again, try by try; after the
+/// last one the text stays. The app counts this from its start, so a try is never used up by starting it.
+const STAND_IN_DELAYS: [Duration; STAND_IN_TRIES as usize] = [
+	Duration::from_secs(10 * 60),
+	Duration::from_secs(60 * 60),
+	Duration::from_secs(6 * 60 * 60),
+	Duration::from_secs(24 * 60 * 60),
+];
 /// The method error that asks to try again later (RFC 8620, section 3.6.2).
 const SERVER_UNAVAILABLE: &str = "serverUnavailable";
 /// How often one batch is split to find the bodies that are to be had beside those Kite cannot hand over now.
@@ -522,6 +533,20 @@ pub fn spawn(config: EngineConfig, notify: Notify) -> std::io::Result<SyncHandle
 	Ok(SyncHandle { commands, thread: Some(thread), realtime })
 }
 
+/// The first of `waiting` (ids with their sizes), up to [`BODY_BYTES`] of mail and always at least one message.
+fn one_batch(waiting: Vec<(String, i64)>) -> Vec<String> {
+	let mut bytes = 0;
+	waiting
+		.into_iter()
+		.enumerate()
+		.take_while(|(index, (_, size))| {
+			bytes += size.max(&0);
+			*index == 0 || bytes <= BODY_BYTES
+		})
+		.map(|(_, (id, _))| id)
+		.collect()
+}
+
 fn now() -> i64 {
 	std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
@@ -594,6 +619,10 @@ pub struct Engine {
 	body_timeouts: HashSet<String>,
 	/// When the bodies Kite could not hand over just now are asked for again ([`BODIES_LATER`]); none while none wait.
 	bodies_later_at: Option<Instant>,
+	/// When bodies whose text stands in are asked for again, and at which step; none while there are none.
+	stand_ins_at: Option<(Instant, i64)>,
+	/// Whether the cache was asked for such bodies since the start; from then on `stand_ins_at` says it.
+	stand_ins_known: bool,
 	/// Bodies left for later are being asked for again: an open conversation shows their preview, so it hears of them.
 	late_bodies: bool,
 	opened: VecDeque<i64>,
@@ -683,6 +712,8 @@ impl Engine {
 			body_timeouts: HashSet::new(),
 			// Bodies left for later by a run of the app before this one are asked for again at once.
 			bodies_later_at: Some(Instant::now()),
+			stand_ins_at: None,
+			stand_ins_known: false,
 			late_bodies: false,
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
@@ -941,17 +972,7 @@ impl Engine {
 		}
 		let waiting = self.store.messages_without_body_sized(BODY_BATCH as i64)?;
 		if !waiting.is_empty() {
-			// The newest first, up to BODY_BYTES of mail (always at least one message).
-			let mut bytes = 0;
-			let ids: Vec<String> = waiting
-				.into_iter()
-				.enumerate()
-				.take_while(|(index, (_, size))| {
-					bytes += size.max(&0);
-					*index == 0 || bytes <= BODY_BYTES
-				})
-				.map(|(_, (id, _))| id)
-				.collect();
+			let ids = one_batch(waiting);
 			// Once some were left for later, a batch in the background waits whole instead of being split again.
 			let splits = if self.bodies_later_at.is_none() { BODY_SPLITS } else { 0 };
 			let fetched = self.fetch_bodies(&ids, splits);
@@ -963,7 +984,39 @@ impl Engine {
 			return Ok(true);
 		}
 		self.late_bodies = false;
-		Ok(false)
+		self.retry_stand_ins()
+	}
+
+	/// Asks again for whole mails whose plain text stands in, once their time has come. False when none is due.
+	fn retry_stand_ins(&mut self) -> Outcome<bool> {
+		if !std::mem::replace(&mut self.stand_ins_known, true) {
+			// Those an earlier run of the app left.
+			self.plan_stand_ins()?;
+		}
+		let Some((_, step)) = self.stand_ins_at.filter(|(at, _)| *at <= Instant::now()) else { return Ok(false) };
+		let ids = one_batch(self.store.stand_ins_sized(step, BODY_BATCH as i64)?);
+		if ids.is_empty() {
+			self.stand_ins_at = None;
+			self.plan_stand_ins()?;
+			return Ok(false);
+		}
+		let arrived = self.fetch_bodies(&ids, 0)?;
+		// Every answer counts, also that there is none, so this ends.
+		self.store.count_stand_in_try(&ids, step)?;
+		if !arrived.is_empty() {
+			(self.notify)(SyncEvent::Changed);
+		}
+		Ok(true)
+	}
+
+	/// Sets the time of the next [`Engine::retry_stand_ins`], unless an earlier one is set.
+	fn plan_stand_ins(&mut self) -> Outcome<()> {
+		let Some(step) = self.store.stand_in_step()? else { return Ok(()) };
+		let at = Instant::now() + STAND_IN_DELAYS[step as usize];
+		if self.stand_ins_at.is_none_or(|(planned, _)| at < planned) {
+			self.stand_ins_at = Some((at, step));
+		}
+		Ok(())
 	}
 
 	/// When the loop must look again without a command: the next poll, a domain's retry, or an outbox action
@@ -971,10 +1024,12 @@ impl Engine {
 	fn next_wake(&self) -> Instant {
 		let mut wake = self.next_poll;
 		// Without a connection they wait for the next try to connect, whose backoff they must not cut short.
-		if let (Some(at), false, true) = (self.bodies_later_at, self.paused, self.client.is_some()) {
-			// Only a moment still to come: one already due waits for the next step that reaches it.
-			if at > Instant::now() {
-				wake = wake.min(at);
+		if !self.paused && self.client.is_some() {
+			for at in [self.bodies_later_at, self.stand_ins_at.map(|(at, _)| at)].into_iter().flatten() {
+				// Only a moment still to come: one already due waits for the next step that reaches it.
+				if at > Instant::now() {
+					wake = wake.min(at);
+				}
 			}
 		}
 		if self.mail_due || self.poll_due {
@@ -1875,13 +1930,14 @@ impl Engine {
 	/// out alone the second time, so background fetching never stalls on one message (and a dropped connection,
 	/// which fails the halves too, does not mark a whole batch).
 	///
-	/// Kite answers `serverUnavailable` while its mail storage cannot be reached, and leaves a body out that the
-	/// storage does not hand over: those are asked for again later, and the others are not held up. To find them the
-	/// batch is asked for in halves, at most `splits` times; what is left then waits whole.
+	/// Kite answers `serverUnavailable` while its mail storage cannot be reached: those bodies are asked for again later,
+	/// and the others are not held up. To find them the batch is asked for in halves, at most `splits` times; what is
+	/// left then waits whole.
 	fn fetch_body_batch(&mut self, ids: &[String], splits: &mut usize) -> Outcome<Vec<String>> {
 		let warns = self.reads_auth_warnings();
-		let call = Call::new("Email/get", body_get_args(json!(ids), warns), "b");
-		let using: &[&str] = if warns { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
+		let marks = self.offers(BODY_UNAVAILABLE);
+		let call = Call::new("Email/get", body_get_args(json!(ids), warns, marks), "b");
+		let using: &[&str] = if warns || marks { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
 		let answers = match self.client().call_using(using, vec![call]) {
 			Ok(answers) => answers,
 			Err(JmapError::Http(HttpError::TooLarge(_) | HttpError::Timeout(_))) if ids.len() > 1 => {
@@ -1916,15 +1972,19 @@ impl Engine {
 			return Ok(Vec::new());
 		}
 		let answer = expect_method(&answers, "b", "Email/get", &["list"])?;
-		let bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
+		let mut bodies: Vec<EmailBody> = answer.list().iter().filter_map(EmailBody::parse).collect();
 		let not_found = answer.strings("notFound");
-		self.store.apply_bodies(&bodies)?;
 		self.remove_gone(&not_found)?;
 		let answered: HashSet<&str> =
 			bodies.iter().map(|body| body.id.as_str()).chain(not_found.iter().map(String::as_str)).collect();
 		let unanswered: Vec<String> = ids.iter().filter(|id| !answered.contains(id.as_str())).cloned().collect();
-		if !unanswered.is_empty() {
-			self.leave_bodies_for_later(&unanswered)?;
+		self.store.mark_bodies_unavailable(&unanswered)?;
+		// The same text a second time is no news.
+		let standing = self.store.standing_in(ids)?;
+		bodies.retain(|body| !(body.text_stands_in && standing.contains(&body.id)));
+		self.store.apply_bodies(&bodies)?;
+		if bodies.iter().any(|body| body.text_stands_in) {
+			self.plan_stand_ins()?;
 		}
 		Ok(bodies.into_iter().map(|body| body.id).collect())
 	}
@@ -1939,7 +1999,11 @@ impl Engine {
 	/// Whether this Kite answers the reader's sender warning (B5): asked for with every body, and again as a
 	/// conversation opens.
 	fn reads_auth_warnings(&self) -> bool {
-		self.client().session.capabilities.iter().any(|name| name == AUTH_WARNING)
+		self.offers(AUTH_WARNING)
+	}
+
+	fn offers(&self, capability: &str) -> bool {
+		self.client().session.capabilities.iter().any(|name| name == capability)
 	}
 
 	fn open_conversation(&mut self, key: i64) -> Outcome<()> {

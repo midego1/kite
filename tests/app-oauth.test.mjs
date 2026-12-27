@@ -680,7 +680,13 @@ test("JMAP: a 401 points to the app resource, and an app token opens the session
 		modules: ["calendar", "drive"],
 		// B5: what a request naming it gets, so an app can tell this server from one before.
 		mail: {
-			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			emailProperties: [
+				"kite:authWarning",
+				"kite:attachmentRisk",
+				"kite:snoozedUntil",
+				"kite:noteCount",
+				"kite:bodyUnavailable",
+			],
 			mailboxProperties: ["kite:color", "kite:unreadEmails", "kite:totalEmails"],
 			emailQueryFilters: ["kite:screening"],
 		},

@@ -71,7 +71,7 @@ async function currentEmail(ctx: JmapContext, row: MessageRow, names: string[]):
 	const attachments = await loadAttachmentsByMessage(ctx, [row.id]);
 	const wanted = requestedKiteProperties(KITE_EMAIL_PROPERTIES, names, !!ctx.kite);
 	const kite = wanted.size
-		? await kiteEmailValues(ctx, [row], attachments, wanted, await listJmapMailboxes(ctx))
+		? await kiteEmailValues(ctx, [full], attachments, wanted, await listJmapMailboxes(ctx))
 		: undefined;
 	const headers = names.filter((name) => name.startsWith("header:"));
 	return {

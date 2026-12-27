@@ -196,6 +196,15 @@ fn can_answer(cx: &App) -> bool {
 	reader_open(cx) && crate::composer::host(cx).is_some() && answered(cx).is_some()
 }
 
+/// A forward also waits for a body Kite could not hand over yet: without it, it would carry nothing of the mail.
+fn can_forward(cx: &App) -> bool {
+	can_answer(cx)
+		&& crate::mail::active(cx).is_some_and(|mail| {
+			let mail = mail.read(cx);
+			mail.reader.as_ref().and_then(|reader| reader.messages.last()).is_some_and(|last| !last.body_later)
+		})
+}
+
 fn answer(cx: &mut App, kind: kite_core::compose::Kind) {
 	if let Some(message_id) = answered(cx) {
 		crate::composer::open(crate::composer::Start::Answer { kind, message_id }, cx);
@@ -543,7 +552,7 @@ commands! {
 		context: crate::mail::CONTEXT,
 		menu: Some(MenuGroup::Message),
 		os_action: None,
-		enabled: can_answer,
+		enabled: can_forward,
 		perform: |cx| answer(cx, kite_core::compose::Kind::Forward),
 	},
 	Archive {

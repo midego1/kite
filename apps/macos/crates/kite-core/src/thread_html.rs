@@ -111,6 +111,7 @@ mod tests {
 			html: html.map(String::from),
 			text: text.into(),
 			body_fetched: true,
+			body_later: false,
 			sender_warning: None,
 		}
 	}

@@ -157,6 +157,39 @@ test("a refusal between the check and the download shows why instead of saving a
 	}
 });
 
+test("Download all says that the storage is out of reach, and works again after it", async ({ browser }) => {
+	const api = await apiContext(STORAGE_STATE);
+	const message = await deliverInbound(api, {
+		from: "Ana <ana@outside.test>",
+		to: SUPPORT_ADDRESS,
+		subject: `Out of reach ${uniqueToken("zip")}`,
+		text: "Two files.",
+		attachments: [
+			{ filename: "a.txt", contentType: "text/plain", content: "A" },
+			{ filename: "b.txt", contentType: "text/plain", content: "B" },
+		],
+	});
+	const context = await browser.newContext({ storageState: STORAGE_STATE, acceptDownloads: true });
+	const page = await context.newPage();
+	const error = "The file storage cannot be reached right now. Try again in a moment.";
+	const zip = /\/attachments\/zip\?/;
+	try {
+		await page.route(zip, (route) =>
+			route.fulfill({ status: 503, headers: { "Retry-After": "30" }, json: { error, code: "STORAGE_OUT_OF_REACH" } }),
+		);
+		await openReader(page, message.id);
+		const button = page.getByRole("button", { name: "Download all" });
+		await button.click();
+		await expect(page.getByText(error)).toBeVisible();
+		await page.unroute(zip);
+		const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+		expect(await download.failure()).toBeNull();
+	} finally {
+		await context.close();
+		await api.dispose();
+	}
+});
+
 test("Download all is offered only from two attachments, and only to readers of the message", async ({ page }) => {
 	const api = await apiContext(STORAGE_STATE);
 	const subject = `One file ${uniqueToken("zip")}`;

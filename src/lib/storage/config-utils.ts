@@ -206,11 +206,21 @@ export function mayBeOutOfReach(
 ): boolean {
 	if (objectClass === "system") return false;
 	if (config.unread) return true;
+	return unusableTargets(config, objectClass).length > 0 || (!!coldStoreId && isBlocked(config, coldStoreId));
+}
+
+function isBlocked(config: StorageConfig, storeId: string): boolean {
+	const store = config.stores.get(storeId);
+	return !!store?.blocked && !store.sameAsBinding;
+}
+
+/** The stores of a class's route that are left out because they are out of reach just now. */
+export function unusableTargets(config: StorageConfig, objectClass: ObjectClass): string[] {
+	if (objectClass === "system") return [];
 	const route = config.routes.get(objectClass);
-	return [route?.storeId, route?.previousStoreId, coldStoreId].some((id) => {
-		const store = id ? config.stores.get(id) : undefined;
-		return !!store?.blocked && !store.sameAsBinding;
-	});
+	return [...new Set([route?.storeId, route?.previousStoreId])].filter(
+		(id): id is string => !!id && isBlocked(config, id),
+	);
 }
 
 /**

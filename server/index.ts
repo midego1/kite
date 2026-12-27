@@ -21,6 +21,7 @@ import { runInboundQueueMessage } from "@/lib/email/inbound-queue";
 import { processAgentQueueMessage } from "@/lib/agent/queue";
 import { dispatchModuleQueueMessage } from "@/lib/modules/background";
 import { processExternalAccountMessage } from "@/lib/external-accounts/sync";
+import { processMailStorageMessage } from "@/lib/email/storage-queue";
 import { runOutboundQueueMessage } from "@/lib/email/outbound-queue";
 import type { OutboundQueueMessage } from "@/lib/email/send";
 import { processWebhookRetry, type WebhookRetryMessage } from "@/lib/email/webhooks";
@@ -33,8 +34,6 @@ import { isBackupObjectsMessage } from "@/lib/backups/objects-utils";
 import { processRestoreMessage } from "@/lib/backups/restore-job";
 import { isRestoreJobMessage } from "@/lib/backups/restore-job-utils";
 import { processStorageQueueMessage } from "@/lib/storage/cold";
-import { processAttachmentJob } from "@/lib/email/attachment-storage-jobs";
-import { isAttachmentStorageJobMessage } from "@/lib/email/attachment-storage-jobs-utils";
 import { processAppendSent } from "@/lib/external-accounts/submit";
 import { isAppendSentMessage } from "@/lib/external-accounts/submit-utils";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
@@ -87,8 +86,9 @@ async function main() {
 		else if (isRestoreJobMessage(body)) await processRestoreMessage(env, body);
 		else if (await processStorageQueueMessage(env, body)) {
 			// A storage migration or cold storage sweep batch.
-		} else if (isAttachmentStorageJobMessage(body)) await processAttachmentJob(env, body);
-		else if (isAppendSentMessage(body)) await processAppendSent(env, body);
+		} else if (await processMailStorageMessage(env, body, delivery)) {
+			// An attachment storage batch, or what a storage outage left to do.
+		} else if (isAppendSentMessage(body)) await processAppendSent(env, body);
 		else if ((await dispatchModuleQueueMessage(env, "outbound", body)).handled) {
 			// A module's own message kind, routed through the registry.
 		} else await runOutboundQueueMessage(env, body as OutboundQueueMessage, delivery);

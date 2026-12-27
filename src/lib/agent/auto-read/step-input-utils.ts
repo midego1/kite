@@ -28,6 +28,8 @@ export type StepInputParts = {
 	model: unknown;
 	/** The sender is one of the mailbox's muted senders. */
 	muted?: boolean;
+	/** The message is not read again when a step fails. */
+	lastTry?: boolean;
 };
 
 /** At most 8,192 characters of the body, without splitting a surrogate pair; null when there is no text. @public Test-only: used inside this file, exported for tests. */
@@ -88,5 +90,6 @@ export function buildStepInput(parts: StepInputParts) {
 		headers: stepHeaders(parts.headers),
 		attachments: parts.attachments,
 		model: parts.model ?? null,
+		...(parts.lastTry ? { lastTry: true } : {}),
 	};
 }

@@ -13,6 +13,7 @@ await build({
 		contents: `
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { InProcessQueue } from "./server/runtime/queue.ts";
+			export { deleteObjectsMessages } from "./src/lib/email/object-deletes-utils.ts";
 			export * from "./server/runtime/queue-utils.ts";
 			export * from "./src/lib/backups/restore-utils.ts";
 			export { RestoreBatchWriter } from "./src/lib/backups/restore-writer.ts";
@@ -295,4 +296,34 @@ test("delayed messages wait for their time and failures retry then give up", asy
 		queue.stop();
 		database.db.close();
 	}
+});
+
+test("files left to delete take one place of the node queue at most, and only one that nothing else needs", async () => {
+	const database = openDatabase();
+	const queue = new lib.InProcessQueue("outbound", database.db);
+	const [remove] = lib.deleteObjectsMessages({ keys: ["bodies/a.html"], stores: ["store-a"] }, 1);
+	for (let index = 0; index < 60; index++) await queue.send(remove);
+	const open = [];
+	const started = [];
+	queue.setConsumer((body) => {
+		started.push(body.kind);
+		return new Promise((resolve) => open.push({ kind: body.kind, resolve }));
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+	await settle();
+	assert.deepEqual(started, [remove.kind], "a store that hangs holds one place");
+	for (let index = 0; index < 6; index++) await queue.send({ kind: "email.send", index });
+	await settle();
+	assert.equal(started.filter((kind) => kind === "email.send").length, 4, "mail goes out beside it, at once");
+	open.shift().resolve();
+	await settle();
+	assert.equal(started.filter((kind) => kind === "email.send").length, 5, "waiting mail goes before the next delete");
+	assert.equal(started.filter((kind) => kind === remove.kind).length, 1);
+	const finish = setInterval(() => open.splice(0).forEach(({ resolve }) => resolve()), 1);
+	await queue.drain();
+	clearInterval(finish);
+	assert.equal(started.filter((kind) => kind === remove.kind).length, 60, "every delete still runs");
+	assert.equal(started.length, 66);
+	queue.stop();
+	database.db.close();
 });

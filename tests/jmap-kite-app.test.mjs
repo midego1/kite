@@ -969,3 +969,36 @@ function intercept(database, pattern, effect) {
 		return done;
 	};
 }
+
+test("kite:bodyUnavailable says that the text stands in for a body the store refuses, to an app that asks", async (t) => {
+	const { app, key, call, insert, env } = await fixture(t);
+	const stored = (id) => insert({ id, text_body: "A long letter", html_body_key: `bodies/${id}.html`, body_size: 400 });
+	const [bad, good, plain] = [stored("bad"), stored("good"), insert({ id: "plain", text_body: "Hi" })];
+	let refuses = true;
+	env.BUCKET = {
+		head: async () => null,
+		get: async (name) => {
+			if (refuses && name === "bodies/bad.html") throw new Error("the key is off");
+			return { text: async () => "<p>A long letter</p>" };
+		},
+	};
+	const ids = [bad, good, plain];
+	const ask = async (ctx, properties) => {
+		const { list, notFound } = await call(ctx, "Email/get", { ids, properties, fetchHTMLBodyValues: true });
+		assert.deepEqual([list.map((email) => email.id), notFound], [ids, []]);
+		return list;
+	};
+	const marks = (list) => list.map((email) => email["kite:bodyUnavailable"]);
+	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable", "bodyValues"])), [true, false, false]);
+	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable"])), [true, false, false]);
+	for (const [ctx, properties] of [
+		[app("owner"), ["bodyValues"]],
+		[app("owner"), undefined],
+		[key("owner"), ["kite:bodyUnavailable", "bodyValues"]],
+	])
+		assert.deepEqual(marks(await ask(ctx, properties)), [undefined, undefined, undefined]);
+	const update = { bad: { "kite:bodyUnavailable": true, "keywords/$seen": true } };
+	assert.ok("bad" in (await call(app("owner"), "Email/set", { update })).updated, "sent back as it was given");
+	refuses = false;
+	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable"])), [false, false, false]);
+});

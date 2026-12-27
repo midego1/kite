@@ -125,6 +125,16 @@ function asToldFailure(error: unknown): unknown {
 	return isAnswerAboutObject(error) ? new ObjectRefusedError(error) : null;
 }
 
+/** The store behind an error that `reachObject` made of a status: the router's own lookups need not reach that one. */
+const failedStores = new WeakMap<StorageOutOfReachError, Pick<KiteBucket, "head">>();
+
+/** `asToldFailure` of a read from `bucket`, which it notes when the status is the store's own. */
+function toldBy(bucket: Pick<KiteBucket, "head">, error: unknown): unknown {
+	const told = asToldFailure(error);
+	if (told !== error && told instanceof StorageOutOfReachError) failedStores.set(told, bucket);
+	return told;
+}
+
 /**
  * Reads one object of one store, and tells what a failure is about. An answer about the object itself throws
  * `ObjectRefusedError`. After any other failure one lookup asks whether the store answers at all (`answers`); if not, it
@@ -140,14 +150,14 @@ export async function reachObject<T>(
 	try {
 		return await read();
 	} catch (error) {
-		const told = asToldFailure(error);
+		const told = toldBy(bucket, error);
 		if (told) throw told;
 		if (!(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
 	}
 	try {
 		return await read();
 	} catch (error) {
-		const told = asToldFailure(error);
+		const told = toldBy(bucket, error);
 		if (told) throw told;
 		const denied = error instanceof AwsError && error.status >= 400 && error.status < 500;
 		if (!denied && !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
@@ -156,18 +166,49 @@ export async function reachObject<T>(
 }
 
 /**
+ * `reachObject` for a reader that must not call one object an outage. A 503 or 429 counts as the store's own there, but
+ * some stores answer it for one damaged object, for good. So after such an answer a lookup asks whether the store does
+ * answer; if so the read is tried once more, and then throws `ObjectUnreadableError`. Behind the router the store that
+ * failed is asked itself too: a mail in cold storage is in a store that a lookup of another key never reaches.
+ */
+export async function reachObjectOnly<T>(
+	bucket: Pick<KiteBucket, "head">,
+	key: string,
+	read: () => Promise<T | null>,
+): Promise<T | null> {
+	const ownStatus = (error: unknown) =>
+		error instanceof StorageOutOfReachError &&
+		error.cause instanceof AwsError &&
+		STORE_STATUSES.has(error.cause.status);
+	try {
+		return await reachObject(bucket, key, read);
+	} catch (error) {
+		if (!ownStatus(error) || !(await answers(bucket, key))) throw error;
+		const failed = failedStores.get(error as StorageOutOfReachError);
+		if (failed && failed !== bucket && !(await answers(failed, key))) throw error;
+	}
+	try {
+		return await reachObject(bucket, key, read);
+	} catch (error) {
+		throw ownStatus(error) ? new ObjectUnreadableError((error as Error).cause) : error;
+	}
+}
+
+/**
  * Deletes what `remove` deletes for `items` of one store, and returns those it could not with the first error. After a
- * failure they are tried one by one while the store answers, so one object it refuses does not keep the others.
+ * failure they are tried one by one while the store answers, so one object it refuses does not keep the others. `remove`
+ * reports each key the store confirmed (`onDeleted`), and that one is not asked for again.
  */
 export async function removeFromStore<T>(
 	bucket: Pick<KiteBucket, "head">,
 	items: T[],
 	keyOf: (item: T) => string,
-	remove: (items: T[]) => Promise<void>,
+	remove: (items: T[], onDeleted: (key: string) => void) => Promise<void>,
 ): Promise<{ left: T[]; error?: unknown }> {
 	let error: unknown;
+	const gone = new Set<string>();
 	const tried = (some: T[]) =>
-		remove(some).then(
+		remove(some, (key) => gone.add(key)).then(
 			() => true,
 			(failure: unknown) => {
 				error ??= failure;
@@ -176,10 +217,11 @@ export async function removeFromStore<T>(
 		);
 	if (await tried(items)) return { left: [] };
 	const left: T[] = [];
-	for (const [index, item] of items.entries()) {
+	const rest = items.filter((item) => !gone.has(keyOf(item)));
+	for (const [index, item] of rest.entries()) {
 		if (await tried([item])) continue;
 		left.push(item);
-		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...items.slice(index + 1)], error };
+		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...rest.slice(index + 1)], error };
 	}
 	return { left, error };
 }
@@ -221,7 +263,9 @@ export function outOfReachResponse(error: unknown, as: "json" | "text" = "json")
 	const answer = unreadableFileAnswer(error);
 	if (!answer) return null;
 	const init = { status: answer.status, headers: answer.headers };
-	return as === "text" ? new Response(answer.error, init) : Response.json({ error: answer.error }, init);
+	if (as === "text") return new Response(answer.error, init);
+	const code = answer.status === 503 ? { code: "STORAGE_OUT_OF_REACH" } : {};
+	return Response.json({ error: answer.error, ...code }, init);
 }
 
 /** Reads of one object while the config keeps changing under them; each is loaded at most every few seconds. */

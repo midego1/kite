@@ -106,7 +106,12 @@ sync engine (`crates/kite-core/src/sync/`) runs on a thread of its own with its 
 (`<data dir>/<account>/mail.sqlite`); the window only reads it. The first sync asks for the mailboxes, then the newest
 100 conversations of every list, Inbox lists first, so the list paints after the second request; older mail, up to
 5,000 messages or 90 days per list, and the bodies follow in the background (at most 50 messages or 8 MB a request),
-which waits in Low Power Mode and on a battery under 20 %.
+which waits in Low Power Mode and on a battery under 20 %. While Kite's storage is out of
+reach a body shows its preview, holds up no other and is asked for again after ten minutes, or when its conversation is
+opened; until then it cannot be forwarded, since the forward would carry nothing of it. When the storage answers but
+refuses the HTML of one mail, Kite sends its plain text and says so (`kite:bodyUnavailable`): the app reads, answers and
+forwards it like any other mail, and asks for the whole one again after ten minutes, an hour, six hours and a day of
+running, and whenever its conversation is opened in that time. After that the text stays.
 
 Changes come from Kite's mail change log (B2): one request asks `Email/changes` from the state the cache holds, with
 an `Email/get` of what it says was created and of what was updated (back-references, so the messages come in the same

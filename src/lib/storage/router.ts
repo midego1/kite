@@ -1,6 +1,7 @@
+import { deleteFromEveryStore } from "./delete-objects";
 import { getStorage, RAW_ENV, type Proxied, type StoragePlatformEnv } from "./index";
 import { objectClassOf } from "./object-classes-utils";
-import { deleteObjectLocations, lookupObjectLocation, lookupObjectLocations } from "./object-locations";
+import { lookupObjectLocation } from "./object-locations";
 import { reachObject, worstFailure } from "./out-of-reach";
 import type { KiteBucket, ObjectStore, Storage } from "./types";
 
@@ -27,15 +28,6 @@ async function firstHit<T>(
 	}
 	if (failure) throw failure;
 	return null;
-}
-
-function groupByClass(keys: string[]) {
-	const groups = new Map<ReturnType<typeof objectClassOf>, string[]>();
-	for (const key of keys) {
-		const objectClass = objectClassOf(key);
-		groups.set(objectClass, [...(groups.get(objectClass) ?? []), key]);
-	}
-	return groups;
 }
 
 /** The store a cold-moved key lives on, for the one extra lookup a chain miss takes (`cold.ts`, phase 3). */
@@ -109,33 +101,8 @@ export function createStorageRouter(env: StoragePlatformEnv): KiteBucket {
 			return (await storage()).storeForKey(key).bucket.put(key, value, options);
 		},
 		async delete(keys: string | string[]) {
-			const list = Array.isArray(keys) ? keys : [keys];
-			const built = await storage();
-			for (const [objectClass, group] of groupByClass(list)) {
-				for (const store of built.deleteTargets(objectClass)) await store.bucket.delete(group);
-			}
-			// A cold move can park a key on a store outside the normal chain (`cold.ts`); reach it too, and
-			// drop the record once the object itself is actually gone, so it never blocks deleting that store
-			// later. A store that cannot be reached right now (missing, blocked) keeps its record instead of
-			// losing track of an object nothing has actually deleted.
-			const locations = await lookupObjectLocations(env, list);
-			if (locations.size) {
-				const byStore = new Map<string, string[]>();
-				for (const [key, storeId] of locations) byStore.set(storeId, [...(byStore.get(storeId) ?? []), key]);
-				const cleared: string[] = [];
-				for (const [storeId, storeKeys] of byStore) {
-					const target = built.store(storeId);
-					if (!target) continue;
-					try {
-						await target.bucket.delete(storeKeys);
-						cleared.push(...storeKeys);
-					} catch {
-						// Reaching this store failed (a network error, a bad endpoint); its keys stay recorded
-						// rather than this call failing outright and leaving every other key's record unclear.
-					}
-				}
-				if (cleared.length) await deleteObjectLocations(env, cleared);
-			}
+			const { failure } = await deleteFromEveryStore(env, Array.isArray(keys) ? keys : [keys]);
+			if (failure) throw failure.error;
 		},
 		async list(options?: R2ListOptions) {
 			const store = (await storage()).storeForKey(options?.prefix ?? "");

@@ -1,6 +1,6 @@
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import { COLD_STORAGE_CLASS, R2_IA_TARGET, type ColdRule } from "./cold-utils";
-import { beforeBodyColumn } from "./migration";
+import { beforeBodyColumn } from "./body-column";
 import { MAX_BATCH_OBJECTS, type MigrationSource } from "./migration-utils";
 import { callStorageHook } from "./module-hooks";
 

@@ -765,6 +765,20 @@ test("stored bytes: kept with a retry, deleted after a refusal, never left witho
 	assert.ok(queued.length > 0);
 });
 
+test("bytes the storage will not delete after a refusal stay on the message, so they go with it later", async (t) => {
+	const fakes = await servers(t);
+	const { env, db, bucket } = await setup(t, fakes);
+	await connectKnown(env);
+	bucket.delete = async () => {
+		throw new Error("storage unavailable");
+	};
+	fakes.smtp.failNext("data", 554, "5.7.1 Message refused");
+	assert.match(await rejection(send(env)), /554 5\.7\.1 Message refused/, "the reason it failed is the one shown");
+	const failed = db.db.prepare("SELECT * FROM messages WHERE status = 'failed'").get();
+	assert.equal(failed.raw_r2_key, `sent/${failed.id}.eml`);
+	assert.equal(bucket.objects.has(failed.raw_r2_key), true);
+});
+
 test("a 4xx whose next try cannot be queued fails the send instead of leaving it queued forever", async (t) => {
 	const fakes = await servers(t);
 	const { env, db } = await setup(t, fakes);

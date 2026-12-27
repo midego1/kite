@@ -7,7 +7,8 @@ import { getDb } from "@/db";
 import { messages, users } from "@/db/schema";
 import { queryInChunks } from "@/db/chunk-utils";
 import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/body-batches";
-import { loadMessageBodies } from "@/lib/email/bodies";
+import { loadBodiesForApps, MessageBodyUnavailableError } from "@/lib/email/bodies";
+import { OUT_OF_REACH_HEADERS } from "@/lib/storage/out-of-reach";
 import { getMailboxAccessLevel, listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 import { buildSearchConditions } from "@/lib/search/conditions";
 import { parseSearchQuery } from "@/lib/search/query-utils";
@@ -99,7 +100,27 @@ async function resolveQuery(
 	return { conditions: buildSearchConditions(query, timeZone, { connectedAccounts }), hybridIds: null };
 }
 
+/**
+ * The rows with their bodies. A client may keep what it gets, so it is told when a formatted mail shows only its text
+ * because its HTML cannot be read now (`bodyUnavailable`); while the store is out of reach the request answers 503.
+ */
+async function withWholeBodies<T extends { id: string; htmlBody: string | null }>(env: CloudflareEnv, stored: T[]) {
+	return (await loadBodiesForApps(env, stored)).rows;
+}
+
 export async function GET(request: Request) {
+	try {
+		return await listMessages(request);
+	} catch (error) {
+		if (!(error instanceof MessageBodyUnavailableError)) throw error;
+		return NextResponse.json(
+			{ error: "The mail storage cannot be reached right now. Try again in a moment.", code: "BODY_UNAVAILABLE" },
+			{ status: 503, headers: OUT_OF_REACH_HEADERS },
+		);
+	}
+}
+
+async function listMessages(request: Request) {
 	const env = getEnv();
 	const auth = await authenticateApiKey(env, request.headers.get("authorization"));
 	if (!auth || !requireScope(auth.scopes, "read")) {
@@ -161,12 +182,12 @@ export async function GET(request: Request) {
 			.map((id) => byId.get(id))
 			.filter((row): row is (typeof loaded)[number] => !!row)
 			.slice(0, limit);
-		const rows = await loadMessageBodies(env, await withStoredBodies(db, ordered));
+		const rows = await withWholeBodies(env, await withStoredBodies(db, ordered));
 		// Hybrid results have no cursor; "Show more" continues with keyword results by date.
 		return NextResponse.json({ messages: rows, nextCursor: null, semantic, semanticReason });
 	}
 
-	const rows = await loadMessageBodies(
+	const rows = await withWholeBodies(
 		env,
 		// Bodies in bounded batches: 100 messages of up to 0.5 MB each would pass D1's 50 MB result limit.
 		await withStoredBodies(

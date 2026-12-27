@@ -5,6 +5,9 @@ import type { AttachmentRiskLevel } from "@/lib/email/attachment-risk-types";
 import { attachmentBlobId } from "./ids";
 import type { Filter } from "./types";
 
+/** The property that says an email shows its text because Kite could not read its HTML now; asking later may work. */
+export const KITE_BODY_UNAVAILABLE = "kite:bodyUnavailable";
+
 /**
  * What `urn:kite:app` adds to JMAP (B5 of the macOS plan): Email and Mailbox properties and an Email/query filter that
  * a request gets only when its `using` names the capability. Each is answered only when asked for by name, so the
@@ -15,6 +18,7 @@ export const KITE_EMAIL_PROPERTIES = [
 	"kite:attachmentRisk",
 	"kite:snoozedUntil",
 	"kite:noteCount",
+	KITE_BODY_UNAVAILABLE,
 ] as const;
 export const KITE_MAILBOX_PROPERTIES = ["kite:color", "kite:unreadEmails", "kite:totalEmails"] as const;
 /** The Kite Mailbox properties that are counts: a mail change may change them (Mailbox/changes' `updatedProperties`). */

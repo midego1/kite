@@ -38,6 +38,8 @@ type CoreQueueMessageKind =
 	| "backup"
 	| "storage_migration"
 	| "attachment_storage"
+	| "object_deletes"
+	| "spam_learning"
 	| "external_sync"
 	| "append_sent"
 	| "search_embed"
@@ -61,6 +63,8 @@ const QUEUE_MESSAGE_KINDS: Record<string, QueueMessageKind> = {
 	"backup.restore": "backup",
 	"storage.migrate": "storage_migration",
 	"attachments.storage": "attachment_storage",
+	"mail.delete_objects": "object_deletes",
+	"spam.learn_rest": "spam_learning",
 	"accounts.sync": "external_sync",
 	"accounts.writeback": "external_sync",
 	"accounts.auth_recheck": "external_sync",

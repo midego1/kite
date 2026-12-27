@@ -54,6 +54,24 @@ test("put, get, head and delete round-trip bytes and metadata", async () => {
 	assert.equal(await bucket.head("inbound/one.eml"), null);
 });
 
+test("the checksum is the ETag only where that is the MD5 of the content", async () => {
+	const etag = "5EB63BBBE01EEED093CB22BB8F5ACDC3";
+	const checksum = async (headers) => {
+		const answer = async () =>
+			new Response(null, { headers: { etag: `"${etag}"`, "content-length": "11", ...headers } });
+		const store = new S3Bucket(config(), { fetch: answer });
+		const [head, put] = [await store.head("one"), await store.put("one", "hello world")];
+		assert.deepEqual(put.checksums.toJSON(), head.checksums.toJSON());
+		return head.checksums.md5 ? Buffer.from(head.checksums.md5).toString("hex") : null;
+	};
+	assert.equal(await checksum({}), etag.toLowerCase());
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "AES256" }), etag.toLowerCase());
+	assert.equal(await checksum({ etag: `"${etag}-2"` }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "aws:kms" }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "aws:kms:dsse" }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption-customer-algorithm": "AES256" }), null);
+});
+
 test("ranges are served with R2's offset, length and suffix forms", async () => {
 	await bucket.put("drive/range", new TextEncoder().encode("0123456789"));
 	const middle = await bucket.get("drive/range", { range: { offset: 2, length: 3 } });

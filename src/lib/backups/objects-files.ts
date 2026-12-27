@@ -1,0 +1,157 @@
+import { createLogger } from "@/lib/logger.mjs";
+import { getStorage } from "@/lib/storage";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import type { ObjectStore } from "@/lib/storage/types";
+import { forBackup, isProven, judgeCopy, statedMd5, type FoundObject } from "./objects-check";
+import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
+import { acceptCopy, backupObjectCopyKey, isRefusedCopy, OBJECTS_BATCH_BYTES, refuseCopy } from "./objects-utils";
+import { copyVerified, findObject, RefusedCopyError } from "./objects-store";
+
+/** Copying mail files into a backup's folder, one by one, and what becomes of a copy that is already there. */
+
+const log = createLogger("backups");
+
+/** The refused copies as a step goes on. They are kept also when the step itself fails. */
+export type Ledger = { refused?: RefusedCopies };
+
+/** A file the backup holds: `unchecked` when nothing shows that its content is right, `changed` as in `Verdict`. */
+type Held = { size: number; unchecked?: boolean; changed?: boolean };
+
+/** What the look at an earlier copy leads to: it counts, or (null) the file is copied again. */
+async function settleExisting(
+	source: FoundObject,
+	key: string,
+	copy: FoundObject,
+	copyKey: string,
+	ledger: Ledger,
+): Promise<Held | null> {
+	const verdict = await judgeCopy(source, key, copy, copyKey);
+	if (verdict === "same" || verdict === "changed") return { size: copy.head.size, changed: verdict === "changed" };
+	if (verdict === "differs") {
+		// Remembered first: when copying it again fails, what lies there must not count.
+		ledger.refused = refuseCopy(ledger.refused, key);
+		return null;
+	}
+	if (isRefusedCopy(ledger.refused, key, false)) return null;
+	if (copy.head.size === source.head.size) return { size: copy.head.size, unchecked: true };
+	// It may be the file as it was when the backup was made, so it is not written over before it was read.
+	if (statedMd5(copy.head)) throw new Error("The copy in the backup could not be read");
+	return null;
+}
+
+async function copyFrom(
+	source: FoundObject,
+	key: string,
+	target: ObjectStore,
+	copyKey: string,
+	ledger: Ledger,
+): Promise<Held | null> {
+	const head = await target.bucket.head(copyKey);
+	const settled = head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger));
+	if (settled) return settled;
+	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
+	return size === null ? null : { size };
+}
+
+/**
+ * Copies one file into the backup, or answers null when it is really gone. Throws when it could not be read or written,
+ * `StorageOutOfReachError` when a store it may be in is out of reach. What an earlier try copied counts when the file
+ * itself is gone or cannot be looked at: as good only when its checksum shows it, else as `unchecked`, and not at all
+ * when it was refused.
+ */
+async function copyFile(env: CloudflareEnv, prefix: string, key: string, ledger: Ledger): Promise<Held | null> {
+	const copyKey = backupObjectCopyKey(prefix, key);
+	const accepted = (held: Held | null) => {
+		if (held && !held.unchecked) ledger.refused = acceptCopy(ledger.refused, key);
+		return held;
+	};
+	const held = async (): Promise<Held | null> => {
+		const copy = await foundOrGone(env, copyKey, () => findObject(env, copyKey));
+		if (!copy) return null;
+		const { size } = copy.head;
+		if (await isProven(copy, copyKey)) return { size };
+		return isRefusedCopy(ledger.refused, key, false) ? null : { size, unchecked: true };
+	};
+	let seen = false;
+	const copy = async () => {
+		const source = await findObject(env, key);
+		if (!source) return null;
+		seen = true;
+		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger);
+	};
+	try {
+		return accepted((await foundOrGone(env, key, copy)) ?? (await held()));
+	} catch (error) {
+		if (error instanceof RefusedCopyError && !error.removed) ledger.refused = refuseCopy(ledger.refused, key);
+		const left = seen ? null : await held().catch(() => null);
+		if (!left) throw error;
+		return accepted(left);
+	}
+}
+
+/** Adds what became of one file to the part. `found` for a copy that no list names, which counts only when checked. */
+function record(part: Required<BackupObjectsManifestPart>, key: string, held: Held | null, found: boolean): void {
+	if (found && (!held || held.unchecked)) part.kept.push(key);
+	else if (!held) part.missing.push(key);
+	else {
+		part.objects.push({ key, size: held.size });
+		if (held.unchecked) part.unchecked.push(key);
+		if (held.changed) part.changed.push(key);
+	}
+}
+
+/**
+ * Copies one batch. A copy that is already there and has the bytes of its original is not made again, a key named
+ * twice is copied once, and an object that cannot be read, reached or written is recorded as failed while the rest of
+ * the batch goes on. `rest` are the keys left when the batch reached its size. `found` are files of which only a copy
+ * is known, that no list names: one that cannot be shown to be right is recorded as `kept`.
+ */
+export async function copyBatch(
+	env: CloudflareEnv,
+	prefix: string,
+	items: { id: string; key: string }[],
+	ledger: Ledger,
+	found: ReadonlySet<string> = new Set(),
+) {
+	const part = {
+		objects: [],
+		missing: [],
+		failed: [],
+		unreachable: [],
+		unchecked: [],
+		changed: [],
+		kept: [],
+	} as Required<BackupObjectsManifestPart>;
+	const seen = new Set<string>();
+	let bytes = 0;
+	let handled = 0;
+	for (const { key } of items) {
+		if (bytes >= OBJECTS_BATCH_BYTES) break;
+		handled++;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		try {
+			const held = await copyFile(env, prefix, key, ledger);
+			record(part, key, held, found.has(key));
+			bytes += held?.size ?? 0;
+		} catch (error) {
+			if (found.has(key)) part.kept.push(key);
+			else part.failed.push(key);
+			if (!(error instanceof StorageOutOfReachError)) log.warn("backup.object_copy_failed", { prefix, error });
+			else if (!found.has(key)) part.unreachable.push(key);
+		}
+	}
+	if (part.unreachable.length) log.warn("backup.objects_unreachable", { prefix, count: part.unreachable.length });
+	const { unchecked, changed, kept, ...always } = part;
+	return {
+		part: {
+			...always,
+			...(unchecked.length ? { unchecked } : {}),
+			...(changed.length ? { changed } : {}),
+			...(kept.length ? { kept } : {}),
+		} as BackupObjectsManifestPart,
+		handled: seen,
+		lastId: items[handled - 1]?.id ?? null,
+		rest: items.slice(handled).map((item) => item.key),
+	};
+}

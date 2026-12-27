@@ -110,6 +110,18 @@ async function prepareBody(
 const isMissing = (error: unknown) =>
 	error instanceof AwsError && (error.status === 404 || error.code === "NoSuchKey" || error.code === "NotFound");
 
+const ENCRYPTION_HEADERS = ["x-amz-server-side-encryption", "x-amz-server-side-encryption-customer-algorithm"] as const;
+
+/**
+ * An ETag is the MD5 of the content, except that of an upload in parts (`<hash>-<parts>`) and of an object encrypted
+ * with a KMS key or a key of the client, which looks the same and is not.
+ */
+function contentMd5Of(headers: Headers, etag: string): string | null {
+	const [encryption, customerKey] = ENCRYPTION_HEADERS.map((name) => headers.get(name));
+	if (customerKey || /kms/i.test(encryption ?? "")) return null;
+	return /^[0-9a-f]{32}$/i.test(etag) ? etag.toLowerCase() : null;
+}
+
 /** Shaped like R2ObjectBody, so callers cannot tell which store served it. */
 export class S3Object {
 	readonly size: number;
@@ -119,7 +131,8 @@ export class S3Object {
 	readonly customMetadata: Record<string, string>;
 	readonly range?: { offset: number; length: number };
 	readonly storageClass: string;
-	readonly checksums = { toJSON: () => ({}) };
+	/** The MD5 of the content where the store tells it, as R2 does (`contentMd5Of`). */
+	readonly checksums: { md5?: ArrayBuffer; toJSON: () => { md5?: string } };
 
 	constructor(
 		readonly key: string,
@@ -135,6 +148,11 @@ export class S3Object {
 		this.customMetadata = meta.customMetadata;
 		this.range = servedRange(headers);
 		this.storageClass = headers.get("x-amz-storage-class") ?? "STANDARD";
+		const md5 = contentMd5Of(headers, this.etag);
+		this.checksums = {
+			...(md5 ? { md5: Uint8Array.from(md5.match(/../g)!, (byte) => parseInt(byte, 16)).buffer } : {}),
+			toJSON: () => (md5 ? { md5 } : {}),
+		};
 	}
 
 	get httpEtag() {
@@ -266,7 +284,15 @@ export class S3Bucket {
 			unsignedPayload: true,
 			headers,
 		});
-		const http = { ...headers, etag: response.headers.get("etag") ?? "", "content-length": String(length) };
+		const http: Record<string, string> = {
+			...headers,
+			etag: response.headers.get("etag") ?? "",
+			"content-length": String(length),
+		};
+		for (const name of ENCRYPTION_HEADERS) {
+			const value = response.headers.get(name);
+			if (value) http[name] = value;
+		}
 		return new S3Object(key, new Response(null, { headers: http }), length);
 	}
 

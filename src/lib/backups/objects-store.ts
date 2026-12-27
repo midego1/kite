@@ -5,11 +5,11 @@ import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow } from "@/lib/db/pending-columns";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
-import { sha256Of } from "@/lib/storage/cold-leftovers";
 import { copyObject, CopyMismatchError, locationAwareSources } from "@/lib/storage/migration";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
+import { digestOf, type FoundObject } from "./objects-check";
 import { readRestoreJob } from "./restore-job-store";
 import { isActiveRestore } from "./restore-job-utils";
 import type {
@@ -95,8 +95,6 @@ export async function claimStep<T extends BackupObjectsRun>(
 	return taken ? claimed : null;
 }
 
-export type FoundObject = { store: ObjectStore; head: R2Object };
-
 /** The first of `stores` that has `key`. One that fails is passed over, unless no other has it: then its error counts. */
 async function findIn(stores: ObjectStore[], key: string): Promise<FoundObject | null> {
 	let failure: { error: unknown } | null = null;
@@ -122,10 +120,13 @@ export async function findObject(env: CloudflareEnv, key: string): Promise<Found
 	return findIn(await locationAwareSources(env, storage, storage.readChain(objectClassOf(key)), key), key);
 }
 
-/** A copy whose bytes are not those of the original; `removed` when it is certain that it is no longer there. */
+/**
+ * A copy that does not count: its bytes are not those of the original, or that could not be told. `removed` when it is
+ * certain that it is no longer there.
+ */
 export class RefusedCopyError extends Error {
 	constructor(readonly removed: boolean) {
-		super("The store kept other bytes than it was sent");
+		super("The copy could not be confirmed to hold what was sent");
 	}
 }
 
@@ -144,21 +145,25 @@ async function removeRefused(target: ObjectStore, key: string, etag: string): Pr
 /**
  * `copyObject`, which leaves a copy with another ETag than its source in place and throws. Some stores (SSE-KMS and
  * SSE-C) answer ETags that say nothing about the bytes, so both are then read back once: the same bytes are a good
- * copy, others are removed.
+ * copy, others are removed. When one of the two cannot be read, a copy in a backup stays, for a later look. One that a
+ * restore just wrote is removed (`removeUnread`): the backup still has the file, and what is left in its place would
+ * count as the original from then on.
  */
 export async function copyVerified(
 	{ store, head }: FoundObject,
 	target: ObjectStore,
 	key: string,
 	targetKey: string,
+	{ removeUnread = false } = {},
 ): Promise<number | null> {
 	try {
 		return await copyObject(store, head, target, key, targetKey);
 	} catch (error) {
 		if (!(error instanceof CopyMismatchError)) throw error;
-		const original = await sha256Of(store, key, head.size).catch(() => null);
-		const copy = original && (await sha256Of(target, targetKey, head.size).catch(() => null));
-		if (copy && copy === original) return head.size;
+		const original = await digestOf({ store, head }, key);
+		const copy = original && (await digestOf({ store: target, head }, targetKey));
+		if (copy && copy.sha256 === original.sha256) return head.size;
+		if (!copy && !removeUnread) throw new RefusedCopyError(false);
 		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag));
 	}
 }

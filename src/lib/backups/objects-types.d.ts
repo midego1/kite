@@ -11,9 +11,10 @@ type RunBase = { step: number; leaseUntil?: number };
 /**
  * Why a file is not in a backup, or did not come back from one: `unreachable` (the storage was out of reach, so the
  * file may well exist), `failed` (reading or writing it failed), `gone` (every store it can be in answered that it is
- * not there) or `unknown` (written down as missing by a copy that is not `exact`, so gone or out of reach).
+ * not there), `unknown` (written down as missing by a copy that is not `exact`, so gone or out of reach) or
+ * `unverified` (a copy that no list named was found, and nothing shows that its content is right).
  */
-export type MissingFileReason = "unreachable" | "failed" | "gone" | "unknown";
+export type MissingFileReason = "unreachable" | "failed" | "gone" | "unknown" | "unverified";
 export type MissingFile = { key: string; why: MissingFileReason };
 
 /** What a copy knows about the files that are not in the backup. */
@@ -34,11 +35,33 @@ export type BackupObjectsMark = {
 	 * backup's folder for certain. `true` when there were too many to remember: then no copy counts that no part names.
 	 */
 	refused?: RefusedCopies;
+	/** A restore could not read a part of the list and has counted its files as failed; Retry makes the list again. */
+	listDamaged?: true;
+	/** Copies that no list named any more, found in the folder, checked and named again. */
+	recovered?: number;
+	/** The folder could not be searched to its end for such copies. */
+	searchUnfinished?: true;
+} & ContentTotals;
+
+/** What is known of the content of copies; absent for none, and in what an older release wrote. */
+type ContentTotals = {
+	/** How many of the copied files could not be compared with their original yet. */
+	unchecked?: number;
+	/** How many copied files are not what the original is now, while the copy is what it was. */
+	changed?: number;
+	/** How many of `failed` are copies that were found and cannot be checked, so they are not used. */
+	kept?: number;
 };
 
 export type RefusedCopies = string[] | true;
 
-type CopyTotals = { count: number; size: number; missing: number; failed: number; unreachable: number };
+export type CopyTotals = {
+	count: number;
+	size: number;
+	missing: number;
+	failed: number;
+	unreachable: number;
+} & ContentTotals;
 
 /**
  * A pass over the manifest parts that copies what an earlier one could not. Its totals are counted afresh, so a
@@ -49,6 +72,8 @@ export type BackupObjectsAgain = CopyTotals & {
 	tries: number;
 	/** The manifest part to look at next. */
 	part: number;
+	/** Files of that part this pass has looked at, when one message could not look at them all. */
+	looked?: string[];
 	/** Also look for the files written down as missing, for a copy that is not `exact`. */
 	recheck?: true;
 	sample: MissingFile[];
@@ -68,6 +93,24 @@ export type BackupObjectsRebuild = {
 	tries: number;
 	/** What the backup counted before, which its row says until the new list is done. */
 	before: CopyTotals & { sample: MissingFile[] };
+};
+
+/**
+ * After a damaged list was made again: walks the backup's folder for copies that neither the database nor any part
+ * names. It takes some keys, leaves out those a part names, settles the rest, and goes on with the next ones. The copy
+ * is finished without it, so it may end at any time.
+ */
+export type BackupObjectsSearch = {
+	/** Files of the damaged list that nothing names yet; they are among `failed`. */
+	lost: number;
+	/** The stores still to walk, the current one first; absent until the first step. */
+	stores?: string[];
+	/** The last key listed in it. */
+	after?: string;
+	/** Files not named by the database, by their own key. */
+	keys: string[];
+	/** The part to look for them in next; absent while listing. */
+	part?: number;
 };
 
 export type BackupObjectsCopyRun = RunBase &
@@ -100,6 +143,7 @@ export type BackupObjectsCopyRun = RunBase &
 		/** Every file that could not be copied, those out of reach included. */
 		failed: number;
 		again?: BackupObjectsAgain;
+		search?: BackupObjectsSearch;
 	};
 
 export type BackupObjectsRestoreRun = RunBase & {
@@ -109,6 +153,8 @@ export type BackupObjectsRestoreRun = RunBase & {
 	restored: number;
 	present: number;
 	failed: number;
+	/** How many of `restored` were put back without anything that shows that their content is right. */
+	unchecked?: number;
 	/** Files not put back because a storage was out of reach. */
 	unreachable?: number;
 	/** Files that are not in this backup and not in storage either. */
@@ -132,6 +178,7 @@ export type BackupObjectsRestoreResult = {
 	restored: number;
 	present: number;
 	failed: number;
+	unchecked?: number;
 	unreachable?: number;
 	absent?: number;
 	sample?: MissingFile[];
@@ -154,6 +201,12 @@ export type BackupObjectsManifestPart = {
 	failed: string[];
 	/** Those of `failed` whose storage was out of reach. */
 	unreachable?: string[];
+	/** Those of `objects` whose content could not be compared with the original. */
+	unchecked?: string[];
+	/** Those of `objects` whose original holds something else now. */
+	changed?: string[];
+	/** Copies in the folder that nothing shows to be right. A restore does not use them. */
+	kept?: string[];
 };
 
 /** `manifest.json` at the root of a full backup's object prefix, written when the copy finished. */
@@ -185,6 +238,13 @@ export type BackupObjectsView = {
 	completeness: BackupCompleteness;
 	/** How many of `objectsFailed` were out of reach. */
 	objectsUnreachable: number;
+	/** Copies that could not be compared with their original, and those whose original has changed since. */
+	objectsUnchecked: number;
+	objectsChanged: number;
+	/** After a damaged list was made again: copies found and used again, and found but not usable. */
+	objectsRecovered: number;
+	objectsKept: number;
+	objectsSearchUnfinished: boolean;
 	/** The copy waits to try the files again that it could not copy. */
 	objectsWaiting: boolean;
 	/** Why retention keeps this backup although it is older than the limit; `database`: for its database alone. */

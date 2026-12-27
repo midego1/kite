@@ -59,9 +59,15 @@ export async function listBackups(env: CloudflareEnv) {
 	return rows
 		.filter((row, index) => index < LISTED_BACKUPS || kept.has(row.id))
 		.map(({ objectsCursor, ...row }) => {
+			const mark = copyMark(parseObjectsRun(objectsCursor));
 			const view: BackupObjectsView = {
 				completeness: backupCompleteness({ ...row, objectsCursor }),
-				objectsUnreachable: copyMark(parseObjectsRun(objectsCursor)).unreachable ?? 0,
+				objectsUnreachable: mark.unreachable ?? 0,
+				objectsUnchecked: mark.unchecked ?? 0,
+				objectsChanged: mark.changed ?? 0,
+				objectsRecovered: mark.recovered ?? 0,
+				objectsKept: mark.kept ?? 0,
+				objectsSearchUnfinished: !!mark.searchUnfinished,
 				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
 				kept: kept.get(row.id) ?? null,
 			};

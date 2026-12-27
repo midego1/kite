@@ -115,6 +115,7 @@ const REASONS: Record<NamedMissingFile["why"], string> = {
 	failed: "Could not be read or copied",
 	gone: "Not in storage",
 	unknown: "Not found: gone, or out of reach at the time",
+	unverified: "A copy was found, but Kite cannot tell whether it is right",
 };
 
 function MissingFilesList({ title, files }: { title: string; files: NamedMissingFile[] }) {

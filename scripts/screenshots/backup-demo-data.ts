@@ -3,18 +3,39 @@ import { STORAGE_STATE } from "../../e2e/support/constants";
 import { apiContext } from "../../e2e/support/helpers";
 
 const MB = 1_000_000;
+const DEMO_ROWS = ["0", "1", "2", "3", "4", "20"].map((day) => `bak_demo_${day}`);
 
-/** Backups of an invented install whose file storage was out of reach for a few nights. */
-export async function seedBackupDemo(): Promise<void> {
+async function turnOnFullBackups(): Promise<void> {
 	const api = await apiContext(STORAGE_STATE);
 	const { settings } = (await (await api.get("/api/backups")).json()) as { settings: Record<string, unknown> };
 	await api.put("/api/backups", {
 		data: { ...settings, enabled: true, includeObjects: true, retentionEnabled: true, retentionDays: 14 },
 	});
 	await api.dispose();
-	const all = { count: 1840, bytes: 214 * MB };
 	// A capture that is tried again would insert the same ids twice.
-	removeBackupRows(["bak_demo_0", "bak_demo_1", "bak_demo_3", "bak_demo_20"]);
+	removeBackupRows(DEMO_ROWS);
+}
+
+/** Backups of an invented install: copies found again after the list was damaged, and copies nobody could check yet. */
+export async function seedFoundCopiesDemo(): Promise<void> {
+	await turnOnFullBackups();
+	insertFullBackups([
+		{ id: "bak_demo_0", daysAgo: 0, objects: { count: 1840, bytes: 214 * MB }, checks: { recovered: 14 } },
+		{ id: "bak_demo_2", daysAgo: 2, objects: { count: 1838, bytes: 213 * MB }, checks: { unchecked: 120 } },
+		{
+			id: "bak_demo_4",
+			daysAgo: 4,
+			objects: { count: 1833, bytes: 213 * MB, failed: 3 },
+			checks: { recovered: 9, kept: 3 },
+			restore: { restored: 1833, unchecked: 120, present: 0, failed: 3, finishedAt: "2026-12-24T09:00:00.000Z" },
+		},
+	]);
+}
+
+/** Backups of an invented install whose file storage was out of reach for a few nights. */
+export async function seedBackupDemo(): Promise<void> {
+	await turnOnFullBackups();
+	const all = { count: 1840, bytes: 214 * MB };
 	insertFullBackups([
 		{
 			id: "bak_demo_0",

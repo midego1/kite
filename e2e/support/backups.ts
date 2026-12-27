@@ -10,6 +10,8 @@ export type FullBackupRow = {
 	objects: { count: number; bytes: number; missing?: number; failed?: number; unreachable?: number };
 	/** How many of the newest mails stand for the files that are not in it, by name. */
 	named?: number;
+	/** Files that were not checked, changed since, or found again after the list was damaged. */
+	checks?: { unchecked?: number; changed?: number; recovered?: number; kept?: number; searchUnfinished?: true };
 	/** Made before Kite told a file that is gone from one it could not reach. */
 	old?: boolean;
 	/** Still waiting to try the failed files again. */
@@ -25,7 +27,7 @@ function insertStatement(row: FullBackupRow): string {
 	const at = row.daysAgo === "newest" ? "unixepoch() + 60" : `(unixepoch() / 86400 - ${row.daysAgo}) * 86400 + 7200`;
 	const day = `strftime('%Y-%m-%d', ${at}, 'unixepoch')`;
 	const run = { run: "copy", step: 9, source: "bodies", after: null, part: 1, count, size: bytes, missing, failed };
-	const mark = row.old ? {} : { exact: true, unreachable };
+	const mark = { ...(row.old ? {} : { exactAt: run.step, unreachable }), ...row.checks };
 	const again = row.waiting
 		? { again: { tries: 1, part: 1, count: 0, size: 0, missing: 0, failed: 0, sample: [] } }
 		: {};

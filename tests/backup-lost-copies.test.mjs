@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { FILES, lib, md5, MINUTE, outageFixture, rawKey, START } from "./support/backup-outage.mjs";
+
+/** Copies are judged by their content: a good one is never thrown away, and one that no list names is found again. */
+
+const FILE = rawKey(7);
+const always = () => true;
+const never = () => false;
+const encode = (value) => new TextEncoder().encode(value);
+const text = (bytes) => new TextDecoder().decode(bytes);
+const totals = (row) => [row.objects_status, row.objects_count, row.objects_failed, row.objects_missing];
+/** Like SSE-KMS: 32 hex characters that are no hash of the content, and a header that says so. */
+const encrypted = (bytes) => md5(`another key ${text(bytes)}`);
+const withKms = (metadata) => ({ ...metadata, "x-amz-server-side-encryption": "aws:kms" });
+
+async function lostFixture(t, { etags = md5 } = {}) {
+	const fixture = await outageFixture(t);
+	const { env, db, stores, row, work } = fixture;
+	fixture.etags.mail = etags;
+	fixture.etags.backups = etags;
+	const retry = async (id) => {
+		lib.clearStorageConfigCache();
+		const started = await lib.retryBackupObjectsCopy(env, id);
+		await work();
+		return started;
+	};
+	const restore = async (id) => {
+		lib.clearStorageConfigCache();
+		assert.equal(await lib.startBackupObjectsRestore(env, id), "started");
+		await work();
+		return JSON.parse(row(id).objects_restore);
+	};
+	const partKeys = (id) => [...stores.backups.keys()].filter((key) => key.includes(`-${id}/manifest/`)).sort();
+	const partOf = (id, key) => partKeys(id).find((part) => text(stores.backups.get(part)).includes(key));
+	const damage = (id, key) => stores.backups.set(partOf(id, key), encode('{"objects":[{"ke'));
+	const listOf = (id) => partKeys(id).map((part) => JSON.parse(text(stores.backups.get(part))));
+	const copyOf = (id, key) => `${row(id).objects_prefix}files/${key}`;
+	/** The mail is deleted for good, with its file. */
+	const deleteMail = (...keys) => {
+		for (const key of keys) {
+			db.db.prepare("DELETE FROM messages WHERE raw_r2_key = ?").run(key);
+			stores.mail.delete(key);
+		}
+	};
+	const cursor = (id) => JSON.parse(row(id).objects_cursor);
+	const setCursor = (id, value) =>
+		db.db.prepare("UPDATE backups SET objects_cursor = ? WHERE id = ?").run(JSON.stringify(value), id);
+	return { ...fixture, retry, restore, damage, listOf, partOf, copyOf, deleteMail, cursor, setCursor };
+}
+
+/** A backup of which one file failed, so that Retry has work, and whose list lost the part that names `FILE`. */
+async function damagedBackup(fixture) {
+	const { failing, backUp, damage } = fixture;
+	failing.mail = (key) => key === rawKey(44);
+	const id = await backUp();
+	failing.mail = never;
+	damage(id, FILE);
+	return id;
+}
+
+/** The timers that wait for a store run fifty times faster. */
+function hurry(t) {
+	const real = globalThis.setTimeout;
+	t.mock.method(globalThis, "setTimeout", (run, ms, ...rest) => real(run, ms / 50, ...rest));
+}
+
+const READ_FAILURES = {
+	"a 500": () => true,
+	"a 503": () => ({ status: 503, code: "SlowDown" }),
+	"a 403": () => ({ status: 403, code: "AccessDenied" }),
+	"a lost connection": () => "network",
+	"a read that hangs": () => new Promise(() => {}),
+};
+
+for (const [name, failure] of Object.entries(READ_FAILURES)) {
+	for (const side of ["mail", "backups"]) {
+		test(`${name} of ${side} while a copy is read back: the copy stays and counts at the next look`, async (t) => {
+			if (name.includes("hangs")) hurry(t);
+			const fixture = await lostFixture(t, { etags: encrypted });
+			const { stores, failing, requests, row, listed, backUp, work, copyOf, cursor } = fixture;
+			let reads = 0;
+			failing[side] = (key, method) => {
+				if (method !== "GET" || !key.endsWith(FILE) || Date.now() >= START + MINUTE) return false;
+				// The first read of the original is the copy itself.
+				return side === "mail" && reads++ === 0 ? false : failure();
+			};
+			fixture.etags.mail = md5;
+			const id = await backUp(START + MINUTE);
+			assert.deepEqual(totals(row(id)), ["copying", FILES - 1, 1, 0], "not counted before it was compared");
+			assert.deepEqual(cursor(id).refused, [FILE]);
+			assert.ok(stores.backups.has(copyOf(id, FILE)), "and not thrown away");
+			requests.length = 0;
+			await work();
+			assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+			assert.equal((await listed(id)).completeness, "complete");
+			assert.equal(cursor(id).refused, undefined);
+			assert.deepEqual(
+				requests.filter((request) => /(PUT|DELETE) .*\/files\//.test(request)),
+				[],
+				"it was good, so it is not copied again",
+			);
+		});
+	}
+}
+
+test("a refused copy of the right size is looked at, not taken: it is copied again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, altering, failing, etags, row, backUp, work, copyOf, cursor } = fixture;
+	etags.backups = (bytes) => `${md5(bytes)}-1`;
+	altering.backups = (key) => key.endsWith(FILE) && Date.now() < START + MINUTE;
+	failing.backups = (_key, method) => method === "DELETE";
+	const id = await backUp(START + MINUTE);
+	assert.deepEqual(cursor(id).refused, [FILE]);
+	assert.notEqual(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+	await work();
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+});
+
+test("a refused name that an older release left behind does not keep a good copy from a restore", async (t) => {
+	for (const checksum of [true, false]) {
+		await t.test(checksum ? "with a checksum" : "without one it is counted apart", async (t) => {
+			const fixture = await lostFixture(t);
+			const { stores, headers, backUp, restore, cursor, setCursor } = fixture;
+			if (!checksum) headers.backups = () => ({});
+			const id = await backUp();
+			// The older release copied the file, listed it, and raised the step without the mark.
+			setCursor(id, { ...cursor(id), refused: [FILE], step: cursor(id).step + 1 });
+			stores.mail.clear();
+			const result = await restore(id);
+			assert.deepEqual([result.restored, result.failed, result.unchecked], [FILES, 0, checksum ? undefined : 1]);
+		});
+	}
+});
+
+test("a list that was left half made: what only an older line calls copied is counted apart", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, headers, backUp, restore, cursor, setCursor } = fixture;
+	headers.backups = () => ({});
+	const id = await backUp();
+	const before = { count: FILES, size: 1, missing: 0, failed: 0, unreachable: 0, sample: [] };
+	setCursor(id, { ...cursor(id), rebuild: { parts: 3, part: 1, exact: true, tries: 0, before } });
+	stores.mail.clear();
+	const result = await restore(id);
+	assert.deepEqual([result.restored, result.failed, result.unchecked], [FILES, 0, FILES]);
+});
+
+test("copies of deleted mail that only the damaged part named are found, checked and used again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, row, listed, retry, restore, deleteMail, listOf } = fixture;
+	const id = await damagedBackup(fixture);
+	const other = rawKey(30);
+	deleteMail(FILE, rawKey(8), other);
+	assert.equal(await retry(id), true);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	const view = await listed(id);
+	assert.deepEqual([view.completeness, view.objectsRecovered, view.objectsKept], ["complete", 2, 0]);
+	const named = listOf(id).flatMap((part) => part.objects.map((object) => object.key));
+	assert.equal(named.length, FILES, "each once, also the one a readable part still named");
+	assert.equal(new Set(named).size, FILES);
+	stores.mail.clear();
+	const result = await restore(id);
+	assert.deepEqual([result.restored, result.failed, result.unchecked], [FILES, 0, undefined]);
+	for (const [key, bytes] of originals) assert.equal(text(stores.mail.get(key)), text(bytes));
+	assert.equal((await listed(id)).objectsRecovered, 2, "still said after a restore");
+	assert.equal(await retry(id), false);
+});
+
+const NO_PROOF = {
+	"the copy holds other bytes": ({ stores, copyOf }, id) => stores.backups.set(copyOf(id, FILE), encode("other text")),
+	"the store dropped the checksum": ({ headers }) => (headers.backups = () => ({})),
+	"the copy cannot be read": ({ failing }) =>
+		(failing.backups = (key, method) => method === "GET" && key.endsWith(FILE)),
+};
+for (const [name, prepare] of Object.entries(NO_PROOF)) {
+	test(`a copy that no list names and ${name}: kept, reported, not used`, async (t) => {
+		const fixture = await lostFixture(t);
+		const { stores, requests, row, listed, retry, restore, deleteMail, copyOf } = fixture;
+		const id = await damagedBackup(fixture);
+		deleteMail(FILE);
+		prepare(fixture, id);
+		for (let again = 0; again < 2; again++) {
+			assert.equal(await retry(id), true);
+			assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+			const view = await listed(id);
+			assert.deepEqual([view.completeness, view.objectsKept], ["incomplete", 1]);
+		}
+		assert.ok(stores.backups.has(copyOf(id, FILE)));
+		assert.ok(!requests.some((request) => /DELETE .*\/files\//.test(request)));
+		stores.mail.clear();
+		const result = await restore(id);
+		assert.deepEqual([result.restored, result.failed], [FILES - 1, 1]);
+		assert.deepEqual(result.sample, [{ key: FILE, why: "unverified" }]);
+		assert.equal(stores.mail.has(FILE), false);
+	});
+}
+
+test("a copy that could not be checked is used once its original can be compared", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, headers, originals, row, listed, retry, deleteMail } = fixture;
+	headers.backups = () => ({});
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE);
+	await retry(id);
+	assert.equal((await listed(id)).objectsKept, 1);
+	stores.mail.set(FILE, originals.get(FILE));
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.deepEqual([(await listed(id)).objectsKept, (await listed(id)).completeness], [0, "complete"]);
+});
+
+test("a folder that cannot be listed ends the search and costs the backup nothing else", async (t) => {
+	const fixture = await lostFixture(t);
+	const { failing, queue, row, listed, retry, deleteMail } = fixture;
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE);
+	failing.backups = (key) => !key && { status: 403, code: "AccessDenied" };
+	const started = Date.now();
+	await retry(id);
+	assert.equal(queue.length, 0);
+	assert.ok(Date.now() - started <= 60 * MINUTE);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.equal((await listed(id)).objectsSearchUnfinished, true);
+	failing.backups = never;
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal((await listed(id)).objectsSearchUnfinished, false);
+});
+
+test("a list that cannot be read during the search is never taken for one that names nothing", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, failing, row, listed, retry, deleteMail, partOf } = fixture;
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE, rawKey(30));
+	const readable = partOf(id, rawKey(30));
+	let searching = false;
+	failing.backups = (key, method) => {
+		searching ||= !key;
+		return searching && method === "GET" && key === readable;
+	};
+	await retry(id);
+	assert.ok(searching);
+	assert.equal(row(id).objects_status, "completed");
+	assert.equal((await listed(id)).objectsSearchUnfinished, true);
+	assert.equal((await listed(id)).objectsRecovered, 0);
+	assert.ok(text(stores.backups.get(readable)).includes(rawKey(30)));
+});
+
+test("an original that changed since does not replace the copy of what it was", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, row, listed, retry, copyOf } = fixture;
+	const id = await damagedBackup(fixture);
+	for (const changed of ["raw mail 8", "something longer"]) {
+		stores.mail.set(FILE, encode(changed));
+		await retry(id);
+		assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+		assert.equal((await listed(id)).objectsChanged, 1);
+		assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+		fixture.damage(id, FILE);
+		fixture.db.db.prepare("UPDATE backups SET objects_failed = 1, objects_count = objects_count - 1").run();
+	}
+});
+
+test("a file whose own metadata leaves no room is copied without a checksum", async (t) => {
+	const fixture = await lostFixture(t);
+	const { env, stores, backUp, copyOf, listed } = fixture;
+	const filename = "\u6587".repeat(180);
+	stores.mail.delete(FILE);
+	await env.BUCKET.put(FILE, "raw mail 7", { customMetadata: { filename } });
+	const id = await backUp();
+	assert.deepEqual((await env.BUCKET.head(copyOf(id, FILE))).customMetadata, { filename });
+	assert.equal((await listed(id)).completeness, "complete");
+});
+
+/** The list is made again while Mail is away, and no copy has a checksum. */
+async function uncheckedBackup(fixture) {
+	const { headers, down, retry } = fixture;
+	headers.backups = () => ({});
+	const id = await damagedBackup(fixture);
+	down.mail = always;
+	await retry(id);
+	return id;
+}
+
+test("copies that cannot be compared stay counted, but the backup is not called complete until they are", async (t) => {
+	const fixture = await lostFixture(t);
+	const { down, failing, row, listed, retry } = fixture;
+	const id = await uncheckedBackup(fixture);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+	assert.equal((await listed(id)).objectsUnchecked, FILES - 1);
+	// The file that was never copied is there again, the others can still not be read.
+	down.mail = never;
+	failing.mail = (key) => key !== rawKey(44);
+	await retry(id);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.deepEqual([(await listed(id)).completeness, (await listed(id)).objectsUnchecked], ["unknown", FILES - 1]);
+	failing.mail = never;
+	assert.equal(await retry(id), true, "Retry is there for them alone");
+	assert.deepEqual([(await listed(id)).completeness, (await listed(id)).objectsUnchecked], ["complete", 0]);
+	assert.equal(await retry(id), false);
+});
+
+test("Mail is lost for good: unchecked copies come back, the result says so, and Retry ends without asking it", async (t) => {
+	const fixture = await lostFixture(t);
+	const { db, stores, files, down, requests, queue, listed, retry, restore } = fixture;
+	const id = await uncheckedBackup(fixture);
+	for (let again = 0; again < 2; again++) {
+		requests.length = 0;
+		const started = Date.now();
+		assert.equal(await retry(id), true);
+		assert.equal(queue.length, 0);
+		assert.ok(Date.now() - started <= 21 * MINUTE);
+		assert.deepEqual(
+			requests.filter((request) => request.startsWith("mail")),
+			[],
+		);
+	}
+	stores.mail.clear();
+	db.db.exec("UPDATE storage_routes SET store_id = 'default' WHERE object_class = 'mail'");
+	down.mail = always;
+	const result = await restore(id);
+	assert.deepEqual([result.restored, result.unchecked, result.absent], [FILES - 1, FILES - 1, 1]);
+	assert.equal(await (await files.get(FILE)).text(), "raw mail 7");
+	assert.equal((await listed(id)).objectsUnchecked, FILES - 1, "still not taken for checked");
+});
+
+test("an older release that writes the list drops what it does not know; the backup is then what it is on main", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, down, row, listed, restore, listOf, partOf, cursor, setCursor } = fixture;
+	const id = await uncheckedBackup(fixture);
+	const [key] = listOf(id).flatMap((part) => part.unchecked ?? []);
+	const part = partOf(id, key);
+	const { unchecked: _unchecked, ...known } = JSON.parse(text(stores.backups.get(part)));
+	stores.backups.set(part, encode(JSON.stringify(known)));
+	const { exactAt, ...run } = cursor(id);
+	setCursor(id, { ...run, exactAt, step: run.step + 1 });
+	assert.notEqual((await listed(id)).completeness, "complete");
+	down.mail = never;
+	stores.mail.clear();
+	const result = await restore(id);
+	assert.equal(result.restored, FILES - 1);
+	assert.equal(result.failed, row(id).objects_failed - 1);
+});
+
+test("a restore that meets a damaged list makes Retry possible, and then everything comes back", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, row, listed, backUp, retry, restore, damage } = fixture;
+	const id = await backUp();
+	assert.equal((await listed(id)).completeness, "complete");
+	damage(id, FILE);
+	for (const key of [...stores.mail.keys()]) if (key.startsWith("inbound/")) stores.mail.delete(key);
+	for (let again = 0; again < 2; again++) {
+		await restore(id);
+		assert.deepEqual(totals(row(id)), ["completed", FILES - 20, 20, 0], "counted once");
+	}
+	assert.equal((await listed(id)).completeness, "incomplete");
+	stores.mail.clear();
+	assert.equal(await retry(id), true);
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	const result = await restore(id);
+	assert.deepEqual([result.restored, result.failed], [FILES, 0]);
+	for (const [key, bytes] of originals) assert.equal(text(stores.mail.get(key)), text(bytes));
+});
+
+test("a normal backup costs no list, no extra read and no question more", async (t) => {
+	const { requests, backUp } = await lostFixture(t);
+	await backUp();
+	const kinds = Object.groupBy(requests, (request) => request.split("/")[0]);
+	const count = (start) => requests.filter((request) => request.startsWith(start)).length;
+	assert.equal(count("backups LIST"), 0, Object.keys(kinds).join());
+	assert.equal(count("mail HEAD"), FILES);
+	assert.equal(count("mail GET"), FILES);
+	assert.equal(requests.filter((request) => /backups HEAD .*\/files\//.test(request)).length, FILES);
+	assert.equal(requests.filter((request) => /backups GET .*\/objects\//.test(request)).length, 0);
+});
+
+test("only a real checksum is written on a copy, and a restored file does not carry it", async (t) => {
+	const cases = {
+		md5: { etag: md5, says: true },
+		"an upload in parts": { etag: (bytes) => `${md5(bytes)}-2`, says: false },
+		"a KMS key": { etag: encrypted, headers: withKms, says: false },
+		"a key of the client": {
+			etag: encrypted,
+			headers: (metadata) => ({ ...metadata, "x-amz-server-side-encryption-customer-algorithm": "AES256" }),
+			says: false,
+		},
+	};
+	for (const [name, { etag, headers, says }] of Object.entries(cases)) {
+		await t.test(name, async (t) => {
+			const fixture = await lostFixture(t);
+			const { stores, etags, env, backUp, restore, copyOf } = fixture;
+			etags.mail = etag;
+			if (headers) fixture.headers.mail = headers;
+			const id = await backUp();
+			const head = await env.BUCKET.head(copyOf(id, FILE));
+			assert.equal(head.customMetadata["kite-md5"], says ? md5(encode("raw mail 7")) : undefined);
+			stores.mail.clear();
+			fixture.headers.mail = (metadata) => metadata;
+			await restore(id);
+			assert.deepEqual((await env.BUCKET.head(FILE)).customMetadata, {});
+		});
+	}
+});

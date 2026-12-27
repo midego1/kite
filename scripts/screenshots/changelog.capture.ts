@@ -43,7 +43,7 @@ import {
 	THAI_MAIL_TRANSLATED,
 	THREAD,
 } from "./demo-data";
-import { seedBackupDemo } from "./backup-demo-data";
+import { seedBackupDemo, seedFoundCopiesDemo } from "./backup-demo-data";
 import { mockConnectedAccountAuthRecheck, mockForYou, mockForYouPreview } from "./demo-mocks";
 import { sampleMessage, startFakeImap } from "../../tests/support/fake-imap.mjs";
 import { startFakeGoogleOAuth } from "../../tests/support/fake-google-oauth.mjs";
@@ -663,6 +663,21 @@ function demoCalendarWeek() {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// Admin → Backups: what became of copies that a damaged list no longer named, and copies nobody could check yet.
+		name: "2026-12-27-backup-found-copies-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await seedFoundCopiesDemo();
+			await page.goto("/backups?inbox=classic");
+			const heading = page.getByRole("heading", { name: "Backup history" });
+			await expect(page.getByText("With 1,840 mail files", { exact: false }).first()).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
+			return page;
+		},
+	},
 	{
 		// Admin → Backups: a backup made while the file storage was out of reach says what is not in it.
 		name: "2026-12-26-incomplete-backup-light",

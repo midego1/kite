@@ -45,6 +45,11 @@ const backup = (overrides = {}) => ({
 	objectsMissing: 0,
 	objectsFailed: 0,
 	objectsUnreachable: 0,
+	objectsUnchecked: 0,
+	objectsChanged: 0,
+	objectsRecovered: 0,
+	objectsKept: 0,
+	objectsSearchUnfinished: false,
 	objectsRestore: null,
 	...overrides,
 });
@@ -105,6 +110,41 @@ test("files that are gone are counted apart, and an old backup is not called com
 	);
 });
 
+test("copies that were not checked, changed since or found again are said, each in a sentence of its own", () => {
+	const unchecked = { completeness: "unknown", objectsUnchecked: 3 };
+	assert.equal(badge(unchecked), "completed");
+	assert.deepEqual(lines({ ...unchecked, objectsMissing: 1 }), [
+		HOLDS,
+		"warning: 3 mail files in this backup could not be compared with the original yet, so Kite does not know whether they are right. Retry copying to check.",
+		"neutral: 1 mail file was already gone from storage when this backup was made.",
+	]);
+	assert.deepEqual(lines({ objectsChanged: 1 }), [
+		HOLDS,
+		"neutral: 1 mail file has changed since this backup was made. The backup keeps it as it was.",
+	]);
+	const kept = { completeness: "incomplete", objectsFailed: 3, objectsRecovered: 2, objectsKept: 1 };
+	const found = lines(kept);
+	assert.match(
+		found[1],
+		/^error: Incomplete: 2 mail files are not in this backup\./,
+		"the one that was found is said apart",
+	);
+	assert.match(
+		found[2],
+		/^neutral: .* Kite found 2 mail files it no longer named, checked them and uses them again\.$/,
+	);
+	assert.match(found[3], /^warning: Incomplete: 1 mail file was found .* It stays with the backup and is not used/);
+	assert.equal(lines({ ...kept, objectsFailed: 1 }).length, 3);
+	const files = { copy: [{ id: "0", why: "unverified", name: "plan.pdf" }], restore: [] };
+	const warning = lib.restoreWarning(backup({ ...kept, objectsFailed: 1 }), files);
+	assert.match(warning, /^1 mail file was found .* A restore does not use it\.\n• plan\.pdf$/);
+	assert.match(lines({ objectsSearchUnfinished: true })[1], /^warning: .* could not search the backup to its end/);
+	assert.match(
+		lib.restoreWarning(backup(unchecked), null),
+		/^3 mail files .* says how many it put back without a check/,
+	);
+});
+
 test("a backup kept past its age says why", () => {
 	assert.equal(lib.keptLine(backup()), null);
 	for (const [kept, text] of [
@@ -125,6 +165,10 @@ test("the last restore says what did not come back", () => {
 	assert.deepEqual(line({ restored: 1, present: 39 }), {
 		text: "Last restore of mail files: 1 restored, 39 already there",
 		tone: "neutral",
+	});
+	assert.deepEqual(line({ restored: 5, unchecked: 2, present: 35 }), {
+		text: "Last restore of mail files: 5 restored (2 of them without a check of the content), 35 already there",
+		tone: "warning",
 	});
 	assert.deepEqual(line({ restored: 1, present: 38, absent: 1 }), {
 		text: "Last restore of mail files: 1 restored, 38 already there, 1 not in this backup and not in storage",

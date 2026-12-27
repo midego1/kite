@@ -4,6 +4,7 @@ import { mayBeOutOfReach, type StorageConfig } from "./config-utils";
 import { RAW_ENV, rawEnvOf, type Proxied } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { lookupObjectLocation } from "./object-locations";
+import { withinTime } from "./time-limit-utils";
 import type { KiteBucket, ObjectClass } from "./types";
 
 /** An object was not found while a store that could hold it cannot be used, so it is not known to be gone. */
@@ -103,13 +104,16 @@ const STORE_STATUSES = new Set([401, 408, 425, 429, 503]);
 const isRangeAnswer = (error: unknown) =>
 	(error instanceof AwsError && error.status === 416) || (error instanceof Error && /\(10039\)/.test(error.message));
 
+/** How long the lookup below may take. A store that needs longer for one small question is not of use just now. */
+const ANSWER_WITHIN_MS = 3000;
+
 /**
  * Whether the store itself answers: a lookup beside `key`, of an object that is not there. The same prefix, because a
- * store's keys may be allowed on some prefixes only.
+ * store's keys may be allowed on some prefixes only. No answer in time is no answer.
  */
 async function answers(bucket: Pick<KiteBucket, "head">, key: string): Promise<boolean> {
 	try {
-		await bucket.head(`${key}.kite-check`);
+		await withinTime(ANSWER_WITHIN_MS, () => bucket.head(`${key}.kite-check`));
 		return true;
 	} catch {
 		return false;

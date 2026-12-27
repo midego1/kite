@@ -172,7 +172,7 @@ test("a forward shows the pictures, lists every file, and sends what is left in 
 
 test("a picture no file answers is neither shown as an empty box nor sent", async ({ browser }) => {
 	test.setTimeout(150_000);
-	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
+	const { token, to, api, smtp, forward, popOut, send, close } = await sender(browser);
 	try {
 		// A reply that quotes a picture without carrying its file looks like this.
 		const orphaned = `Orphan ${token}`;

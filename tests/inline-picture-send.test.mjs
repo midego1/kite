@@ -46,6 +46,20 @@ test("a file the text shows goes inline with its Content-ID, every other one as 
 	);
 });
 
+test("a picture no file answers is not sent, and nothing else of the HTML changes", () => {
+	// Fresh each time: settling marks the files.
+	const files = () => [file("plan.png", "<plan@x>"), file("notes.pdf", "notes@x")];
+	const kept = '<p>Plan</p><img src="cid:plan%40x"><img src="https://example.org/a.png"><img alt="none">';
+	// A forwarded mail that quoted a picture without its part, and a file removed while the send was on its way.
+	const html = `${kept}<IMG alt="a > b" SRC = 'cid:orphan&#64;gone'><a href="cid:gone@x">x</a><img src="cid:logo@x" />`;
+
+	assert.equal(settleInlineFiles(files(), html), `${kept}<a href="cid:gone@x">x</a>`);
+	// A file that is there answers, whatever its type; without any file, nothing does.
+	assert.equal(settleInlineFiles(files(), '<img src="cid:notes@x">'), '<img src="cid:notes@x">');
+	assert.equal(settleInlineFiles([], '<p>a</p><img src="cid:orphan@gone" alt="orphan">'), "<p>a</p>");
+	assert.equal(settleInlineFiles(files(), undefined), undefined);
+});
+
 test("the built message relates the shown picture to the HTML and attaches the rest", () => {
 	const attachments = [file("plan.png", "plan@x"), file("logo.png", "logo@x")];
 	const html = '<p>Plan</p><img src="cid:plan@x">';

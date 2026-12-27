@@ -55,7 +55,9 @@ export function ComposeAttachmentChip({ entry, draftId, onPreview, onRemove }: C
 	const previewable = canPreviewEntry(entry);
 	const isImage = getAttachmentPreviewKind(attachment) === "image";
 	const localUrl = useObjectUrl(entry.kind === "local" && isImage ? entry.file : null);
-	const thumbnail = isImage ? localUrl || storedThumbnailUrl(entry, draftId) : null;
+	// A picture listed although it belongs to a text (the folded quote, say) is not loaded until someone looks.
+	const deferred = entry.kind === "stored" && entry.stored.disposition === "inline";
+	const thumbnail = isImage && !deferred ? localUrl || storedThumbnailUrl(entry, draftId) : null;
 	const [thumbnailFailed, setThumbnailFailed] = useState(false);
 	const downloadUrl = storedDownloadUrl(entry, draftId);
 	// A stored file that is flagged (a forwarded program, say) downloads from the viewer, after its warning.

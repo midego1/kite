@@ -12,6 +12,8 @@ import type { ComposerPictureFile, ComposerPictures } from "./composer-picture-t
 
 const REFERENCE = "data-kite-cid";
 const HAS_IMAGE = /<img\b/i;
+/** A length of one pixel or less; zero is `isNotDrawn`'s. */
+const PIXEL = /^\s*(?:0*\.\d+|0*1(?:\.0*)?)\s*(?:px)?\s*$/i;
 
 /**
  * A `cid:` address built from a Content-ID alone: the scheme is written here and everything that is not plainly part
@@ -24,7 +26,8 @@ function cidReference(contentId: string): string {
 	const plain = encoded.replace(/%25([0-9a-f]{2})|%(?:24|26|2B|2C|2F|3A|3B|3D|40)/gi, (match, held?: string) =>
 		held ? `%${held}` : decodeURIComponent(match),
 	);
-	return `cid:${plain}`;
+	// The sanitizer drops an address with a bare apostrophe, which would take the picture out at the next opening.
+	return `cid:${plain.replaceAll("'", "%27")}`;
 }
 
 /** Only the draft's own files, by ids Kite made: a reference is nothing but a key to look one of them up with. */
@@ -116,6 +119,13 @@ export function displayedPictureHtml(html: string, pictures: ComposerPictures | 
 	return template.innerHTML;
 }
 
+/** A picture of a pixel is there but not seen, so its file is listed like a hidden one's. */
+function isSpeck(image: Element): boolean {
+	const { style } = image as HTMLElement;
+	const sizes = [style.width || image.getAttribute("width"), style.height, style.maxWidth];
+	return sizes.some((size) => PIXEL.test(size ?? ""));
+}
+
 /**
  * The files the text shows: named by an image that is drawn there and whose picture loads. Every other file of the
  * draft belongs in the attachment list, so nothing goes out unseen.
@@ -130,7 +140,7 @@ export function picturesInText(
 	const hidden = new Map<Element, boolean>();
 	for (const image of Array.from(inertContent(document, html).content.querySelectorAll("img"))) {
 		const file = pictures.find(image.getAttribute("src") ?? "");
-		if (file?.drawable && !broken.has(file.id) && !isNotDrawn(image, hidden)) shown.add(file.id);
+		if (file?.drawable && !broken.has(file.id) && !isNotDrawn(image, hidden) && !isSpeck(image)) shown.add(file.id);
 	}
 	return shown;
 }

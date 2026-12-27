@@ -1102,6 +1102,10 @@ html:has(#kite-boot-failure) .loader-frozen {
 [data-compose-editor] .email-body img {
 	display: inline-block;
 }
+/* A picture no file of the message answers: it is not sent, so no empty box stands for it. */
+[data-compose-editor] img[data-kite-cid][src=""] {
+	display: none;
+}
 .email-quote-toggle {
 	margin-top: 1.4em;
 }

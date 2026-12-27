@@ -416,3 +416,23 @@ test("the whole email sent back with a new keyword, a flag, a move and a snooze 
 	await update({ "kite:snoozedUntil": until.toISOString() }, app, [...USING, "urn:kite:app"]);
 	assert.equal(row().snoozed_until, until.getTime() / 1000);
 });
+
+test("submitting a draft leaves out a picture no file of it answers", async (t) => {
+	const { call, member, create } = await fixture(t);
+	const sent = [];
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		sent.push(JSON.parse(init.body));
+		return Response.json({ id: `resend-${sent.length}` });
+	});
+	// A forward saved in the web composer keeps the reference of a picture the original quoted without its file.
+	const result = await create({
+		htmlBody: [{ partId: "t", type: "text/html" }],
+		bodyValues: { t: { value: '<p>Forwarded</p><img src="cid:orphan@gone">' } },
+	});
+	const submitted = await call(member, "EmailSubmission/set", {
+		create: { s: { emailId: result.created.d.id, identityId: "mbx-member~member@example.com" } },
+	});
+
+	assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
+	assert.equal(sent.at(-1).html, "<p>Forwarded</p>");
+});

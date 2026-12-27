@@ -230,7 +230,7 @@ export async function confirmAgentSend(
 		.returning({ id: agentSendApprovals.id });
 	if (!claimed.length) return getAgentSendRequest(env, user, approvalId);
 	try {
-		settleInlineFiles(current.files, draft.htmlBody);
+		const html = settleInlineFiles(current.files, draft.htmlBody);
 		const result = await sendEmail(env, {
 			userId: user.id,
 			mailboxId: draft.mailboxId!,
@@ -240,7 +240,7 @@ export async function confirmAgentSend(
 			bcc: draft.bccAddr || undefined,
 			subject: draft.subject || "",
 			text: draft.textBody || undefined,
-			html: draft.htmlBody || undefined,
+			html: html || undefined,
 			inReplyTo: draft.inReplyTo,
 			references: draft.references,
 			threadId: draft.threadId,

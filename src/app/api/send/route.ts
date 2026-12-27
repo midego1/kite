@@ -61,14 +61,16 @@ export async function POST(request: Request) {
 		}
 	}
 
-	// A picture the text shows goes inline; every other file goes as an attachment, so none arrives unseen.
-	settleInlineFiles(attachments, parsed.data.html);
+	// A picture the text shows goes inline; every other file goes as an attachment, so none arrives unseen. A picture
+	// no file answers is left out, so none arrives broken.
+	const html = settleInlineFiles(attachments, parsed.data.html);
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);
 	try {
 		const result = await sendEmail(env, {
 			userId: user.id,
 			...parsed.data,
+			html,
 			// The signed-in composer may send from the user's connected accounts (spec §7.3); nothing else may.
 			connectedAccounts: true,
 			scheduledAt: timing.scheduledAt,

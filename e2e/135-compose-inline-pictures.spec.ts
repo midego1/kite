@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Locator } from "@playwright/test";
 import PostalMime from "postal-mime";
 import { AUTO_READ_ACCOUNT_PASSWORD, createSignedInAccount } from "./support/auto-read";
 import { PNG } from "./support/attachment-storage";
@@ -57,8 +57,8 @@ async function connectSendAs(api: APIRequestContext, mailboxId: string, address:
 	markKnownProvider(address);
 }
 
-test("a forward shows the pictures, lists every file, and sends what is left in its place", async ({ browser }) => {
-	test.setTimeout(150_000);
+/** A user of their own who sends through a fake SMTP server, so that what really goes out can be read. */
+async function sender(browser: Browser) {
 	const token = uniqueToken("cid");
 	const address = `${token}@example.test`;
 	const username = `cf${token.slice(-8)}`;
@@ -70,19 +70,53 @@ test("a forward shows the pictures, lists every file, and sends what is left in 
 	const context = await browser.newContext({ storageState: await user.api.storageState() });
 	const page = await context.newPage();
 	await suppressMailboxTour(page);
+	await connectSendAs(user.api, user.mailboxId, address, [imap.port, smtp.port]);
+	/** Pops the docked forward out, where the From address can be chosen, and addresses it. */
+	const popOut = async (composer: Locator) => {
+		await chooseWindowOption(composer, "Pop out composer");
+		return page.locator('[data-compose-sheet="popup"]');
+	};
+	const send = async (popup: Locator) => {
+		await chooseOption(popup.getByRole("combobox", { name: "From" }), { label: `${address} (via Fastmail)` });
+		const to = popup.getByLabel("To", { exact: true });
+		await to.fill("friend@e2e.test");
+		await to.press("Enter");
+		await popup.getByRole("button", { name: "Send", exact: true }).click();
+	};
+	const forward = async (subject: string) => {
+		await page.goto("/inbox");
+		await openMessage(page, subject);
+		await page.getByRole("main").getByRole("button", { name: "Forward", exact: true }).first().click();
+		return dockedComposer(page);
+	};
+	const close = async () => {
+		await context.close();
+		await Promise.all([smtp.close(), imap.close()]);
+	};
+	return { token, to: `${username}@example.com`, api: user.api, page, smtp, forward, popOut, send, close };
+}
+
+const picture = (filename: string, contentId: string) => ({
+	filename,
+	contentType: "image/png",
+	content: PNG,
+	disposition: "inline" as const,
+	contentId,
+});
+
+async function sentMessage(smtp: { messages: { raw: Buffer }[] }, index: number) {
+	await expect.poll(() => smtp.messages.length, { timeout: 30_000 }).toBe(index + 1);
+	return PostalMime.parse(smtp.messages[index].raw);
+}
+
+test("a forward shows the pictures, lists every file, and sends what is left in its place", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
 	try {
-		await connectSendAs(user.api, user.mailboxId, address, [imap.port, smtp.port]);
 		const subject = `Floor plan ${token}`;
-		const picture = (filename: string, contentId: string) => ({
-			filename,
-			contentType: "image/png",
-			content: PNG,
-			disposition: "inline" as const,
-			contentId,
-		});
-		await deliverInbound(user.api, {
+		await deliverInbound(api, {
 			from: "Noor <noor@example.org>",
-			to: `${username}@example.com`,
+			to,
 			subject,
 			html: `<p>The plan:</p><img src="cid:plan@${token}" alt="Plan" width="40" height="40"><p>Noor</p><img src="cid:logo@${token}" alt="Logo" width="40" height="20">`,
 			related: true,
@@ -93,11 +127,16 @@ test("a forward shows the pictures, lists every file, and sends what is left in 
 			],
 		});
 
-		await page.goto("/inbox");
-		await openMessage(page, subject);
-		await page.getByRole("main").getByRole("button", { name: "Forward", exact: true }).first().click();
-		const composer = dockedComposer(page);
+		// A picture that is only in the folded quote is not fetched for its chip.
+		const previews: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().includes("?preview=1")) previews.push(request.url());
+		});
+		const composer = await forward(subject);
 		for (const filename of ["plan.png", "logo.png", "notes.txt"]) await expect(chip(composer, filename)).toBeVisible();
+		previews.length = 0;
+		await expect(chip(composer, "plan.png").locator("img")).toHaveCount(0);
+		expect(previews).toEqual([]);
 		await composer.getByRole("button", { name: "Show quoted text" }).click();
 		await expectDrawn(composer, "Plan");
 		await expectDrawn(composer, "Logo");
@@ -106,23 +145,16 @@ test("a forward shows the pictures, lists every file, and sends what is left in 
 		await expect(composer.getByRole("img", { name: "Logo" })).toHaveCount(0);
 		await expectDrawn(composer, "Plan");
 
-		// Popped out, the saved draft opens the same way again; only there can the From address be chosen.
-		await chooseWindowOption(composer, "Pop out composer");
-		const popup = page.locator('[data-compose-sheet="popup"]');
+		// Popped out, the saved draft opens the same way again.
+		const popup = await popOut(composer);
 		await popup.getByRole("button", { name: "Show quoted text" }).click();
 		await expectDrawn(popup, "Plan");
 		await expect(popup.getByRole("img", { name: "Logo" })).toHaveCount(0);
 		await expect(chip(popup, "logo.png")).toHaveCount(0);
-		await chooseOption(popup.getByRole("combobox", { name: "From" }), { label: `${address} (via Fastmail)` });
-		const to = popup.getByLabel("To", { exact: true });
-		await to.fill("friend@e2e.test");
-		await to.press("Enter");
-		await popup.getByRole("button", { name: "Send", exact: true }).click();
+		await send(popup);
 
-		await expect.poll(() => smtp.messages.length, { timeout: 30_000 }).toBe(1);
-		const raw = smtp.messages[0].raw.toString("latin1");
-		expect(raw).toContain("multipart/related");
-		const sent = await PostalMime.parse(smtp.messages[0].raw);
+		const sent = await sentMessage(smtp, 0);
+		expect(smtp.messages[0].raw.toString("latin1")).toContain("multipart/related");
 		expect(sent.html).toContain(`src="cid:plan@${token}"`);
 		expect(sent.html).not.toContain(`cid:logo@${token}`);
 		expect(
@@ -134,8 +166,64 @@ test("a forward shows the pictures, lists every file, and sends what is left in 
 			{ filename: "plan.png", disposition: "inline", contentId: `<plan@${token}>` },
 		]);
 	} finally {
-		await context.close();
-		await Promise.all([smtp.close(), imap.close()]);
+		await close();
+	}
+});
+
+test("a picture no file answers is neither shown as an empty box nor sent", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
+	try {
+		// A reply that quotes a picture without carrying its file looks like this.
+		const orphaned = `Orphan ${token}`;
+		await deliverInbound(api, {
+			from: "Noor <noor@example.org>",
+			to,
+			subject: orphaned,
+			html: '<p>As you wrote:</p><img src="cid:orphan@gone" alt="Orphan">',
+		});
+		const composer = await forward(orphaned);
+		await composer.getByRole("button", { name: "Show quoted text" }).click();
+		await expect(composer.getByText("As you wrote:")).toBeVisible();
+		await expect(composer.locator('img[alt="Orphan"]')).toBeHidden();
+		await send(await popOut(composer));
+		const first = await sentMessage(smtp, 0);
+		expect(first.html).toContain("As you wrote:");
+		expect(first.html).not.toContain("<img");
+		expect(first.attachments).toEqual([]);
+
+		// Send pressed while the removal of a file is still on its way: the server has removed it, the text still names it.
+		const racing = `Racing ${token}`;
+		await deliverInbound(api, {
+			from: "Noor <noor@example.org>",
+			to,
+			subject: racing,
+			html: `<p>Our logo:</p><img src="cid:logo@${token}" alt="Logo" width="40" height="20">`,
+			related: true,
+			attachments: [picture("logo.png", `logo@${token}`)],
+		});
+		const popup = await popOut(await forward(racing));
+		await expect(chip(popup, "logo.png")).toBeVisible();
+		let answer = () => {};
+		const held = new Promise<void>((resolve) => (answer = resolve));
+		let removed = false;
+		await page.route(/\/api\/drafts\/[^/]+\/attachments\/[^/]+$/, async (route) => {
+			if (route.request().method() !== "DELETE") return route.fallback();
+			const response = await route.fetch();
+			removed = response.ok();
+			await held;
+			await route.fulfill({ response });
+		});
+		await popup.getByRole("button", { name: "Remove logo.png" }).click();
+		await expect.poll(() => removed).toBe(true);
+		await send(popup);
+		const second = await sentMessage(smtp, 1);
+		answer();
+		expect(second.html).toContain("Our logo:");
+		expect(second.html).not.toContain("<img");
+		expect(second.attachments).toEqual([]);
+	} finally {
+		await close();
 	}
 });
 

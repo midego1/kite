@@ -97,6 +97,11 @@ test("every file the text does not show is listed", () => {
 		["not named in the text", "<p>Hello</p>", [plan], ["plan"]],
 		["named in another case", '<img src="cid:PLAN@x">', [plan], ["plan"]],
 		["drawn without a width", '<img src="cid:plan@x" width="0">', [plan], ["plan"]],
+		["one pixel", '<img src="cid:plan@x" width="1" height="1">', [plan], ["plan"]],
+		["one pixel by style", '<img src="cid:plan@x" style="width:1px;height:1px">', [plan], ["plan"]],
+		["one pixel high", '<img src="cid:plan@x" style="height:0.5px">', [plan], ["plan"]],
+		["ten pixels", '<img src="cid:plan@x" width="10">', [plan], []],
+		["a width in percent", '<img src="cid:plan@x" width="100%">', [plan], []],
 		["hidden around it", '<div style="display:none"><img src="cid:plan@x"></div>', [plan], ["plan"]],
 		["only linked to", '<a href="cid:plan@x">plan</a>', [plan], ["plan"]],
 		["not a picture", '<img src="cid:doc@x">', [file("doc", "doc@x", { type: "application/pdf" })], ["doc"]],
@@ -255,4 +260,17 @@ test("a saved address finds the same file again, also for Content-IDs that diffe
 		[url("a"), url("b"), url("d")],
 	);
 	assert.equal(editorPictureHtml(editor(shown), pictures), saved);
+});
+
+test("a Content-ID with an apostrophe is saved in a form the sanitizer keeps at the next opening", () => {
+	const pictures = composerPictures("draft", [file("a", "noor's@x")]);
+	let saved = '<img src="cid:noor%27s@x">';
+	for (let opening = 0; opening < 2; opening += 1) {
+		const shown = displayedPictureHtml(sanitize(saved, { forOutgoing: true }), pictures);
+		saved = editorPictureHtml(editor(shown), pictures);
+		assert.deepEqual(
+			images(saved).map((attributes) => new Map(attributes).get("src")),
+			["cid:noor%27s@x"],
+		);
+	}
 });

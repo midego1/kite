@@ -4,6 +4,7 @@ import type { ApiAuthResult } from "@/lib/api/key-auth-types";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import type { SessionUser } from "@/lib/auth/types";
 import { getEnv } from "@/lib/cloudflare";
+import { OUT_OF_REACH_HEADERS } from "@/lib/storage/out-of-reach";
 import { answerDrive } from "./errors";
 import type { DriveAnswer } from "./types";
 
@@ -51,7 +52,8 @@ async function driveCaller(
 	return auth.error ? auth : { user: auth.user, app: null, error: null };
 }
 
-const respond = (answer: DriveAnswer) => NextResponse.json(answer.body, { status: answer.status });
+const respond = ({ status, body }: DriveAnswer) =>
+	NextResponse.json(body, status === 503 ? { status, headers: OUT_OF_REACH_HEADERS } : { status });
 
 /** Runs a Drive operation (see `answerDrive`) and answers with its JSON. */
 export async function driveJson(

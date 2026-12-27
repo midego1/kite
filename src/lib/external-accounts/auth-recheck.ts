@@ -5,6 +5,7 @@ import { externalAccountAuthRechecks, externalAccounts, messageExternalAccounts 
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { completeRawHeaderFields } from "@/lib/email/raw-headers";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { ExternalAccountRefusal, externalAccountTablesReady } from "./errors";
 import { findPreset } from "./presets-utils";
 import {
@@ -186,11 +187,12 @@ async function candidatePage(env: CloudflareEnv, accountId: string, since: Date,
 		.limit(AUTH_RECHECK_PAGE_SIZE);
 }
 
-/** One message: true when its stored signals gained an authentication result, false otherwise (never an error). */
+/** One message: true when its stored signals gained an authentication result, false otherwise. */
 async function recheckOne(env: CloudflareEnv, message: Candidate, authservId: string): Promise<boolean> {
 	if (hasAuthenticationSignal(parseStoredSignals(message.spamSignals))) return false;
-	if (!message.rawR2Key) return false;
-	const object = await env.BUCKET.get(message.rawR2Key);
+	const rawKey = message.rawR2Key;
+	if (!rawKey) return false;
+	const object = await foundOrGone(env, rawKey, () => env.BUCKET.get(rawKey));
 	if (!object) return false;
 	const raw = await object.arrayBuffer();
 	const fields = completeRawHeaderFields(raw);
@@ -205,6 +207,10 @@ async function recheckOne(env: CloudflareEnv, message: Candidate, authservId: st
 
 type Progress = { scanned: number; updated: number; skipped: number; cursor: Cursor; done: boolean };
 
+/**
+ * One page from the saved cursor. A message whose raw is out of reach ends the page before it, so the next run starts
+ * there; when it is the first one the run fails, and `resumeAuthRechecks` queues the next.
+ */
 async function runPage(env: CloudflareEnv, row: AuthRecheckRow, authservId: string): Promise<Progress> {
 	const after: Cursor = row.cursorAt && row.cursorId ? { createdAt: row.cursorAt, id: row.cursorId } : null;
 	const page = await candidatePage(env, row.accountId, row.sinceAt, after);
@@ -212,14 +218,18 @@ async function runPage(env: CloudflareEnv, row: AuthRecheckRow, authservId: stri
 	let skipped = 0;
 	let cursor = after;
 	for (const message of page) {
-		cursor = { createdAt: message.createdAt, id: message.id };
 		try {
 			if (await recheckOne(env, message, authservId)) updated += 1;
 			else skipped += 1;
 		} catch (error) {
+			if (error instanceof StorageOutOfReachError) {
+				if (cursor === after) throw error;
+				return { scanned: updated + skipped, updated, skipped, cursor, done: false };
+			}
 			skipped += 1;
 			log.warn("external.auth_recheck_message_failed", { messageId: message.id, error });
 		}
+		cursor = { createdAt: message.createdAt, id: message.id };
 	}
 	return { scanned: page.length, updated, skipped, cursor, done: page.length < AUTH_RECHECK_PAGE_SIZE };
 }

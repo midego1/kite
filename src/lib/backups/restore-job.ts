@@ -3,6 +3,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
 import { getStorage } from "@/lib/storage";
+import { ObjectRefusedError } from "@/lib/storage/out-of-reach";
 import { BackupUnreadableError, storedBackupSource } from "./backup-reader";
 import { prepareDatabaseRestore } from "./export";
 import { executeDatabaseRestore, RESTORE_START, resolveRestoreCursor } from "./restore-engine";
@@ -71,9 +72,12 @@ async function handOver(run: RestoreRun, patch: Partial<RestoreJob> = {}, delayS
 
 /**
  * Whether a step that failed is worth waiting for: the database is half restored and the backup file cannot be read
- * right now. The step goes on from its cursor, like one whose invocation died.
+ * right now. The step goes on from its cursor, like one whose invocation died. A file the store refuses for good is not
+ * waited for, except by the rollback: nothing else is left to do after it.
  */
 function canWaitFor(run: RestoreRun, error: unknown): boolean {
+	if (error instanceof Error && error.cause instanceof ObjectRefusedError && run.job.status === "restoring")
+		return false;
 	return error instanceof BackupUnreadableError && run.job.changed && (run.job.waits ?? 0) < MAX_RESTORE_WAITS;
 }
 

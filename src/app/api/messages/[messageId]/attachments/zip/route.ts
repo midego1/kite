@@ -2,6 +2,7 @@ import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { attachmentArchiveRefusal, attachmentArchiveResponse } from "@/lib/email/attachment-archive";
 import { findMessageAttachmentsForUser } from "@/lib/email/attachments";
+import { answeringOutOfReach } from "@/lib/storage/out-of-reach";
 import type { AttachmentsZipRouteParams } from "./types";
 
 /**
@@ -19,9 +20,11 @@ export async function GET(request: Request, { params }: AttachmentsZipRouteParam
 	if (!found?.attachments.length) return Response.json({ error: "Not found" }, { status: 404 });
 
 	const search = new URL(request.url).searchParams;
-	const refused = await attachmentArchiveRefusal(env, found.attachments, search.get("acknowledge") === "1");
-	if (refused) return refused;
-	if (search.get("check") === "1")
-		return Response.json({ count: found.attachments.length }, { headers: { "Cache-Control": "private, no-store" } });
-	return attachmentArchiveResponse(env, messageId, found.subject, found.attachments);
+	return answeringOutOfReach(async () => {
+		const refused = await attachmentArchiveRefusal(env, found.attachments, search.get("acknowledge") === "1");
+		if (refused) return refused;
+		if (search.get("check") === "1")
+			return Response.json({ count: found.attachments.length }, { headers: { "Cache-Control": "private, no-store" } });
+		return attachmentArchiveResponse(env, messageId, found.subject, found.attachments);
+	});
 }

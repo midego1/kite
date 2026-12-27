@@ -5,11 +5,12 @@ import { messageAttachments, messages } from "@/db/schema";
 import { driveItems } from "@/db/schema/drive";
 import { getAttachmentForUser } from "@/lib/email/attachments";
 import { ATTACHMENT_ROW_COLUMNS } from "@/lib/email/attachment-storage";
-import { assessStoredAttachment } from "@/lib/email/attachment-risk-store";
+import { assessOpenedAttachment } from "@/lib/email/attachment-risk-store";
 import { newId } from "@/lib/ids";
 import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import type { SessionUser } from "@/lib/auth/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { reachStore } from "@/lib/storage/out-of-reach";
 import { driveTypesCondition } from "./categories";
 import type { DriveCategory } from "./category-names-utils";
 import { getDriveRole } from "./access";
@@ -135,7 +136,7 @@ export async function attachmentRiskRefusal(
 	source: ReadableAttachment,
 	acknowledged: boolean,
 ): Promise<DriveAnswer | null> {
-	const risk = await assessStoredAttachment(env, source.attachment);
+	const risk = await assessOpenedAttachment(env, source.attachment, source.file);
 	if (risk.level === "ok" || acknowledged) return null;
 	await source.file.body.cancel().catch(() => undefined);
 	return {
@@ -259,9 +260,8 @@ export async function saveAttachmentToDrive(
 		return fail(413, QUOTA_ERROR);
 	}
 	try {
-		await store.bucket.put(file.objectKey, sizedBody(source.file.body, size), {
-			httpMetadata: { contentType: file.contentType },
-		});
+		const httpMetadata = { contentType: file.contentType };
+		await reachStore(() => store.bucket.put(file.objectKey, sizedBody(source.file.body, size), { httpMetadata }));
 		await writeDriveChange(
 			env,
 			[db.update(driveItems).set({ status: "ready", updatedAt: new Date() }).where(eq(driveItems.id, id))],

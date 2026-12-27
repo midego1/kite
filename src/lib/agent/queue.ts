@@ -21,7 +21,7 @@ export async function processAgentQueueMessage(
 		return true;
 	}
 	if (isAssistantEmailQueueMessage(body)) {
-		await processAssistantEmailRequest(env, body.requestId, delivery);
+		await processAssistantEmailRequest(env, body.requestId, { ...delivery, leftBehind: body.leftBehind });
 		return true;
 	}
 	if (isSearchEmbedMessage(body)) {

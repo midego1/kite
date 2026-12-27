@@ -371,7 +371,9 @@ test("a web forward arrives with its files or not at all: nothing stays that cou
 	const head = t.mock.method(bucket, "head", async () => {
 		throw new Error("storage is down");
 	});
-	await assert.rejects(forward(), /storage is down/);
+	const refused = await forward();
+	assert.equal(refused.status, 503, JSON.stringify(refused.body));
+	assert.match(refused.body.error, /cannot be reached right now/);
 	assert.deepEqual(await state(), before);
 	head.mock.restore();
 

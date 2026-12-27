@@ -3,10 +3,16 @@ import { getEnv } from "@/lib/cloudflare";
 import { getAttachmentForUser } from "@/lib/email/attachments";
 import { attachmentDownloadGate, servesInline } from "@/lib/email/attachment-risk-store";
 import { getDownloadContentType, getInlineContentType } from "@/lib/http/content-type-utils";
+import { answeringOutOfReach } from "@/lib/storage/out-of-reach";
 import type { AttachmentRouteParams } from "./types";
 import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 
-export async function GET(request: Request, { params }: AttachmentRouteParams) {
+/** A file out of reach answers 503 and is never cached; only one that is gone answers 404. */
+export async function GET(request: Request, context: AttachmentRouteParams) {
+	return answeringOutOfReach(() => serveAttachment(request, context), "text");
+}
+
+async function serveAttachment(request: Request, { params }: AttachmentRouteParams) {
 	const env = getEnv();
 	const user = await getCurrentUser(env, request);
 	if (!user) return new Response("Unauthorized", { status: 401 });

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/api/auth";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
-import { unsubscribeOneClick } from "@/lib/email/one-click-unsubscribe";
+import { unsubscribeOneClick, type OneClickUnsubscribeResult } from "@/lib/email/one-click-unsubscribe";
+import { answeringOutOfReach } from "@/lib/storage/out-of-reach";
 import type { UnsubscribeRouteParams } from "./types";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -20,7 +21,10 @@ export async function POST(request: Request, { params }: UnsubscribeRouteParams)
 		return NextResponse.json({ error: "Invalid origin" }, { status: 403, headers: NO_STORE });
 
 	const { messageId } = await params;
-	const result = await unsubscribeOneClick(env, auth.user, messageId);
+	return answeringOutOfReach(async () => unsubscribeAnswer(await unsubscribeOneClick(env, auth.user, messageId)));
+}
+
+function unsubscribeAnswer(result: OneClickUnsubscribeResult): Response {
 	switch (result.kind) {
 		case "done":
 			return NextResponse.json({ unsubscribed: true }, { headers: NO_STORE });

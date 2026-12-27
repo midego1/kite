@@ -144,16 +144,26 @@ export async function updateItem(env: CloudflareEnv, user: DriveUser, id: string
 	return ok({ item: dto });
 }
 
-/** `DELETE /api/drive/items/[id]`: forever, for the owner, and only from the trash. */
-export async function deleteItemForever(env: CloudflareEnv, user: DriveUser, id: string): Promise<DriveAnswer> {
+/**
+ * `DELETE /api/drive/items/[id]`: forever, for the owner, and only from the trash. `?leaveFiles=1` goes on when the storage
+ * does not delete a file, and leaves it there.
+ */
+export async function deleteItemForever(
+	env: CloudflareEnv,
+	user: DriveUser,
+	id: string,
+	leaveFiles = false,
+): Promise<DriveAnswer> {
 	const item = await getDriveItem(getDb(env), id);
 	if (!item || item.ownerId !== user.id || item.status !== "ready") return notFound();
 	if (!item.trashedAt) return fail(409, "Move the item to the trash first");
-	return ok({ count: await deleteDriveItems(env, [item]) });
+	return ok({ count: await deleteDriveItems(env, [item], { actorUserId: user.id, leaveFiles }) });
 }
 
-function parseBulk(body: unknown): { ids: string[]; action: BulkAction; parentId: string | null } | { error: string } {
-	const value = (body ?? {}) as { ids?: unknown; action?: unknown; parentId?: unknown };
+type BulkRequest = { ids: string[]; action: BulkAction; parentId: string | null; leaveFiles: boolean };
+
+function parseBulk(body: unknown): BulkRequest | { error: string } {
+	const value = (body ?? {}) as { ids?: unknown; action?: unknown; parentId?: unknown; leaveFiles?: unknown };
 	const ids = Array.isArray(value.ids)
 		? [...new Set(value.ids.filter((id): id is string => typeof id === "string"))]
 		: [];
@@ -161,7 +171,12 @@ function parseBulk(body: unknown): { ids: string[]; action: BulkAction; parentId
 	if (!BULK_ACTIONS.includes(value.action as BulkAction)) return { error: "Unknown action" };
 	if (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== "string")
 		return { error: "Invalid folder" };
-	return { ids, action: value.action as BulkAction, parentId: (value.parentId as string | null | undefined) || null };
+	return {
+		ids,
+		action: value.action as BulkAction,
+		parentId: (value.parentId as string | null | undefined) || null,
+		leaveFiles: value.leaveFiles === true,
+	};
 }
 
 /** Whether the user may apply the action to the row: trash needs edit rights, everything else ownership. */
@@ -208,8 +223,17 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 	const rows = await queryInChunks(parsed.ids, (chunk) =>
 		db.select().from(driveItems).where(inArray(driveItems.id, chunk)),
 	);
-	if (rows.length !== parsed.ids.length) return notFound();
-	for (const row of rows) if (!(await mayApply(db, user, row, parsed.action))) return notFound();
+	const allowed: DriveRow[] = [];
+	for (const row of rows) if (await mayApply(db, user, row, parsed.action)) allowed.push(row);
+	if (parsed.action === "delete") {
+		// A delete that stopped halfway is sent again with the same ids, some of them gone by now. Any other id the caller
+		// may not delete is passed over the same way, so the answer does not tell the two apart.
+		if (!allowed.length) return notFound();
+		const options = { actorUserId: user.id, leaveFiles: parsed.leaveFiles };
+		const trashed = allowed.filter((row) => row.trashedAt);
+		return ok({ count: await deleteDriveItems(env, trashed, options) });
+	}
+	if (allowed.length !== parsed.ids.length) return notFound();
 	const now = new Date();
 	const update = async (targets: DriveRow[], set: Partial<DriveRow>) => {
 		const ids = targets.map((row) => row.id);
@@ -233,13 +257,6 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 			rows.filter((row) => row.trashedAt),
 			update,
 		);
-	if (parsed.action === "delete")
-		return ok({
-			count: await deleteDriveItems(
-				env,
-				rows.filter((row) => row.trashedAt),
-			),
-		});
 	await checkMove(env, user, rows, parsed.parentId);
 	return update(
 		rows.filter((row) => row.parentId !== parsed.parentId || row.trashedAt),

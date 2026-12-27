@@ -223,8 +223,17 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 	const rows = await queryInChunks(parsed.ids, (chunk) =>
 		db.select().from(driveItems).where(inArray(driveItems.id, chunk)),
 	);
-	if (rows.length !== parsed.ids.length) return notFound();
-	for (const row of rows) if (!(await mayApply(db, user, row, parsed.action))) return notFound();
+	const allowed: DriveRow[] = [];
+	for (const row of rows) if (await mayApply(db, user, row, parsed.action)) allowed.push(row);
+	if (parsed.action === "delete") {
+		// A delete that stopped halfway is sent again with the same ids, some of them gone by now. Any other id the caller
+		// may not delete is passed over the same way, so the answer does not tell the two apart.
+		if (!allowed.length) return notFound();
+		const options = { actorUserId: user.id, leaveFiles: parsed.leaveFiles };
+		const trashed = allowed.filter((row) => row.trashedAt);
+		return ok({ count: await deleteDriveItems(env, trashed, options) });
+	}
+	if (allowed.length !== parsed.ids.length) return notFound();
 	const now = new Date();
 	const update = async (targets: DriveRow[], set: Partial<DriveRow>) => {
 		const ids = targets.map((row) => row.id);
@@ -248,14 +257,6 @@ export async function bulkItems(env: CloudflareEnv, user: DriveUser, body: unkno
 			rows.filter((row) => row.trashedAt),
 			update,
 		);
-	if (parsed.action === "delete")
-		return ok({
-			count: await deleteDriveItems(
-				env,
-				rows.filter((row) => row.trashedAt),
-				{ actorUserId: user.id, leaveFiles: parsed.leaveFiles },
-			),
-		});
 	await checkMove(env, user, rows, parsed.parentId);
 	return update(
 		rows.filter((row) => row.parentId !== parsed.parentId || row.trashedAt),

@@ -559,7 +559,7 @@ async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput,
 /**
  * Claiming the job is the single gate shared with cancelQueuedSend and sendQueuedNow: whichever
  * conditional update wins decides whether the message goes out, is undone, or is sent early. A file that is no longer
- * in storage, or that the storage refuses for good, fails the send, so its author reads why and can take the message back
+ * in storage, or that the storage says it will not hand over (`ObjectRefusedError`), fails the send, so its author reads why and can take the message back
  * to Drafts; any other error while reading leaves the job queued for a later try (`runOutboundQueueMessage`).
  */
 export async function claimAndDeliver(

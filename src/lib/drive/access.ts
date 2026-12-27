@@ -7,6 +7,7 @@ import { createAuditLogs } from "@/lib/mailboxes/audit";
 import { DEFAULT_STORE_ID } from "@/lib/storage";
 import { removeFromStore, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { KiteBucket } from "@/lib/storage/types";
+import { FILES_LEFT_ACTION } from "./audit-utils";
 import { DriveRefusal } from "./errors";
 import { DRIVE_MAX_DEPTH } from "./name-utils";
 import { abortMultipart, bucketOfItem } from "./objects";
@@ -145,8 +146,8 @@ export async function withoutTrashedAncestors(env: CloudflareEnv, rows: DriveRow
 
 /**
  * What happens to files whose object cannot be deleted now, because their store is out of reach or refuses it: `refuse`
- * removes nothing and throws, `keep` leaves those rows (and the folders above them) for later, `leave` removes the rows
- * and writes down the objects that stay behind.
+ * removes the rows of the files that were deleted, nothing else, and throws; `keep` leaves those rows (and the folders
+ * above them) for later, `leave` removes the rows and writes down the objects that stay behind.
  */
 type Undeletable = "refuse" | "keep" | "leave";
 
@@ -156,7 +157,8 @@ const FILES_NOT_DELETED = "FILES_NOT_DELETED";
 /**
  * Permanently removes items, their descendants and the stored objects, for a person. Each file is deleted from the store
  * its row names; rows go after their objects, so a failure leaves rows to retry rather than orphans. When a file cannot be
- * deleted now it refuses with 503 and removes no row, unless the person chose to leave those files behind.
+ * deleted now it refuses with 503 and removes only the rows of files whose object is gone, unless the person chose to
+ * leave those files behind.
  */
 export async function deleteDriveItems(
 	env: CloudflareEnv,
@@ -187,8 +189,17 @@ async function removeDriveItems(
 	);
 	const byId = new Map([...roots, ...descendants].map((row) => [row.id, row]));
 	const kept = new Set<string>();
-	const left = await deleteDriveObjects(env, [...byId.values()], undeletable === "refuse");
+	const { left, deleted } = await deleteDriveObjects(env, [...byId.values()], undeletable === "refuse");
+	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
+	// they are still there.
+	const removeRows = (ids: string[]) =>
+		writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
+			items: roots.map((row) => row.id),
+			before: true,
+		});
 	if (left.length && undeletable === "refuse") {
+		// Restored from the trash, a file whose object is gone would open as "not found".
+		if (deleted.length) await removeRows(deleted.map((file) => file.id));
 		const which = left.length === 1 ? "1 file" : `${left.length} files`;
 		throw new DriveRefusal(503, `The file storage did not delete ${which}. Try again in a moment.`, FILES_NOT_DELETED);
 	}
@@ -197,30 +208,39 @@ async function removeDriveItems(
 		for (const file of left)
 			for (let row: DriveRow | undefined = file; row && !kept.has(row.id); row = byId.get(row.parentId ?? ""))
 				kept.add(row.id);
-	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
-	// they are still there.
 	const ids = [...byId.keys()].filter((id) => !kept.has(id));
 	if (!ids.length) return { count: 0, kept, removed: [] };
-	await writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
-		items: roots.map((row) => row.id),
-		before: true,
-	});
+	await removeRows(ids);
 	return { count: ids.length, kept, removed: ids };
 }
 
 const LEFT_FILES_PER_AUDIT_ROW = 100;
 
+function unfinishedUploads(files: DriveRow[]) {
+	const uploads = files.flatMap(({ status, objectKey, uploadId }) =>
+		status === "uploading" && uploadId ? [{ object: objectKey, uploadId }] : [],
+	);
+	return uploads.length ? { uploads } : {};
+}
+
 /**
  * Writes down the objects that stay in their store once their rows are gone, before the rows go: after that nothing else
- * names them. An administrator finds them in the audit log and can delete them at the provider.
+ * names them. An administrator finds them in the audit log and can delete them at the provider; an unfinished upload has
+ * no object yet, so its parts are found by its upload id.
  */
 async function recordLeftFiles(env: CloudflareEnv, files: DriveRow[], actorUserId: string | null): Promise<void> {
 	const byStore = Map.groupBy(files, (file) => file.storeId ?? DEFAULT_STORE_ID);
 	const entries = [...byStore].flatMap(([storeId, stored]) =>
 		chunkArray(stored, LEFT_FILES_PER_AUDIT_ROW).map((some) => ({
 			actorUserId,
-			action: "drive.files_left_in_storage",
-			metadata: { storeId, files: some.length, objects: some.map((file) => file.objectKey) },
+			action: FILES_LEFT_ACTION,
+			metadata: {
+				storeId,
+				files: some.length,
+				...(actorUserId ? {} : { cleanUp: true }),
+				objects: some.map((file) => file.objectKey),
+				...unfinishedUploads(some),
+			},
 		})),
 	);
 	if (!entries.length) return;
@@ -229,12 +249,17 @@ async function recordLeftFiles(env: CloudflareEnv, files: DriveRow[], actorUserI
 }
 
 /**
- * Aborts unfinished uploads and deletes stored files, each on the store its row names, and returns those it could not.
+ * Aborts unfinished uploads and deletes stored files, each on the store its row names: the ones it did, and `left`.
  * Every store is looked up before anything is deleted: with `allOrNothing` a store known to be out of reach stops it there.
  */
-async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[], allOrNothing: boolean): Promise<DriveRow[]> {
+async function deleteDriveObjects(
+	env: CloudflareEnv,
+	rows: DriveRow[],
+	allOrNothing: boolean,
+): Promise<{ left: DriveRow[]; deleted: DriveRow[] }> {
 	const stored = rows.filter((row) => row.kind === "file" && row.objectKey);
 	const left: DriveRow[] = [];
+	const deleted: DriveRow[] = [];
 	const deletions: { files: DriveRow[]; bucket: KiteBucket }[] = [];
 	for (const files of Map.groupBy(stored, (row) => row.storeId ?? DEFAULT_STORE_ID).values()) {
 		try {
@@ -245,7 +270,7 @@ async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[], allOrNot
 			left.push(...files);
 		}
 	}
-	if (left.length && allOrNothing) return left;
+	if (left.length && allOrNothing) return { left, deleted };
 	for (const { files, bucket } of deletions) {
 		const outcome = await removeFromStore(
 			bucket,
@@ -255,8 +280,10 @@ async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[], allOrNot
 		);
 		if (outcome.left.length) log.warn("drive.delete_failed", { files: outcome.left.length, error: outcome.error });
 		left.push(...outcome.left);
+		const failed = new Set(outcome.left);
+		deleted.push(...files.filter((file) => !failed.has(file)));
 	}
-	return left;
+	return { left, deleted };
 }
 
 async function deleteFrom(bucket: KiteBucket, files: DriveRow[]): Promise<void> {

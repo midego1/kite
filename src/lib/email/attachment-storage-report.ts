@@ -1,6 +1,6 @@
 import { chunkArray } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
-import { foundOrGone, ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectUnreadableError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { ATTACHMENT_OBJECT_ROWS_SQL, rawBackedMessagesSql } from "./attachment-storage-utils";
 import type {
 	AttachmentStorageCounts,
@@ -109,7 +109,7 @@ async function objectState(env: CloudflareEnv, key: string): Promise<"stored" | 
 		return (await foundOrGone(env, key, () => env.BUCKET.head(key))) ? "stored" : "missing";
 	} catch (error) {
 		if (error instanceof StorageOutOfReachError) return "unreachable";
-		if (error instanceof ObjectRefusedError) return "refused";
+		if (error instanceof ObjectUnreadableError) return "refused";
 		throw error;
 	}
 }

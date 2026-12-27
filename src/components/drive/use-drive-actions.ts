@@ -51,7 +51,7 @@ export function useDriveActions(openDialog: (dialog: DriveDialog) => void, onCha
 			try {
 				const ids = items.map((item) => item.id);
 				const done = await (action === "delete" ? deleteItemsForever(ids, confirmLeaving) : bulkItems(ids, action));
-				if (!done) return;
+				if (!done) return onChanged();
 				toast.success(`${DONE[action]}: ${countText(done.count)}`);
 				onChanged();
 			} catch (error) {

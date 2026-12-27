@@ -86,7 +86,7 @@ export async function redeliveryOf(
 		.orderBy(desc(messages.createdAt))
 		.limit(REDELIVERY_CANDIDATES);
 	let fingerprint: string | null = null;
-	/** Out of reach throws: whether this is a repeat is only known then. One refused for good must not hold the mail up. */
+	/** Out of reach throws: whether this is a repeat is only known then. One the store says it will not hand over must not hold the mail up. */
 	const earlier = <T>(key: string, read: () => Promise<T | null>) =>
 		foundOrGone(env, key, read).catch((error: unknown) => {
 			if (error instanceof ObjectRefusedError) return null;

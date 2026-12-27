@@ -3,7 +3,7 @@ import type { MailingListHeaders } from "@/lib/email/mailing-list-types";
 import { pickUnsubscribeUrl, readMailingListHeaders } from "@/lib/email/mailing-list-utils";
 import { isUnsubscribeLoopbackAllowed } from "@/lib/email/one-click-unsubscribe-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, isStoreUnreachable, ObjectRefusedError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, isStoreUnreachable, ObjectUnreadableError } from "@/lib/storage/out-of-reach";
 import { completeRawHeaderValues, MAX_RAW_HEADER_BYTES, parseRawHeaders } from "@/lib/email/raw-headers";
 
 const log = createLogger("unsubscribe");
@@ -26,7 +26,7 @@ export async function getMailingListHeadersFromRawR2Key(
 	try {
 		raw = await (await env.BUCKET.get(rawR2Key, { range }))?.arrayBuffer();
 	} catch (error) {
-		if (!isStoreUnreachable(error) && !(error instanceof ObjectRefusedError)) throw error;
+		if (!isStoreUnreachable(error) && !(error instanceof ObjectUnreadableError)) throw error;
 		log.warn("unsubscribe.headers_unreachable", { error });
 	}
 	if (!raw) return null;

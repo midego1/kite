@@ -14,6 +14,17 @@ const forgetMark = (db, id) =>
 		)
 		.run(id);
 
+/** What reads fail with while lookups still work: never a reason to end work that can wait. */
+const HALF_AWAY = [
+	{ status: 500, code: "InternalError" },
+	{ status: 502, code: "BadGateway" },
+	{ status: 504, code: "GatewayTimeout" },
+	{ status: 403, code: "AccessDenied" },
+	"network",
+];
+/** An answer about the object itself, which is one. */
+const ARCHIVED = { status: 403, code: "InvalidObjectState" };
+
 test("a short outage during the copy costs the backup nothing: the same run copies the files after all", async (t) => {
 	const { down, backUp, row, listed, copied, alerts, work } = await outageFixture(t);
 	down.mail = between(START, START + 4 * MINUTE);
@@ -389,6 +400,37 @@ test("restoring the database waits out an outage it meets halfway, instead of ro
 	assert.ok(Date.now() - from >= 10 * MINUTE);
 });
 
+for (const failure of HALF_AWAY) {
+	const name = failure === "network" ? "connection lost" : failure.status;
+	test(`restoring the database waits while only reads of its backup file fail (${name})`, async (t) => {
+		const { env, db, failing, backUp, work, queue } = await outageFixture(t);
+		const id = await backUp();
+		db.db.exec("DELETE FROM messages WHERE id = 'msg-11'");
+		await lib.startStoredRestore(env, id, "owner");
+		for (let step = 0; step < 3; step++) await lib.processRestoreMessage(env, queue.shift().body, { chunkMs: 0 });
+		const { source, changed } = (await lib.readRestoreJob(env.BUCKET)).job;
+		assert.equal(changed, true);
+		const until = Date.now() + 10 * MINUTE;
+		failing.backups = (key, method) => method === "GET" && key === source.key && Date.now() < until && failure;
+		await work();
+		const { job } = await lib.readRestoreJob(env.BUCKET);
+		assert.deepEqual([job.status, job.needsRecovery], ["completed", false], job.error);
+		assert.ok(db.db.prepare("SELECT id FROM messages WHERE id = 'msg-11'").get());
+	});
+
+	test(`restoring mail files waits while only reads of the Backups store fail (${name})`, async (t) => {
+		const { env, stores, failing, backUp, row, work } = await outageFixture(t);
+		const id = await backUp();
+		stores.mail.clear();
+		assert.equal(await lib.startBackupObjectsRestore(env, id), "started");
+		const until = Date.now() + 10 * MINUTE;
+		failing.backups = (_key, method) => method === "GET" && Date.now() < until && failure;
+		await work();
+		const { restored, failed } = JSON.parse(row(id).objects_restore);
+		assert.deepEqual([restored, failed], [FILES, 0]);
+	});
+}
+
 test("restoring the database: a backup file the store refuses halfway is not waited for, and everything goes back", async (t) => {
 	const { env, db, failing, backUp, work, queue } = await outageFixture(t);
 	const id = await backUp();
@@ -398,7 +440,7 @@ test("restoring the database: a backup file the store refuses halfway is not wai
 	const { source, changed } = (await lib.readRestoreJob(env.BUCKET)).job;
 	assert.equal(changed, true);
 	const from = Date.now();
-	failing.backups = (key) => key === source.key;
+	failing.backups = (key) => key === source.key && ARCHIVED;
 	await work();
 	const { job } = await lib.readRestoreJob(env.BUCKET);
 	assert.deepEqual([job.status, job.needsRecovery], ["rolled_back", false], job.error);
@@ -412,7 +454,8 @@ test("restoring mail files: a part of the list, or a copy, that the store refuse
 	const id = await backUp();
 	const part = manifestFile(stores, id, "manifest/000001.json").read().objects.length;
 	stores.mail.clear();
-	failing.backups = (key) => key.endsWith("manifest/000001.json") || key.endsWith(`/files/${rawKey(44)}`);
+	failing.backups = (key, method) =>
+		method === "GET" && (key.endsWith("manifest/000001.json") || key.endsWith(`/files/${rawKey(44)}`)) && ARCHIVED;
 	assert.equal(await lib.startBackupObjectsRestore(env, id), "started");
 	const from = Date.now();
 	await work();

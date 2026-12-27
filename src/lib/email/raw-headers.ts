@@ -1,5 +1,5 @@
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, isStoreUnreachable, ObjectRefusedError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, isStoreUnreachable, ObjectUnreadableError } from "@/lib/storage/out-of-reach";
 
 const log = createLogger("mail");
 
@@ -110,7 +110,7 @@ export async function rawHeadersIfReadable(
 	try {
 		return await readRawHeaders(env, rawR2Key);
 	} catch (error) {
-		if (!isStoreUnreachable(error) && !(error instanceof ObjectRefusedError)) throw error;
+		if (!isStoreUnreachable(error) && !(error instanceof ObjectUnreadableError)) throw error;
 		log.warn("raw.headers_unread", { error });
 		return {};
 	}

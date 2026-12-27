@@ -1,4 +1,5 @@
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
+import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 import {
 	APP_SIGN_OUT_REASONS,
@@ -32,7 +33,11 @@ const LABELS: Record<string, string> = {
 	"agent.provider_switched": "AI provider switched",
 	"agent.provider_deleted": "AI provider deleted",
 	[UNSUBSCRIBE_ONE_CLICK_ACTION]: "One-click unsubscribe",
+	[FILES_LEFT_ACTION]: "Files left behind",
 };
+
+/** Besides the module changes. */
+const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, FILES_LEFT_ACTION];
 
 function getActivityLabel(action: string): string {
 	return Object.hasOwn(LABELS, action) ? LABELS[action] : action;
@@ -96,8 +101,15 @@ function describeModuleActivity(row: ActivityRow, metadata: ActivityMetadata): s
 	return metadata.allowed ? `Allowed ${user} to use ${name}` : `Restricted ${user} from ${name}`;
 }
 
+/** One plain sentence for Drive files that stayed in their store, or null for any other activity. */
+function describeFilesLeftActivity(action: string, metadata: ActivityMetadata): string | null {
+	if (action !== FILES_LEFT_ACTION) return null;
+	const files = metadata.files === 1 ? "1 file" : `${metadata.files ?? "Some"} files`;
+	return `Deleted from Drive; ${files} may still be in the storage (${metadata.storeId ?? "unknown store"})`;
+}
+
 function activityIcon(action: string): ActivityIcon {
-	if (isModuleActivity(action)) return "module";
+	if (isModuleActivity(action) || action === FILES_LEFT_ACTION) return "module";
 	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return "unsubscribe";
 	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? "signOut" : "signIn";
 }
@@ -118,11 +130,13 @@ export function describeActivity(row: ActivityRow): ActivityText {
 		describeModuleActivity(row, metadata) ??
 		describeAgentProviderActivity(row.action, metadata) ??
 		describeAppActivity(row.action, metadata) ??
-		describeUnsubscribeActivity(row.action, metadata);
+		describeUnsubscribeActivity(row.action, metadata) ??
+		describeFilesLeftActivity(row.action, metadata);
 	return {
 		label: getActivityLabel(row.action),
 		summary,
 		icon: activityIcon(row.action),
-		deviceless: isModuleActivity(row.action) || row.action === UNSUBSCRIBE_ONE_CLICK_ACTION,
+		deviceless: isModuleActivity(row.action) || DEVICELESS.includes(row.action),
+		...(metadata.cleanUp ? { actorEmail: "Daily clean-up" } : {}),
 	};
 }

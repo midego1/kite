@@ -63,7 +63,7 @@ export function bulkItems(ids: string[], action: BulkAction, parentId?: string |
 
 /**
  * Deletes items forever. When the storage does not delete a file, `confirmLeaving` is asked with the server's words
- * whether to go on and leave it there; null when the answer is no.
+ * whether to go on and leave it there; null when the answer is no. The files it did delete are gone either way.
  */
 export async function deleteItemsForever(
 	ids: string[],

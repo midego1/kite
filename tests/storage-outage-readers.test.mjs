@@ -450,7 +450,7 @@ test("the sender recheck waits while the default store, which holds synced mail,
 	assert.deepEqual(state(), { status: "done", scanned: 4 });
 });
 
-test("a read that works asks the store once, and a refused one three times", async (t) => {
+test("a read that works asks the store once, and one that fails three times at most", async (t) => {
 	const kite = await outageFixture(t, { runtime: "cloudflare" });
 	await receive(kite);
 	await kite.consume(kite.take(kite.waiting[0]));
@@ -462,6 +462,10 @@ test("a read that works asks the store once, and a refused one three times", asy
 	};
 	assert.deepEqual(await ask(), [200, 1]);
 	kite.objects.refuse(mail.key);
+	assert.deepEqual(await ask(), [500, 1], "archived says it all");
+	kite.objects.refuse(mail.key, { status: 500, code: "InternalError" });
+	assert.equal((await ask())[0], 500);
+	kite.objects.refuse(mail.key, { status: 403, code: "AccessDenied" });
 	assert.deepEqual(await ask(), [500, 3]);
 	kite.objects.refuse(mail.key, { status: 503, code: "SlowDown" });
 	assert.equal((await ask())[0], 503, "a store that wants fewer requests gets no further question");
@@ -483,7 +487,11 @@ test("mail delivered again is stored while its earlier copy is refused", async (
 	await receive(kite);
 	await kite.consume(kite.take(kite.waiting[0]));
 	const [{ key }] = kite.all("SELECT raw_r2_key AS key FROM messages");
-	kite.objects.refuse(key, { status: 403, code: "AccessDenied" });
+	// Archived: a lookup still works, so only the check of what was stored before fingerprints reads it.
+	kite.state.objects.get(`/mail/${key}`).metadata = kite.state.objects
+		.get(`/mail/${key}`)
+		.metadata.filter(([name]) => !/fingerprint/.test(name));
+	kite.objects.refuse(key, { status: 403, code: "InvalidObjectState", only: "GET" });
 	await receive(kite);
 	await kite.advance(MINUTE);
 	assert.equal(kite.all("SELECT id FROM messages").length, 2);
@@ -509,6 +517,7 @@ for (const runtime of ["node", "cloudflare"]) {
 					"SELECT actor_user_id AS actor, metadata FROM audit_logs WHERE action = 'drive.files_left_in_storage' ORDER BY rowid",
 				)
 				.map(({ actor, metadata }) => ({ actor, ...JSON.parse(metadata) }));
+		const listed = async (route, search = "") => (await kite.get(route, {}, search)).json();
 		const removeStore = () => app.deleteStore(kite.env, { id: "owner" }, "sto_mail");
 
 		const body = { action: "delete", ids: ["drv-chosen"] };
@@ -535,6 +544,25 @@ for (const runtime of ["node", "cloudflare"]) {
 				[null, "drive/drv-later"],
 			],
 		);
+		assert.deepEqual(noted()[1].uploads, [{ object: "drive/drv-upload", uploadId: "up" }], "to find its parts by");
+		for (const search of ["", "?action=drive.files_left_in_storage"]) {
+			const { auditLogs } = await listed(app.auditLogsRoute, search);
+			const left = auditLogs.filter(({ action }) => action === "drive.files_left_in_storage");
+			assert.deepEqual(left.map(({ metadata }) => JSON.parse(metadata).objects[0]).sort(), [
+				"drive/drv-chosen",
+				"drive/drv-later",
+				"drive/drv-upload",
+			]);
+		}
+		const activities = (await listed(app.activityRoute)).activities.filter(
+			({ label }) => label === "Files left behind",
+		);
+		assert.deepEqual(activities.map(({ actorEmail }) => actorEmail).sort(), [
+			"Daily clean-up",
+			"Daily clean-up",
+			"owner@example.com",
+		]);
+		assert.match(activities[0].summary, /1 file may still be in the storage \(sto_mail\)/);
 		assert.equal((await removeStore()).ok, true);
 	});
 }
@@ -550,6 +578,42 @@ test("one Drive file the store refuses to delete does not keep the others", asyn
 		["drv-b"],
 	);
 	assert.ok(!kite.objects.has(keys[2]));
+});
+
+test("a delete the store stops halfway removes what it did delete, and the same request finishes it", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const trashedAt = Math.floor((Date.now() - DAY) / 1000);
+	const ids = ["drv-a", "drv-b", "drv-c"];
+	const keys = ids.map((id) => addDriveItem(kite, id, { trashedAt }));
+	addDriveItem(kite, "drv-folder", { folder: true, trashedAt });
+	addDriveItem(kite, "drv-inside", { parentId: "drv-folder" });
+	const items = () => kite.all("SELECT id FROM drive_items ORDER BY id").map(({ id }) => id);
+	kite.objects.refuse(keys[1], { status: 403, code: "AccessDenied", only: "DELETE" });
+	const body = { action: "delete", ids: [...ids, "drv-folder"] };
+	const refused = await kite.post(app.driveBulkRoute, body);
+	assert.equal(refused.status, 503);
+	assert.match(refused.body.error, /did not delete 1 file/);
+	assert.deepEqual(items(), ["drv-b", "drv-folder"], "nothing is listed that is gone from the storage");
+	assert.equal((await kite.post(app.driveBulkRoute, { ...body, leaveFiles: true })).status, 200);
+	assert.deepEqual(items(), []);
+	assert.equal((await kite.post(app.driveBulkRoute, body)).status, 404);
+});
+
+test("deleting forever passes over what someone else owns, as it does over what is gone", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const trashedAt = Math.floor((Date.now() - DAY) / 1000);
+	for (const id of ["drv-mine", "drv-theirs"]) addDriveItem(kite, id, { trashedAt });
+	kite.database.db.exec(`
+		INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES ('other', 'other@example.com', 'hash', 'Other', 'user', 1);
+		UPDATE drive_items SET owner_id = 'other' WHERE id = 'drv-theirs';
+	`);
+	const remove = (ids) => kite.post(app.driveBulkRoute, { action: "delete", ids, leaveFiles: true });
+	assert.equal((await remove(["drv-theirs"])).status, 404);
+	assert.deepEqual(await remove(["drv-mine", "drv-theirs"]), { status: 200, body: { count: 1 } });
+	assert.deepEqual(
+		kite.all("SELECT id FROM drive_items").map(({ id }) => id),
+		["drv-theirs"],
+	);
 });
 
 test("a mail is still read automatically when its storage goes away after delivery", async (t) => {

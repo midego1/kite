@@ -44,6 +44,8 @@ await build({
 			export { GET as driveAttachmentRoute } from "./src/app/api/drive/attachments/[id]/content/route.ts";
 			export { POST as driveSaveRoute } from "./src/app/api/drive/attachments/[id]/save/route.ts";
 			export { POST as driveBulkRoute } from "./src/app/api/drive/items/bulk/route.ts";
+			export { GET as auditLogsRoute } from "./src/app/api/audit-logs/route.ts";
+			export { GET as activityRoute } from "./src/app/api/activity/route.ts";
 			export { GET as publicDriveRoute } from "./src/app/api/public/drive/[token]/content/route.ts";
 			export { handleJmapRequest } from "./src/lib/jmap/handler.ts";
 			export { generateLinkToken, hashLinkToken } from "./src/lib/drive/link-utils.ts";
@@ -165,7 +167,7 @@ const breathe = () => new Promise((resolve) => setImmediate(() => setImmediate(r
  * "cloudflare"; Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
  *
  * `state.refused` names objects a healthy store refuses for good, by path (a function answers request by request); `state.outageFrom` the one whose request
- * starts an outage.
+ * starts an outage. `state.fault(method, path)` answers for any request with what it fails with, or null.
  */
 export async function outageFixture(t, { runtime = "node" } = {}) {
 	t.mock.timers.enable({ apis: ["Date"], now: START });
@@ -198,7 +200,7 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 			state.storeRequests += 1;
 			if (state.outageFrom === url.pathname) state.outage = "network";
 			if (state.outage) throw new TypeError("fetch failed: secret detail");
-			const refused = state.refused.get(url.pathname);
+			const refused = state.fault?.(init.method ?? "GET", url.pathname) ?? state.refused.get(url.pathname);
 			const refusal = typeof refused === "function" ? refused() : refused;
 			if (refusal === "network") throw new TypeError("fetch failed: secret detail");
 			if (refusal && !(refusal.only && refusal.only !== (init.method ?? "GET")))

@@ -20,19 +20,43 @@ export class StorageOutOfReachError extends Error {
 }
 
 /**
- * The store answers, but does not hand over this one object: archived by a rule of the bucket, encrypted with a key that
- * was disabled, a damaged file. Waiting does not help, so whoever reads it goes on without it and says so; it is never
- * taken for gone either, and nothing is deleted because of it.
+ * The quick rule, for work that has to end: reads of this object failed while the store still answered a lookup. That may
+ * be a lasting fault of the object, or a store that is half away; it is not certain which. A download, an export or a
+ * clean-up job goes on without the object and says so. It is never taken for gone, and nothing is deleted because of it.
+ *
+ * Work that can wait (a waiting or received mail, a request to the assistant, a restore) must not end on this one. It
+ * ends on `ObjectRefusedError` alone.
  */
-export class ObjectRefusedError extends Error {
+export class ObjectUnreadableError extends Error {
 	readonly code?: unknown;
 
 	constructor(cause: unknown) {
 		const code = (cause as { code?: unknown } | null)?.code;
 		super(`The file storage does not hand over this file${typeof code === "string" ? ` (${code})` : ""}.`, { cause });
-		this.name = "ObjectRefusedError";
+		this.name = "ObjectUnreadableError";
 		if (code !== undefined) this.code = code;
 	}
+}
+
+/**
+ * The certain rule, for work that can wait: the store said that it is this object (`isAnswerAboutObject`), so waiting does
+ * not help.
+ */
+export class ObjectRefusedError extends ObjectUnreadableError {
+	constructor(cause: unknown) {
+		super(cause);
+		this.name = "ObjectRefusedError";
+	}
+}
+
+/**
+ * Whether an error is the store's answer about the object itself: archived, or encrypted with a key that cannot be used.
+ * A bare 403, a 5xx or a lost connection never is, nor a key service that is only busy.
+ */
+function isAnswerAboutObject(error: unknown): boolean {
+	if (!(error instanceof AwsError)) return false;
+	if (error.code === "InvalidObjectState") return true;
+	return error.code.startsWith("KMS.") && !/Throttl|Limit|Internal|Timeout|Unavailable/i.test(error.code);
 }
 
 /** Statuses of a store that refuses for now: its keys, its load or its rate limit, never the object. */
@@ -46,7 +70,7 @@ const PASSING_R2_CODES = new Set(["10001", "10043", "10054", "10058"]);
  */
 export function isStoreUnreachable(error: unknown): boolean {
 	if (error instanceof StorageOutOfReachError) return true;
-	if (error instanceof ObjectRefusedError) return false;
+	if (error instanceof ObjectUnreadableError) return false;
 	if (error instanceof AwsError) return error.status < 400 || error.status >= 500 || PASSING_STATUSES.has(error.status);
 	if (!(error instanceof Error)) return false;
 	const r2Code = /\((\d{5})\)/.exec(error.message)?.[1];
@@ -93,19 +117,21 @@ async function answers(bucket: Pick<KiteBucket, "head">, key: string): Promise<b
 	}
 }
 
-/** A failure that needs no question to the store: already told apart, or an answer that is only ever about the store. */
+/** A failure that needs no question to the store: told apart already, or an answer that says itself what it is about. */
 function asToldFailure(error: unknown): unknown {
-	if (error instanceof StorageOutOfReachError || error instanceof ObjectRefusedError || isRangeAnswer(error))
+	if (error instanceof StorageOutOfReachError || error instanceof ObjectUnreadableError || isRangeAnswer(error))
 		return error;
-	const aboutTheStore = error instanceof AwsError && STORE_STATUSES.has(error.status);
-	return aboutTheStore ? new StorageOutOfReachError({ cause: error }) : null;
+	if (error instanceof AwsError && STORE_STATUSES.has(error.status))
+		return new StorageOutOfReachError({ cause: error });
+	return isAnswerAboutObject(error) ? new ObjectRefusedError(error) : null;
 }
 
 /**
- * Reads one object of one store, and tells what a failure is about. When the store itself does not answer either
- * (`answers`), it throws `StorageOutOfReachError`. When it does, the read is tried once more, for a connection that was
- * lost, and then throws `ObjectRefusedError`; a second failure that is no clear refusal asks the store again first, as
- * it may have gone away meanwhile. A read that works costs nothing extra; one that fails, three requests at most.
+ * Reads one object of one store, and tells what a failure is about. An answer about the object itself throws
+ * `ObjectRefusedError`. After any other failure one lookup asks whether the store answers at all (`answers`); if not, it
+ * throws `StorageOutOfReachError`. If it does, the read is tried once more, for a connection that was lost, and then
+ * throws `ObjectUnreadableError`; a second failure that is no clear 4xx asks the store again first, as it may have gone
+ * away meanwhile. A read that works costs nothing extra; one that fails, three further requests at most.
  */
 export async function reachObject<T>(
 	bucket: Pick<KiteBucket, "head">,
@@ -124,9 +150,9 @@ export async function reachObject<T>(
 	} catch (error) {
 		const told = asToldFailure(error);
 		if (told) throw told;
-		const refusal = error instanceof AwsError && error.status >= 400 && error.status < 500;
-		if (!refusal && !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
-		throw new ObjectRefusedError(error);
+		const denied = error instanceof AwsError && error.status >= 400 && error.status < 500;
+		if (!denied && !(await answers(bucket, key))) throw new StorageOutOfReachError({ cause: error });
+		throw new ObjectUnreadableError(error);
 	}
 }
 
@@ -159,9 +185,16 @@ export async function removeFromStore<T>(
 	return { left, error };
 }
 
-/** The failure that counts of a file no store had: an outage, as the file may be there, before any other. */
+/** How much a failure leaves open: whether the file is there (an outage), whether it can be read, or nothing. */
+function openness(error: unknown): number {
+	if (error instanceof StorageOutOfReachError) return 2;
+	return error instanceof ObjectRefusedError ? 0 : 1;
+}
+
+/** The failure that counts of a file no store had: the one that leaves the most open, so nobody gives up too early. */
 export function worstFailure(first: unknown, second: unknown): unknown {
-	return second instanceof StorageOutOfReachError ? second : (first ?? second);
+	if (!first || !second) return first ?? second;
+	return openness(second) > openness(first) ? second : first;
 }
 
 /** When a client may ask again; a store that did not resolve is looked up again every few seconds. */
@@ -170,13 +203,16 @@ const RETRY_AFTER_SECONDS = 30;
 /** An answer about storage that is out of reach is over soon, so no browser or cache may keep it. */
 export const OUT_OF_REACH_HEADERS = { "Retry-After": String(RETRY_AFTER_SECONDS), "Cache-Control": "no-store" };
 
-/** What a route says about a file it could not read: 503 to try again, 500 when that is no use; null for any other error. */
+/**
+ * What a route says about a file it could not read: 503 while the store does not answer, 500 when it answers without
+ * handing over the file; null for any other error.
+ */
 export function unreadableFileAnswer(
 	error: unknown,
 ): { status: 500 | 503; error: string; headers: Record<string, string> } | null {
 	if (error instanceof StorageOutOfReachError)
 		return { status: 503, error: error.message, headers: OUT_OF_REACH_HEADERS };
-	if (error instanceof ObjectRefusedError)
+	if (error instanceof ObjectUnreadableError)
 		return { status: 500, error: error.message, headers: { "Cache-Control": "no-store" } };
 	return null;
 }

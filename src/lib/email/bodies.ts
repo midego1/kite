@@ -5,7 +5,7 @@ import { messages } from "@/db/schema";
 import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { foundOrGone, ObjectRefusedError, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { foundOrGone, ObjectUnreadableError, reachObject, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { htmlBodyObjectKey, isHtmlBodyObjectKey, withoutDerivedText, type HtmlBodyOffload } from "./bodies-utils";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -38,7 +38,7 @@ export type LoadBodiesOptions = {
 	 * Throw `MessageBodyUnavailableError` while the store that may hold the object is out of reach, instead of showing
 	 * the text body, for a reader whose output is kept (the mbox export). An object that is gone (a restore without the
 	 * bucket) still shows the text body, since waiting does not bring it back. One the store does not hand over shows it
-	 * only to a reader with `onTextOnly`, which says so; for any other it throws `ObjectRefusedError`.
+	 * only to a reader with `onTextOnly`, which says so; for any other it throws `ObjectUnreadableError`.
 	 */
 	strict?: boolean;
 	/** Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`. */
@@ -97,7 +97,7 @@ async function readBody(
 		return html === null ? "gone" : { html };
 	} catch (error) {
 		logger.warn("bodies.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
-		const refused = error instanceof ObjectRefusedError;
+		const refused = error instanceof ObjectUnreadableError;
 		if (!strict || (refused && onTextOnly)) return "unreadable";
 		if (refused) throw error;
 		throw new MessageBodyUnavailableError(id, { cause: error });

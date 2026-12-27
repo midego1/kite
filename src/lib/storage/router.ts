@@ -8,7 +8,7 @@ type MultipartOptions = Parameters<NonNullable<KiteBucket["createMultipartUpload
 
 /**
  * The first store in the chain that has the object; a failing store is skipped unless no later one has it. One that
- * could not be reached throws `StorageOutOfReachError` and one that refuses only this object `ObjectRefusedError`, so
+ * could not be reached throws `StorageOutOfReachError` and one that answers but does not hand over this object `ObjectUnreadableError`, so
  * readers tell both from a file that is gone (`reachObject`).
  */
 async function firstHit<T>(

@@ -145,7 +145,7 @@ export async function outageFixture(t, { settings = "" } = {}) {
 	cpSync(migrated, path);
 	const db = new lib.SqliteDatabase(path);
 	const stores = { mail: new Map(), backups: new Map() };
-	/** `down[name](now)`: the store's name does not resolve; `failing[name](key, method)`: the store answers 500. */
+	/** `down[name](now)`: the store's name does not resolve; `failing[name](key, method)`: the store answers 500, or what it returns. */
 	const down = { mail: () => false, backups: () => false };
 	const failing = { mail: () => false, backups: () => false };
 	/** `etags[name](bytes)`: what the store says of an object. */
@@ -174,8 +174,12 @@ export async function outageFixture(t, { settings = "" } = {}) {
 		const name = HOSTS[url.host];
 		assert.ok(name, `an unexpected request to ${url.host}`);
 		const key = url.pathname.split("/").slice(2).join("/");
-		if (failing[name](key, init?.method ?? "GET"))
-			return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
+		const failure = failing[name](key, init?.method ?? "GET");
+		if (failure === "network") throw new TypeError("fetch failed");
+		if (failure) {
+			const { status = 500, code = "InternalError" } = failure;
+			return new Response(`<Error><Code>${code}</Code></Error>`, { status });
+		}
 		if (init?.method === "PUT") writes.push(`${name}/${key}`);
 		if (init?.method !== "PUT" || !altering[name](key)) return answer(stores[name], url, init, etags[name]);
 		const sent = new Uint8Array(await new Response(init.body).arrayBuffer());

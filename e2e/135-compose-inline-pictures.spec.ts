@@ -191,8 +191,18 @@ test("a picture no file answers is neither shown as an empty box nor sent", asyn
 		expect(first.html).toContain("As you wrote:");
 		expect(first.html).not.toContain("<img");
 		expect(first.attachments).toEqual([]);
+	} finally {
+		await close();
+	}
+});
 
-		// Send pressed while the removal of a file is still on its way: the server has removed it, the text still names it.
+test("Send pressed while a removal is still on its way does not send the removed file's picture", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const { token, to, api, page, smtp, forward, popOut, send, close } = await sender(browser);
+	try {
+		// The server has removed the file, the text on screen still names it.
 		const racing = `Racing ${token}`;
 		await deliverInbound(api, {
 			from: "Noor <noor@example.org>",
@@ -217,11 +227,11 @@ test("a picture no file answers is neither shown as an empty box nor sent", asyn
 		await popup.getByRole("button", { name: "Remove logo.png" }).click();
 		await expect.poll(() => removed).toBe(true);
 		await send(popup);
-		const second = await sentMessage(smtp, 1);
+		const sent = await sentMessage(smtp, 0);
 		answer();
-		expect(second.html).toContain("Our logo:");
-		expect(second.html).not.toContain("<img");
-		expect(second.attachments).toEqual([]);
+		expect(sent.html).toContain("Our logo:");
+		expect(sent.html).not.toContain("<img");
+		expect(sent.attachments).toEqual([]);
 	} finally {
 		await close();
 	}

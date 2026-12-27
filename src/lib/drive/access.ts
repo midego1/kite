@@ -5,6 +5,7 @@ import { driveItems, driveShares } from "@/db/schema/drive";
 import { createLogger } from "@/lib/logger.mjs";
 import { auditLogInserts } from "@/lib/mailboxes/audit";
 import { DEFAULT_STORE_ID } from "@/lib/storage";
+import { DELETE_TIMEOUT_MS } from "@/lib/storage/delete-objects";
 import { deleteFromBucket } from "@/lib/storage/s3-bucket";
 import { removeFromStore, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { KiteBucket } from "@/lib/storage/types";
@@ -231,8 +232,9 @@ function unfinishedUploads(files: DriveRow[]) {
 }
 
 /**
- * Writes down the objects that stay in their store once their rows are gone, because after that nothing else names them. An administrator finds them under Activity and can delete them at the provider; an unfinished upload has
- * no object yet, so its parts are found by its upload id.
+ * Writes down the objects that stay in their store once their rows are gone, because after that nothing else names them.
+ * An administrator finds them under Activity and can delete them at the provider; an unfinished upload has no object
+ * yet, so its parts are found by its upload id.
  */
 function leftFilesNotes(db: AppDatabase, files: DriveRow[], actorUserId: string | null) {
 	const byStore = Map.groupBy(files, (file) => file.storeId ?? DEFAULT_STORE_ID);
@@ -296,7 +298,7 @@ async function deleteFrom(bucket: KiteBucket, files: DriveRow[], onDeleted: (key
 			await abortMultipart(bucket.resumeMultipartUpload(file.objectKey!, file.uploadId));
 	await runInChunks(
 		files.map((file) => file.objectKey!),
-		(chunk) => deleteFromBucket(bucket, chunk, { onDeleted }),
+		(chunk) => deleteFromBucket(bucket, chunk, { timeoutMs: DELETE_TIMEOUT_MS, onDeleted }),
 		500,
 	);
 }

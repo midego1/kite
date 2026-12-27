@@ -164,6 +164,8 @@ pub const BODY_BATCH: usize = 50;
 const BODIES_LATER: Duration = Duration::from_secs(10 * 60);
 /// The method error that asks to try again later (RFC 8620, section 3.6.2).
 const SERVER_UNAVAILABLE: &str = "serverUnavailable";
+/// How often one batch is split to find the bodies that are to be had beside those Kite cannot hand over now.
+const BODY_SPLITS: usize = 16;
 /// The offline window, per list: this many messages or this many days, whichever holds more.
 pub const OFFLINE_MESSAGES: i64 = 5_000;
 pub const OFFLINE_DAYS: i64 = 90;
@@ -592,6 +594,8 @@ pub struct Engine {
 	body_timeouts: HashSet<String>,
 	/// When the bodies Kite could not hand over just now are asked for again ([`BODIES_LATER`]); none while none wait.
 	bodies_later_at: Option<Instant>,
+	/// Bodies left for later are being asked for again: an open conversation shows their preview, so it hears of them.
+	late_bodies: bool,
 	opened: VecDeque<i64>,
 	remote_images: VecDeque<i64>,
 	/// The search the server is to be asked.
@@ -679,6 +683,7 @@ impl Engine {
 			body_timeouts: HashSet::new(),
 			// Bodies left for later by a run of the app before this one are asked for again at once.
 			bodies_later_at: Some(Instant::now()),
+			late_bodies: false,
 			opened: VecDeque::new(),
 			remote_images: VecDeque::new(),
 			search: None,
@@ -932,7 +937,7 @@ impl Engine {
 		}
 		if self.bodies_later_at.is_some_and(|at| at <= Instant::now()) {
 			self.bodies_later_at = None;
-			self.store.retry_later_bodies()?;
+			self.late_bodies = self.store.retry_later_bodies()? > 0;
 		}
 		let waiting = self.store.messages_without_body_sized(BODY_BATCH as i64)?;
 		if !waiting.is_empty() {
@@ -947,9 +952,17 @@ impl Engine {
 				})
 				.map(|(_, (id, _))| id)
 				.collect();
-			self.fetch_bodies(&ids)?;
+			// Once some were left for later, a batch in the background waits whole instead of being split again.
+			let splits = if self.bodies_later_at.is_none() { BODY_SPLITS } else { 0 };
+			let fetched = self.fetch_bodies(&ids, splits);
+			// Also when a later part of the batch failed: what came before it is stored.
+			if self.late_bodies {
+				(self.notify)(SyncEvent::Changed);
+			}
+			fetched?;
 			return Ok(true);
 		}
+		self.late_bodies = false;
 		Ok(false)
 	}
 
@@ -958,7 +971,11 @@ impl Engine {
 	fn next_wake(&self) -> Instant {
 		let mut wake = self.next_poll;
 		if let (Some(at), false) = (self.bodies_later_at, self.paused) {
-			wake = wake.min(at);
+			// Only a moment still to come: one already due waits for the next step that reaches it, which without a
+			// connection is the next try to connect.
+			if at > Instant::now() {
+				wake = wake.min(at);
+			}
 		}
 		if self.mail_due || self.poll_due {
 			wake = wake.min(self.sync_at);
@@ -1845,10 +1862,10 @@ impl Engine {
 
 	/// Fetches the bodies of `ids` in batches. Answers the ids whose bodies arrived: the others were gone, too large,
 	/// timed out twice (marked unavailable) or not to be had just now (asked for again later).
-	fn fetch_bodies(&mut self, ids: &[String]) -> Outcome<HashSet<String>> {
+	fn fetch_bodies(&mut self, ids: &[String], mut splits: usize) -> Outcome<HashSet<String>> {
 		let mut arrived = HashSet::new();
 		for chunk in ids.chunks(BODY_BATCH) {
-			arrived.extend(self.fetch_body_batch(chunk)?);
+			arrived.extend(self.fetch_body_batch(chunk, &mut splits)?);
 		}
 		Ok(arrived)
 	}
@@ -1859,9 +1876,9 @@ impl Engine {
 	/// which fails the halves too, does not mark a whole batch).
 	///
 	/// Kite answers `serverUnavailable` while its mail storage cannot be reached, and leaves a body out that the
-	/// storage does not hand over: those are asked for again later, and the others are not held up. The first time a
-	/// batch is asked for in halves to find them; until [`BODIES_LATER`] has passed a whole batch waits at once.
-	fn fetch_body_batch(&mut self, ids: &[String]) -> Outcome<Vec<String>> {
+	/// storage does not hand over: those are asked for again later, and the others are not held up. To find them the
+	/// batch is asked for in halves, at most `splits` times; what is left then waits whole.
+	fn fetch_body_batch(&mut self, ids: &[String], splits: &mut usize) -> Outcome<Vec<String>> {
 		let warns = self.reads_auth_warnings();
 		let call = Call::new("Email/get", body_get_args(json!(ids), warns), "b");
 		let using: &[&str] = if warns { &[CORE, MAIL, KITE_APP] } else { &[CORE, MAIL] };
@@ -1869,8 +1886,8 @@ impl Engine {
 			Ok(answers) => answers,
 			Err(JmapError::Http(HttpError::TooLarge(_) | HttpError::Timeout(_))) if ids.len() > 1 => {
 				let (first, second) = ids.split_at(ids.len() / 2);
-				let mut arrived = self.fetch_body_batch(first)?;
-				arrived.extend(self.fetch_body_batch(second)?);
+				let mut arrived = self.fetch_body_batch(first, splits)?;
+				arrived.extend(self.fetch_body_batch(second, splits)?);
 				return Ok(arrived);
 			}
 			Err(JmapError::Http(HttpError::TooLarge(_))) => {
@@ -1888,10 +1905,11 @@ impl Engine {
 			Err(error) => return Err(error.into()),
 		};
 		if matches!(method_answer(&answers, "b", "Email/get")?, Err(kind) if kind == SERVER_UNAVAILABLE) {
-			if ids.len() > 1 && self.bodies_later_at.is_none() {
+			if ids.len() > 1 && *splits > 0 {
+				*splits -= 1;
 				let (first, second) = ids.split_at(ids.len() / 2);
-				let mut arrived = self.fetch_body_batch(first)?;
-				arrived.extend(self.fetch_body_batch(second)?);
+				let mut arrived = self.fetch_body_batch(first, splits)?;
+				arrived.extend(self.fetch_body_batch(second, splits)?);
 				return Ok(arrived);
 			}
 			self.leave_bodies_for_later(ids)?;
@@ -1926,7 +1944,7 @@ impl Engine {
 
 	fn open_conversation(&mut self, key: i64) -> Outcome<()> {
 		let ids = self.store.conversation_messages_without_body(&[key])?;
-		let arrived = if ids.is_empty() { HashSet::new() } else { self.fetch_bodies(&ids)? };
+		let arrived = if ids.is_empty() { HashSet::new() } else { self.fetch_bodies(&ids, BODY_SPLITS)? };
 		if self.reads_auth_warnings() {
 			// A body that arrived just now brought its warning; every other settled message is read again, also one
 			// whose body turned out unavailable in this same open (it has none yet).

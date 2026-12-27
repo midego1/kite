@@ -464,6 +464,9 @@ fn prepare(host: &ComposeHost, start: Start) -> Result<Option<Draft>, String> {
 				// Its quote would be empty: the command waits for the body (`commands::answered`).
 				return Err("the message's body is not downloaded yet".into());
 			}
+			if parent.later && kind == compose::Kind::Forward {
+				return Err("Kite cannot hand over this message just now; try again later".into());
+			}
 			let own = reply::own_addresses(&cache.conn).map_err(|error| error.to_string())?;
 			Ok(Some(reply::start(kind, &parent, &own, &mailbox, &address, now_ms)))
 		}

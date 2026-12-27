@@ -9,7 +9,7 @@ type MessageRow = typeof messages.$inferSelect;
 const BODY_PROPERTIES = new Set(["bodyStructure", "bodyValues", "textBody", "htmlBody"]);
 
 /**
- * The rows with what `properties` (null for all) need of their bodies, and the body sizes of rows read without them.
+ * The rows with what `properties` (null for all) need of their bodies, and the stored body sizes of rows without their HTML.
  *
  * An app may keep what it gets for good, so the text of a formatted mail is never answered in its place while its HTML
  * may still come. While the store is out of reach the method answers `serverUnavailable`, the error that asks to try
@@ -24,7 +24,7 @@ export async function withBodies(ctx: JmapContext, rows: MessageRow[], propertie
 	try {
 		const loaded = await loadBodiesForApps(ctx.env, rows);
 		const readable = loaded.rows.filter((row) => !loaded.unavailable.has(row.id));
-		if (readable.length || !rows.length) return { rows: readable, sizes: new Map<string, number>() };
+		if (readable.length || !rows.length) return { rows: readable, sizes: loaded.sizes };
 	} catch (error) {
 		if (!(error instanceof MessageBodyUnavailableError)) throw error;
 	}

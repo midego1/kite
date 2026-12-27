@@ -39,5 +39,5 @@ export async function trainingContent(env: CloudflareEnv, message: MessageRow) {
 	};
 	const prepared = prepareSpamContent(parsed);
 	const keys: ReputationKey[] = getReputationKeys(parsed, buildFingerprint(parsed, prepared));
-	return { tokens: tokenizeMessage(parsed, prepared), keys, partial };
+	return { tokens: tokenizeMessage(parsed, prepared), keys, partial, asRead: [] };
 }

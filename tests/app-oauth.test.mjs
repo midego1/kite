@@ -818,6 +818,8 @@ test("JMAP: a submitted draft is reported destroyed only once its row is gone", 
 			).json()
 		).methodResponses;
 	const quiet = t.mock.method(console, "error", () => {});
+	// Files the storage does not delete now are deleted later, so that is a warning.
+	const waiting = t.mock.method(console, "warn", () => {});
 
 	// The row could not be deleted: the send stands, and nothing tells the client the draft is gone.
 	draft("draft-kept");
@@ -846,7 +848,7 @@ test("JMAP: a submitted draft is reported destroyed only once its row is gone", 
 	assert.ok(gone[0][1].created?.s, JSON.stringify(gone));
 	assert.deepEqual(gone[1]?.[1]?.destroyed, ["draft-gone"]);
 	assert.equal(database.db.prepare("SELECT id FROM messages WHERE id = 'draft-gone'").get(), undefined);
-	assert.ok(quiet.mock.callCount() >= 2, "both failed cleanups are logged");
+	assert.ok(quiet.mock.callCount() >= 1 && waiting.mock.callCount() >= 1, "both failed cleanups are logged");
 });
 
 test("the JMAP scope rules: keys are never refused, apps only within their scopes and never into module methods", () => {

@@ -282,13 +282,20 @@ async function storeSentRaw(env: CloudflareEnv, messageId: string, key: string, 
 		.where(and(eq(messages.id, messageId), eq(messages.status, "queued")));
 }
 
-/** A send that certainly did not go out keeps no stored bytes. */
+/**
+ * A send that certainly did not go out keeps no stored bytes. The row names them until the store has deleted them, so a
+ * file that stays behind goes with the message later. It never hides why the send failed.
+ */
 async function dropSentRaw(env: CloudflareEnv, messageId: string, key: string): Promise<void> {
-	await getDb(env)
-		.update(messages)
-		.set({ rawR2Key: null })
-		.where(and(eq(messages.id, messageId), eq(messages.rawR2Key, key)));
-	await env.BUCKET.delete(key);
+	try {
+		await env.BUCKET.delete(key);
+		await getDb(env)
+			.update(messages)
+			.set({ rawR2Key: null })
+			.where(and(eq(messages.id, messageId), eq(messages.rawR2Key, key)));
+	} catch (error) {
+		log.warn("external.submit.drop_failed", { messageId, error });
+	}
 }
 
 /** Queues the Sent copy at the provider (spec §7.4); it never holds up or fails the send. */

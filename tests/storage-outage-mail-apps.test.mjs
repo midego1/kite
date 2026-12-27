@@ -167,6 +167,16 @@ for (const runtime of RUNTIMES) {
 			result.list.map((email) => email.bodyValues[email.textBody[0].partId].value),
 			["A long letter", "A long letter"],
 		);
+		// The size does not depend on what was asked with it, so a mail sent back with it is not refused.
+		const { result: sized } = await getBodies(kite, ["gone", "archived"], ["size", "textBody"]);
+		const { result: alone } = await getBodies(kite, ["gone", "archived"], ["size"]);
+		assert.deepEqual(
+			sized.list.map((email) => email.size),
+			alone.list.map((email) => email.size),
+		);
+		const seen = { "keywords/$seen": true, size: sized.list[0].size };
+		const { result: written } = await jmap(kite, "Email/set", { update: { gone: seen } });
+		assert.ok("gone" in written.updated, JSON.stringify(written));
 		const api = await list(kite);
 		assert.deepEqual([api.status, api.body.messages.map((row) => row.bodyUnavailable)], [200, [undefined, undefined]]);
 	});
@@ -233,10 +243,8 @@ for (const { runtime, outage, name } of SITUATIONS)
 			await kite.consume(again);
 			assert.deepEqual(learned(kite), settled, "delivered twice, it counts once");
 			assert.equal(await app.undoSpamReceipt(kite.env, "far", receiptId), "undone");
-			assert.ok(
-				learned(kite).every(({ spam, ham }) => spam === 0 && ham === 0),
-				"Undo takes all of it back",
-			);
+			assert.deepEqual(learned(kite), [], "Undo takes all of it back, with the rows learned later");
+			assert.deepEqual(kite.all("SELECT type, key FROM spam_reputation"), []);
 			assert.equal(spamRow(kite), undefined);
 		});
 	});
@@ -253,6 +261,33 @@ test("what a report still had to learn follows a changed mind, ends with an undo
 		assert.ok(learned(kite).every(({ spam }) => spam === 0));
 		assert.equal(learned(kite).find(({ token }) => /casino/.test(token)).ham, 1);
 	});
+	await t.test("changed at the moment the rest is learned", async (inner) => {
+		const kite = await fixture(inner);
+		addMail(kite, "far");
+		kite.setOutage("network");
+		await report(kite);
+		const rest = kite.waiting.splice(0).find(({ body }) => body.kind === "spam.learn_rest");
+		kite.setOutage(null);
+		await kite.advance(MINUTE);
+		// The rest is learned after the new report read what was trained and before it writes.
+		const batch = kite.env.DB.batch;
+		let raced = false;
+		kite.env.DB.batch = async function (...args) {
+			if (!raced) {
+				raced = true;
+				await kite.consume(structuredClone(rest));
+			}
+			return batch.apply(this, args);
+		};
+		await report(kite, "ham");
+		kite.env.DB.batch = batch;
+		assert.ok(raced);
+		assert.ok(
+			learned(kite).every(({ spam, ham }) => spam === 0 && ham === 1),
+			"every word moved, once",
+		);
+		assert.ok(learned(kite).some(({ token }) => /casino/.test(token)));
+	});
 	await t.test("undone", async (inner) => {
 		const kite = await fixture(inner);
 		addMail(kite, "far");
@@ -262,6 +297,25 @@ test("what a report still had to learn follows a changed mind, ends with an undo
 		kite.setOutage(null);
 		await kite.advance(HOUR);
 		assert.ok(learned(kite).every(({ spam, ham }) => spam === 0 && ham === 0));
+	});
+	await t.test("delivered twice at the same moment, with no room for more words", async (inner) => {
+		const kite = await fixture(inner);
+		addMail(kite, "far");
+		const words = Array.from({ length: 600 }, (_, index) => `word${index}`).join(" ");
+		kite.database.db.prepare("UPDATE messages SET text_body = ? WHERE id = 'far'").run(words);
+		kite.setOutage("network");
+		const { receiptId } = await report(kite);
+		const rest = kite.waiting.find(({ body }) => body.kind === "spam.learn_rest");
+		const twice = [structuredClone(rest), structuredClone(rest)];
+		kite.waiting.length = 0;
+		kite.setOutage(null);
+		await kite.advance(MINUTE);
+		await Promise.allSettled(twice.map((delivery) => kite.consume(delivery)));
+		await kite.advance(HOUR);
+		const prints = kite.all("SELECT spam_count AS spam FROM spam_reputation WHERE type = 'fingerprint'");
+		assert.ok(prints.length > 1 && prints.every(({ spam }) => spam === 1));
+		assert.equal(await app.undoSpamReceipt(kite.env, "far", receiptId), "undone");
+		assert.deepEqual(kite.all("SELECT type, key FROM spam_reputation"), []);
 	});
 	await t.test("a store that never comes back", async (inner) => {
 		const kite = await fixture(inner);

@@ -3,7 +3,7 @@ import { DEFAULT_STORE_ID, deleteTargets, unusableTargets } from "./config-utils
 import { objectClassOf } from "./object-classes-utils";
 import { deleteObjectLocations, lookupObjectLocations } from "./object-locations";
 import { removeFromStore } from "./out-of-reach";
-import { deleteFromBucket } from "./s3-bucket";
+import { deleteFromBucket, S3Bucket } from "./s3-bucket";
 import type { KiteBucket, ObjectClass, ObjectStore } from "./types";
 
 /** Bounds one request to a store that is not the binding, so a store that hangs cannot hold what asked for the delete. */
@@ -145,8 +145,12 @@ async function deleteWhatItCan(away: Map<string, number>, store: ObjectStore, ke
 		bucket,
 		keys,
 		(key) => key,
+		// An S3 store ends by itself at the deadline, so no delete goes on after the round, when the rows it was checked
+		// against may have changed. The binding takes all keys in one request.
 		(some, onDeleted) =>
-			request(() => deleteFromBucket(store.bucket, some, { timeoutMs: DELETE_TIMEOUT_MS, onDeleted })),
+			store.bucket instanceof S3Bucket
+				? store.bucket.delete(some, { timeoutMs: DELETE_TIMEOUT_MS, deadline, onDeleted })
+				: request(() => store.bucket.delete(some)),
 	);
 }
 

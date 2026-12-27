@@ -1292,9 +1292,58 @@ fn a_body_kite_cannot_hand_over_now_comes_later_and_holds_up_no_other() {
 		} else {
 			setup.engine.bodies_later_at = Some(Instant::now());
 		}
+		setup.events.lock().unwrap().clear();
 		run_until_idle(&mut setup.engine);
 		assert!(setup.engine.store().thread(t2).unwrap()[0].html.is_some(), "the whole mail");
+		let heard = if left_out { SyncEvent::BodiesReady(t2) } else { SyncEvent::Changed };
+		assert!(setup.events.lock().unwrap().contains(&heard), "an open conversation shows it");
 	}
+}
+
+#[test]
+fn an_opened_conversation_gets_the_bodies_beside_one_kite_cannot_hand_over() {
+	let mut setup = setup("bodies-beside", standard_mail());
+	setup.engine.step().unwrap();
+	let t1 = inbox(setup.engine.store(), None).into_iter().find(|row| row.thread_id == "t1").unwrap().key;
+	let ids = setup.engine.store().conversation_messages_without_body(&[t1]).unwrap();
+	assert!(ids.len() > 1);
+	let (shared, bad) = (setup.kite.clone(), ids[0].clone());
+	setup.transport.on(Method::Post, API, move |request: &Request| {
+		let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+		let call = &body["methodCalls"][0];
+		let asks = call[1]["fetchHTMLBodyValues"] == true
+			&& call[1]["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| *id == *bad));
+		let mut answered = shared.lock().unwrap().handle(&body);
+		if asks {
+			answered["methodResponses"][0] = json!(["error", { "type": "serverUnavailable" }, call[2]]);
+		}
+		Ok(answer(200, answered))
+	});
+	// Another body was set aside a moment ago, so batches in the background are not split now.
+	setup.engine.bodies_later_at = Some(Instant::now() + BODIES_LATER);
+	setup.engine.open_conversation(t1).unwrap();
+	assert_eq!(setup.engine.store().conversation_messages_without_body(&[t1]).unwrap(), [ids[0].clone()]);
+}
+
+#[test]
+fn bodies_due_do_not_wake_an_engine_without_a_connection() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	let mut setup = setup("bodies-offline", standard_mail());
+	let connects = Arc::new(AtomicUsize::new(0));
+	let seen = connects.clone();
+	setup.transport.on(Method::Get, "https://kite.example/jmap/session", move |_| {
+		seen.fetch_add(1, Ordering::Relaxed);
+		Ok(answer(503, json!({})))
+	});
+	assert!(setup.engine.bodies_later_at.is_some(), "a start asks for what an earlier run left");
+	let (sender, receiver) = std::sync::mpsc::channel();
+	let stop = std::thread::spawn(move || {
+		std::thread::sleep(Duration::from_secs(1));
+		let _ = sender.send(SyncCommand::Shutdown);
+	});
+	setup.engine.run(&receiver);
+	stop.join().unwrap();
+	assert_eq!(connects.load(Ordering::Relaxed), 1, "the next try waits for the backoff");
 }
 
 #[test]

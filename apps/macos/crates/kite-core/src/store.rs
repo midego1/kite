@@ -305,6 +305,7 @@ impl Store {
 					None => row.get(12)?,
 				},
 				body_fetched: row.get::<_, i64>(13)? != 0,
+				body_later: row.get::<_, i64>(13)? == 3,
 				sender_warning: crate::sender_warning::SenderWarning::from_stored(
 					row.get::<_, Option<String>>(14)?.as_deref(),
 				),

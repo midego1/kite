@@ -94,14 +94,14 @@ test("My Drive: a folder, an upload, preview, rename, move, trash, restore and d
 			const body = route.request().postDataJSON() as { leaveFiles?: boolean };
 			asked.push(body.leaveFiles ?? false);
 			if (body.leaveFiles) return route.continue();
-			const error = "The file storage did not delete 1 file. Try again in a moment.";
+			const error = "The file storage did not delete 1 file, so nothing was deleted from Drive. Try again in a moment.";
 			return route.fulfill({ status: 503, json: { error, code: "FILES_NOT_DELETED" } });
 		});
 		const dialog = page.getByRole("alertdialog");
 		const anyway = page.getByRole("alertdialog", { name: "Delete anyway?" });
 		await rowAction(page, "renamed.txt", "Delete forever");
 		await dialog.getByRole("button", { name: "Delete forever" }).click();
-		await expect(anyway).toContainText("did not delete 1 file");
+		await expect(anyway).toContainText("did not delete 1 file, so nothing was deleted from Drive");
 		await anyway.getByRole("button", { name: "Cancel" }).click();
 		await expect(anyway).toHaveCount(0);
 		await expect(row(page, "renamed.txt")).toBeVisible();

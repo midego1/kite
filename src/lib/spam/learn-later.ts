@@ -4,6 +4,7 @@ import { messages, spamFeedback } from "@/db/schema";
 import { nextRoundDelaySeconds, SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { learnRestMessage, type LearnRestMessage } from "./learn-later-utils";
+import { findMissingRows, rowsCreatedLater } from "./report-receipts";
 import { trainingContent } from "./training-content";
 import { trainingStatements } from "./training";
 import type { ReputationKey } from "./types";
@@ -23,7 +24,7 @@ export async function learnRestLater(env: CloudflareEnv, messageId: string): Pro
 /**
  * Adds what the report did not learn yet, under the classification that stands now. The first statement fails the
  * batch when the report was changed or undone meanwhile, and the feedback row lists every word that was counted, so
- * running this twice adds nothing and an undo takes all of it back. True while the HTML still cannot be read.
+ * running this twice adds nothing and an undo takes all of it back, with the rows this creates. True while the HTML still cannot be read.
  */
 async function learnRest(env: CloudflareEnv, messageId: string): Promise<boolean> {
 	const db = getDb(env);
@@ -38,14 +39,16 @@ async function learnRest(env: CloudflareEnv, messageId: string): Promise<boolean
 	const keys = content.keys.filter((item) => !knownKeys.some((old) => old.type === item.type && old.key === item.key));
 	if (!tokens.length && !keys.length) return false;
 	const now = Math.floor(Date.now() / 1000);
+	const missing = await findMissingRows(env, feedback.mailboxId, tokens, keys);
 	await env.DB.batch([
 		env.DB.prepare(
-			"SELECT json(CASE WHEN EXISTS (SELECT 1 FROM spam_feedback WHERE message_id = ? AND classification = ? AND training_tokens = ?) THEN '{}' ELSE 'refused' END)",
-		).bind(messageId, feedback.classification, feedback.trainingTokens),
+			"SELECT json(CASE WHEN EXISTS (SELECT 1 FROM spam_feedback WHERE message_id = ? AND classification = ? AND training_tokens = ? AND reputation_keys = ?) THEN '{}' ELSE 'refused' END)",
+		).bind(messageId, feedback.classification, feedback.trainingTokens, feedback.reputationKeys),
 		...trainingStatements(env, feedback.mailboxId, tokens, keys, feedback.classification, 1, now),
 		env.DB.prepare(
 			"UPDATE spam_feedback SET training_tokens = ?, reputation_keys = ?, updated_at = ? WHERE message_id = ?",
 		).bind(JSON.stringify([...knownTokens, ...tokens]), JSON.stringify([...knownKeys, ...keys]), now, messageId),
+		...(await rowsCreatedLater(env, messageId, missing)),
 	]);
 	return false;
 }

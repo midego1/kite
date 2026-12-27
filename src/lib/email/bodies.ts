@@ -49,9 +49,9 @@ export type LoadBodiesOptions = {
 	strict?: boolean;
 	/**
 	 * Called with the id of each row that shows its text body, and why, so a kept output can say so. Needs `strict`.
-	 * `lasting` is false when reading it again later may work.
+	 * `lasting` is false when reading it again later may work. `storedSize` is the bytes of both bodies when it was stored.
 	 */
-	onTextOnly?: (id: string, why: TextOnlyReason, lasting: boolean) => void;
+	onTextOnly?: (id: string, why: TextOnlyReason, lasting: boolean, storedSize: number | null) => void;
 	/**
 	 * `offloadedMessageIds` of the rows, when the caller read it next to the rows themselves instead of after them.
 	 * Only ids among the rows that still have no HTML body are read.
@@ -119,17 +119,22 @@ async function readBody(
 }
 
 /** The HTML bodies of `ids` by message id, a few object reads at a time; the first that fails a `strict` read ends it. */
-async function readBodies(env: CloudflareEnv, ids: string[], options: LoadBodiesOptions): Promise<Map<string, string>> {
+async function readBodies(
+	env: CloudflareEnv,
+	stored: { id: string; size: number | null }[],
+	options: LoadBodiesOptions,
+): Promise<Map<string, string>> {
 	const html = new Map<string, string>();
-	const queue = [...ids];
+	const queue = [...stored];
 	const worker = async () => {
-		for (let id = queue.shift(); id; id = queue.shift()) {
+		for (let next = queue.shift(); next; next = queue.shift()) {
+			const { id, size } = next;
 			const body = await readBody(env, id, options).catch((error: unknown) => {
 				queue.length = 0;
 				throw error;
 			});
 			if ("html" in body) html.set(id, body.html);
-			else if (options.strict) options.onTextOnly?.(id, body.why, body.lasting);
+			else if (options.strict) options.onTextOnly?.(id, body.why, body.lasting, size);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(BODY_READ_CONCURRENCY, queue.length) }, worker));
@@ -150,14 +155,14 @@ export async function loadMessageBodies<T extends BodyRow>(
 	const candidates = rows.filter((row) => row.htmlBody === null && !(options.textFirst && row.textBody));
 	if (candidates.length === 0) return rows;
 	const known = options.offloaded ? new Set(options.offloaded) : null;
-	const ids = known
-		? candidates.filter((row) => known.has(row.id)).map((row) => row.id)
-		: await offloadedMessageIds(
+	const stored = known
+		? candidates.filter((row) => known.has(row.id)).map((row) => ({ id: row.id, size: null }))
+		: await offloadedBodies(
 				env,
 				candidates.map((row) => row.id),
 			);
-	if (ids.length === 0) return rows;
-	const html = await readBodies(env, ids, options);
+	if (stored.length === 0) return rows;
+	const html = await readBodies(env, stored, options);
 	return rows.map((row) => {
 		const body = row.htmlBody === null ? html.get(row.id) : undefined;
 		return body === undefined ? row : withoutDerivedText({ ...row, htmlBody: body }, body);
@@ -168,20 +173,23 @@ export async function loadMessageBodies<T extends BodyRow>(
  * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API): the text of a formatted message is never
  * passed off as the whole message while its HTML may still come. An outage throws `MessageBodyUnavailableError`. A store
  * that answers but does not hand over some bodies says so per message, in `unavailable`, so that one does not hold up
- * the others. A body that is gone, or archived, shows its text.
+ * the others. A body that is gone, or archived, shows its text; `sizes` has the size of each such message as stored, so
+ * it does not depend on what was read.
  */
 export async function loadBodiesForApps<T extends BodyRow>(
 	env: CloudflareEnv,
 	rows: T[],
-): Promise<{ rows: T[]; unavailable: ReadonlySet<string> }> {
+): Promise<{ rows: T[]; unavailable: ReadonlySet<string>; sizes: Map<string, number> }> {
 	const unavailable = new Set<string>();
+	const sizes = new Map<string, number>();
 	const loaded = await loadMessageBodies(env, rows, {
 		strict: true,
-		onTextOnly: (id, _why, lasting) => {
+		onTextOnly: (id, _why, lasting, storedSize) => {
 			if (!lasting) unavailable.add(id);
+			if (storedSize !== null) sizes.set(id, storedSize);
 		},
 	});
-	return { rows: loaded, unavailable };
+	return { rows: loaded, unavailable, sizes };
 }
 
 /** The bytes of both bodies of the rows whose HTML is in the Mail store, by message id, without reading it. */

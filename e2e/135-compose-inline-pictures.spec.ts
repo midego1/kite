@@ -282,7 +282,7 @@ async function draftFromAnotherApp(
 	api: APIRequestContext,
 	token: string,
 	subject: string,
-	{ localPart = "support", reference = `room@${token}` } = {},
+	{ localPart = "support", reference = `room@${token}`, after = "" } = {},
 ): Promise<string> {
 	await confirmIdentity(api);
 	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
@@ -333,7 +333,7 @@ async function draftFromAnotherApp(
 				},
 				bodyValues: {
 					"1": {
-						value: `<div>The room:</div><div><img src="cid:${reference}" alt="Room" width="40" height="40"></div>`,
+						value: `<div>The room:</div><div><img src="cid:${reference}" alt="Room" width="40" height="40"></div>${after}`,
 					},
 				},
 			},
@@ -405,6 +405,8 @@ test("a draft from another app keeps a picture it names in capitals, through sav
 		const id = await draftFromAnotherApp(api, token, `Capitals ${token}`, {
 			localPart: to.split("@")[0],
 			reference,
+			// A picture that is not drawn has no size: with text after it, Select all reaches past it.
+			after: "<div>Noor</div>",
 		});
 		const saved = page.waitForResponse(
 			(response) => response.request().method() === "PATCH" && response.url().endsWith(`/api/drafts/${id}`),

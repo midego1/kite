@@ -3,7 +3,6 @@ import { agentDraftMetadata, messages } from "@/db/schema";
 import { sendEmail } from "@/lib/email/send";
 import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
-import { withoutUnansweredPictures } from "@/lib/email/inline-picture-utils";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { listSendIdentities } from "@/lib/external-accounts/identities";
 import { jmapSendsAsConnected } from "./app-scope-utils";
@@ -165,8 +164,7 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 					bcc: draft.bccAddr ?? undefined,
 					subject: draft.subject ?? "(no subject)",
 					text: draft.textBody ?? undefined,
-					// A draft saved in the web composer can name a picture it does not hold.
-					html: draft.htmlBody ? withoutUnansweredPictures(draft.htmlBody, attachments) : undefined,
+					html: draft.htmlBody ?? undefined,
 					inReplyTo: draft.inReplyTo,
 					references: draft.references,
 					threadId: draft.threadId,

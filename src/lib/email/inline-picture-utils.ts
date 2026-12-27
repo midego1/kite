@@ -71,22 +71,41 @@ function referencedId(value: string, known: { has: (id: string) => boolean }): s
 	return undefined;
 }
 
-/**
- * The HTML without the `<img>`s whose `cid:` reference no file of the message answers: they would arrive as broken
- * pictures. Such a reference comes from a forwarded mail that quoted a picture without carrying it, or from a file
- * removed while the message was on its way. A file that cannot be read now is not among these: loading the files
- * refuses the send first. Everything else stays byte for byte.
- */
-export function withoutUnansweredPictures(html: string, files: Pick<AttachmentContent, "contentId">[]): string {
-	const known = new Set(files.map(fileContentId));
+/** The HTML without the `<img>`s with a `cid:` reference that `drop` picks. Everything else stays byte for byte. */
+function withoutImages(html: string, drop: (value: string) => boolean): string {
 	let result = "";
 	let copied = 0;
 	for (const { start, end, src } of imagesOf(html)) {
-		if (!src || !cidUrlIds(src.value).length || referencedId(src.value, known) !== undefined) continue;
+		if (!src || !cidUrlIds(src.value).length || !drop(src.value)) continue;
 		result += html.slice(copied, start);
 		copied = end;
 	}
 	return result + html.slice(copied);
+}
+
+/**
+ * The HTML without the pictures no file of the message answers: they would arrive as broken pictures. Such a reference
+ * comes from a forwarded mail that quoted a picture without carrying it, or from a file removed while the message was
+ * on its way. A file that cannot be read now is not among these: loading the files refuses the send first. For HTML
+ * Kite's composer wrote; a mail app's own draft is submitted as it is.
+ */
+export function withoutUnansweredPictures(html: string, files: Pick<AttachmentContent, "contentId">[]): string {
+	const known = new Set(files.map(fileContentId));
+	return withoutImages(html, (value) => referencedId(value, known) === undefined);
+}
+
+/** The HTML without the pictures of a removed file that none of the remaining files answers. */
+export function withoutRemovedPictures(
+	html: string,
+	removed: Pick<AttachmentContent, "contentId">,
+	remaining: Pick<AttachmentContent, "contentId">[],
+): string {
+	const gone = new Set([fileContentId(removed)]);
+	const known = new Set(remaining.map(fileContentId));
+	return withoutImages(
+		html,
+		(value) => referencedId(value, gone) !== undefined && referencedId(value, known) === undefined,
+	);
 }
 
 /**

@@ -417,22 +417,104 @@ test("the whole email sent back with a new keyword, a flag, a move and a snooze 
 	assert.equal(row().snoozed_until, until.getTime() / 1000);
 });
 
-test("submitting a draft leaves out a picture no file of it answers", async (t) => {
-	const { call, member, create } = await fixture(t);
+/** A message another app uploads to import: its HTML, then the parts beside it. */
+const mime = (html, parts, type = "multipart/related") =>
+	[
+		"From: Member <member@example.com>",
+		"To: recipient@example.net",
+		"Subject: Imported",
+		"MIME-Version: 1.0",
+		`Content-Type: ${type}; boundary="r"`,
+		"",
+		"--r",
+		"Content-Type: text/html; charset=utf-8",
+		"",
+		html,
+		...parts.flatMap((part) => ["--r", ...part]),
+		"--r--",
+		"",
+	].join("\r\n");
+const image = (...headers) => [
+	"Content-Type: image/png",
+	...headers,
+	"Content-Transfer-Encoding: base64",
+	"",
+	btoa("png"),
+];
+const picture = (contentId) => image(`Content-ID: ${contentId}`, 'Content-Disposition: inline; filename="p.png"');
+
+/** A message with its own picture, to attach to another. */
+const ATTACHED = mime("<p>Inside</p>", [picture("<in@x>")])
+	.replace('boundary="r"', 'boundary="in"')
+	.replaceAll("--r", "--in");
+
+/** Drafts another app wrote: by `Email/set` (`cid` of the one file beside the HTML) or by `Email/import` (`raw`). */
+const OWN_DRAFTS = [
+	["the Content-ID in capitals", { html: '<img src="cid:PLAN@x">', cid: "plan@x" }],
+	["only the domain in capitals", { html: '<img src="cid:plan@X">', cid: "plan@x" }],
+	["an import in capitals", { raw: mime('<img src="cid:LOGO@x">', [picture("<logo@x>")]) }],
+	["a srcset that names the file", { html: '<img src="cid:gone@x" srcset="cid:plan@x 1x">', cid: "plan@x" }],
+	[
+		"a picture source that names the file",
+		{ html: '<picture><source srcset="cid:plan@x"><img src="cid:gone@x"></picture>', cid: "plan@x" },
+	],
+	["angle brackets in the reference", { html: '<img src="cid:<plan@x>">', cid: "plan@x" }],
+	["encoded angle brackets", { html: '<img src="cid:%3Cplan@x%3E">', cid: "plan@x" }],
+	["a percent sign in the file's Content-ID", { html: '<img src="cid:plan@x">', cid: "plan%40x" }],
+	["a comment after the Content-ID", { raw: mime('<img src="cid:logo@x">', [picture("<logo@x> (Logo)")]) }],
+	["a file named by its file name", { html: '<img src="cid:p.png">' }],
+	[
+		"a part with only a Content-Location",
+		{ raw: mime('<img src="cid:logo.png">', [image("Content-Location: logo.png")]) },
+	],
+	[
+		"a picture inside an attached message",
+		{ raw: mime('<img src="cid:in@x">', [["Content-Type: message/rfc822", "", ATTACHED]], "multipart/mixed") },
+	],
+	[
+		"a signed message",
+		{
+			raw: mime(
+				'<p>Signed</p><img src="cid:gone@x">',
+				[["Content-Type: application/pgp-signature", "", "-----BEGIN PGP SIGNATURE-----"]],
+				'multipart/signed; protocol="application/pgp-signature"',
+			),
+		},
+	],
+];
+
+test("a draft another app wrote is submitted with its HTML exactly, whatever its pictures name", async (t) => {
+	const { call, member, create, database } = await fixture(t);
 	const sent = [];
 	t.mock.method(globalThis, "fetch", async (url, init) => {
 		sent.push(JSON.parse(init.body));
 		return Response.json({ id: `resend-${sent.length}` });
 	});
-	// A forward saved in the web composer keeps the reference of a picture the original quoted without its file.
-	const result = await create({
-		htmlBody: [{ partId: "t", type: "text/html" }],
-		bodyValues: { t: { value: '<p>Forwarded</p><img src="cid:orphan@gone">' } },
-	});
-	const submitted = await call(member, "EmailSubmission/set", {
-		create: { s: { emailId: result.created.d.id, identityId: "mbx-member~member@example.com" } },
-	});
+	const upload = await lib.storeUpload(member, bytes("png"), "image/png", "p.png");
+	const written = async ({ html, cid, raw }) => {
+		if (!raw) {
+			const file = { blobId: upload.blobId, type: "image/png", name: "p.png", cid, disposition: "inline" };
+			const body = { htmlBody: [{ partId: "t", type: "text/html" }], bodyValues: { t: { value: html } } };
+			const result = await create({ ...body, attachments: [file] });
+			assert.deepEqual(result.notCreated, {});
+			return result.created.d.id;
+		}
+		const { blobId } = await lib.storeUpload(member, bytes(raw), "message/rfc822", "mail.eml");
+		const emails = { i: { blobId, mailboxIds: { "mbx-member~drafts": true } } };
+		const result = await call(member, "Email/import", { emails });
+		assert.deepEqual(result.notCreated, {});
+		return result.created.i.id;
+	};
 
-	assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
-	assert.equal(sent.at(-1).html, "<p>Forwarded</p>");
+	for (const [name, source] of OWN_DRAFTS)
+		await t.test(name, async () => {
+			const id = await written(source);
+			const { html } = database.db.prepare("SELECT html_body AS html FROM messages WHERE id = ?").get(id);
+			assert.match(html, /<img /);
+			const submitted = await call(member, "EmailSubmission/set", {
+				create: { s: { emailId: id, identityId: "mbx-member~member@example.com" } },
+			});
+			assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
+			assert.equal(sent.at(-1).html, html);
+		});
 });

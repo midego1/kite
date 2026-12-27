@@ -5,9 +5,10 @@ import { bundleModules } from "./support/modules-bundle.mjs";
 
 /** What the files of a draft are in the mail that goes out. */
 // The rules on their own, with a source map: they are in the coverage gate.
-const { settleInlineFiles, withLinkedPictures } = await bundleModules("kite-inline-picture-rules-", [
-	["settleInlineFiles, withLinkedPictures", "src/lib/email/inline-picture-utils.ts"],
-]);
+const { settleInlineFiles, withLinkedPictures, withoutRemovedPictures } = await bundleModules(
+	"kite-inline-picture-rules-",
+	[["settleInlineFiles, withLinkedPictures, withoutRemovedPictures", "src/lib/email/inline-picture-utils.ts"]],
+);
 const { buildMimeMessage, prepareCloudflareAttachments } = await bundleModules(
 	"kite-inline-picture-send-",
 	[
@@ -44,6 +45,18 @@ test("a file the text shows goes inline with its Content-ID, every other one as 
 			["attachment", null],
 		],
 	);
+});
+
+test("a removed file takes only the pictures it alone answered", () => {
+	const html = '<img src="cid:plan@x"><img src="cid:logo@x"><img src="cid:orphan@gone">';
+
+	assert.equal(
+		withoutRemovedPictures(html, { contentId: "<plan@x>" }, [{ contentId: "logo@x" }]),
+		'<img src="cid:logo@x"><img src="cid:orphan@gone">',
+	);
+	// A second file with the same Content-ID still answers, and a file without one had no picture.
+	assert.equal(withoutRemovedPictures(html, { contentId: "plan@x" }, [{ contentId: "plan@x" }]), html);
+	assert.equal(withoutRemovedPictures(html, { contentId: null }, []), html);
 });
 
 test("a picture no file answers is not sent, and nothing else of the HTML changes", () => {

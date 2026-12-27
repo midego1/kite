@@ -11,6 +11,7 @@ import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
 import { insertWithAttachmentsOf } from "@/lib/email/message-files";
 import { storedFileRefusal } from "@/lib/email/missing-attachment";
+import { withoutUnansweredPictures } from "@/lib/email/inline-picture-utils";
 import type { AttachmentMetadata } from "@/lib/email/attachment-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
@@ -54,6 +55,19 @@ async function readableForwardSource(db: AppDatabase, user: SessionUser, message
 	if (!source?.mailboxId || isHiddenDraft(source, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, source.mailboxId);
 	return access?.canRead ? source.id : null;
+}
+
+/**
+ * A forwarded quote can name a picture the original did not carry, or whose file is no longer stored. The new draft does
+ * not keep it: a mail app that submits the draft sends its HTML as it is.
+ */
+async function dropUnansweredPictures(db: AppDatabase, draftId: string, html: string, files: AttachmentMetadata[]) {
+	const kept = withoutUnansweredPictures(html, files);
+	if (kept === html) return;
+	await db
+		.update(messages)
+		.set({ htmlBody: kept || null })
+		.where(eq(messages.id, draftId));
 }
 
 export async function POST(request: Request) {
@@ -114,6 +128,7 @@ export async function POST(request: Request) {
 			throw err;
 		}
 	}
+	await dropUnansweredPictures(db, draftId, html, attachments);
 	await markAiAssistedDraft(db, draftId, input.aiAssisted);
 	return NextResponse.json({
 		// Files of the original that are no longer stored, so the forward goes without them: the composer says which.

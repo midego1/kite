@@ -24,6 +24,8 @@ await build({
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
 			export { POST as draftsRoute } from "./src/app/api/drafts/route.ts";
+			export { PATCH as draftRoute } from "./src/app/api/drafts/[id]/route.ts";
+			export { DELETE as draftFileRoute } from "./src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts";
 			export { processInboundMessage } from "./src/lib/email/inbound.ts";
 			export { deleteMessageAttachment } from "./src/lib/email/attachments.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
@@ -856,3 +858,70 @@ for (const [what, pattern] of STATE_READS)
 		assert.ok(result.created.d.id);
 		assert.deepEqual([result.oldState, result.newState], [state, state]);
 	});
+
+/** The fixture with the composer's routes for a saved draft, and a message as another app writes one. */
+async function pictureDrafts(t) {
+	const base = await fixture(t);
+	const { create, upload, all, stored } = base;
+	const request = (route, method, path, params, body) =>
+		route(
+			new Request(`${ORIGIN}${path}`, {
+				method,
+				headers: { "Content-Type": "application/json", Origin: ORIGIN },
+				body: body && JSON.stringify(body),
+			}),
+			{ params: Promise.resolve(params) },
+		);
+	const htmlOf = (id) => all("SELECT html_body AS html FROM messages WHERE id = ?", id)[0].html;
+	const file = async (name, type, cid) => ({ blobId: await upload(name, type, name), type, name, cid });
+	/** A shown picture, one no file answers, and a file beside them. */
+	const original = async () => {
+		const result = await create({
+			htmlBody: [{ partId: "t", type: "text/html" }],
+			bodyValues: { t: { value: '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">' } },
+			attachments: [await file("plan.png", "image/png", "plan@x"), await file("notes.txt", "text/plain")],
+		});
+		return stored(result).id;
+	};
+	return { ...base, request, htmlOf, original };
+}
+
+test("removing a file takes its own picture out of the stored HTML and leaves the rest as written", async (t) => {
+	const { request, htmlOf, original, files } = await pictureDrafts(t);
+	const id = await original();
+	const drop = (name) => {
+		const attachmentId = files(id)[name].id;
+		const path = `/api/drafts/${id}/attachments/${attachmentId}`;
+		return request(app.draftFileRoute, "DELETE", path, { id, attachmentId });
+	};
+	const written = htmlOf(id);
+
+	assert.equal((await drop("notes.txt")).status, 200);
+	assert.equal(htmlOf(id), written);
+	assert.equal((await drop("plan.png")).status, 200);
+	assert.equal(htmlOf(id), '<p>Plan</p><img src="cid:orphan@gone">');
+});
+
+test("a forward the web composer saved names no picture without a file, however a mail app sends it", async (t) => {
+	const { request, htmlOf, original, post, submit, sent } = await pictureDrafts(t);
+	const quoted = '<div>Fwd</div><img src="cid:plan@x">';
+	const forward = await post(app.draftsRoute, "/api/drafts", {
+		...forwardOf(await original()),
+		to: "to@example.net",
+		html: `${quoted}<img src="cid:orphan@gone">`,
+	});
+	assert.equal(forward.status, 200, JSON.stringify(forward.body));
+	const { id } = forward.body.draft;
+
+	await t.test("as it is created", () => assert.equal(htmlOf(id), quoted));
+	await t.test("after a later save of what is on the composer's screen", async () => {
+		const save = { ...forwardOf(), to: "to@example.net", html: `${quoted}<img src="cid:gone@x">` };
+		assert.equal((await request(app.draftRoute, "PATCH", `/api/drafts/${id}`, { id }, save)).status, 200);
+		assert.equal(htmlOf(id), quoted);
+	});
+	await t.test("in the submission", async () => {
+		const submitted = await submit(id);
+		assert.deepEqual(submitted.notCreated, {}, JSON.stringify(submitted.notCreated));
+		assert.equal(sent.at(-1).html, quoted);
+	});
+});

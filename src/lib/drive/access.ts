@@ -225,7 +225,7 @@ function unfinishedUploads(files: DriveRow[]) {
 
 /**
  * Writes down the objects that stay in their store once their rows are gone, before the rows go: after that nothing else
- * names them. An administrator finds them in the audit log and can delete them at the provider; an unfinished upload has
+ * names them. An administrator finds them under Activity and can delete them at the provider; an unfinished upload has
  * no object yet, so its parts are found by its upload id.
  */
 async function recordLeftFiles(env: CloudflareEnv, files: DriveRow[], actorUserId: string | null): Promise<void> {

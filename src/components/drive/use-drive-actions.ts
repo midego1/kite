@@ -31,7 +31,7 @@ export function useDriveActions(openDialog: (dialog: DriveDialog) => void, onCha
 		(reason: string) =>
 			confirm({
 				title: "Delete anyway?",
-				description: `${reason} If you delete now, what the storage did not delete stays there without showing in Drive. An administrator can find it in the audit log.`,
+				description: `${reason} If you delete now, what the storage did not delete stays there without showing in Drive. An administrator can find it under Activity.`,
 				confirmLabel: "Delete anyway",
 			}),
 		[confirm],
@@ -56,6 +56,8 @@ export function useDriveActions(openDialog: (dialog: DriveDialog) => void, onCha
 				onChanged();
 			} catch (error) {
 				toast.error(error instanceof Error ? error.message : "Something went wrong");
+				// A request that failed may have changed some of the items, as a delete that stopped halfway.
+				onChanged();
 			}
 		},
 		[confirm, confirmLeaving, onChanged],

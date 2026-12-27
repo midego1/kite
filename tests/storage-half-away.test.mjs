@@ -4,8 +4,8 @@ import { app, HOUR, MINUTE, outageFixture, receive, SECOND, waitingSend } from "
 
 /**
  * A store that is half away: lookups work, reads fail. Work that can wait goes on waiting, whatever the reads fail
- * with; only an answer about the object itself (archived, its key disabled) ends it. All but the last group also pass on
- * the version before `ObjectRefusedError` existed.
+ * with, an encryption key that is switched off for a while included; only the answer that the object is archived ends it.
+ * All but that last test also pass on the version before `ObjectRefusedError` existed.
  */
 const FAILURES = [
 	["500", { status: 500, code: "InternalError" }],
@@ -13,6 +13,9 @@ const FAILURES = [
 	["504", { status: 504, code: "GatewayTimeout" }],
 	["403", { status: 403, code: "AccessDenied" }],
 	["connection lost", "network"],
+	["key disabled", { status: 400, code: "KMS.DisabledException" }],
+	["key store disconnected", { status: 400, code: "KMS.KMSInvalidStateException" }],
+	["key store busy", { status: 400, code: "KMS.ThrottlingException" }],
 ];
 const R2_FAILURES = [
 	"get: We encountered an internal error. Please try again. (10001)",
@@ -134,16 +137,11 @@ for (const [share, name, failure] of [
 		assert.equal(kite.state.sent.length, 40);
 	});
 
-for (const [name, refusal, ends] of [
-	["archived", { status: 403, code: "InvalidObjectState" }, true],
-	["key disabled", { status: 400, code: "KMS.DisabledException" }, true],
-	["key store busy", { status: 400, code: "KMS.ThrottlingException" }, false],
-])
-	test(`${ends ? "an answer about the file itself ends a waiting mail" : "a busy key store does not"} (${name})`, async (t) => {
-		const kite = await outageFixture(t, { runtime: "cloudflare" });
-		const send = await waitingSend(kite);
-		kite.state.fault = readsFail(refusal);
-		await kite.advance(MINUTE + SECOND);
-		assert.equal(send.job().status, ends ? "failed" : "queued");
-		if (ends) assert.match(send.job().error, /does not hand over this file/);
-	});
+test("an answer that the file is archived ends a waiting mail", async (t) => {
+	const kite = await outageFixture(t, { runtime: "cloudflare" });
+	const send = await waitingSend(kite);
+	kite.state.fault = readsFail({ status: 403, code: "InvalidObjectState" });
+	await kite.advance(MINUTE + SECOND);
+	assert.equal(send.job().status, "failed");
+	assert.match(send.job().error, /does not hand over this file/);
+});

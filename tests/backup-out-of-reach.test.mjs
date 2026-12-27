@@ -21,6 +21,8 @@ const HALF_AWAY = [
 	{ status: 504, code: "GatewayTimeout" },
 	{ status: 403, code: "AccessDenied" },
 	"network",
+	{ status: 400, code: "KMS.DisabledException" },
+	{ status: 400, code: "KMS.KMSInvalidStateException" },
 ];
 /** An answer about the object itself, which is one. */
 const ARCHIVED = { status: 403, code: "InvalidObjectState" };
@@ -401,7 +403,7 @@ test("restoring the database waits out an outage it meets halfway, instead of ro
 });
 
 for (const failure of HALF_AWAY) {
-	const name = failure === "network" ? "connection lost" : failure.status;
+	const name = failure === "network" ? "connection lost" : failure.code;
 	test(`restoring the database waits while only reads of its backup file fail (${name})`, async (t) => {
 		const { env, db, failing, backUp, work, queue } = await outageFixture(t);
 		const id = await backUp();

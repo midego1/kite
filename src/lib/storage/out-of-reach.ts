@@ -39,8 +39,8 @@ export class ObjectUnreadableError extends Error {
 }
 
 /**
- * The certain rule, for work that can wait: the store said that it is this object (`isAnswerAboutObject`), so waiting does
- * not help.
+ * The certain rule, for work that can wait: the store said that this object is archived (`isAnswerAboutObject`), so
+ * waiting does not help.
  */
 export class ObjectRefusedError extends ObjectUnreadableError {
 	constructor(cause: unknown) {
@@ -50,13 +50,12 @@ export class ObjectRefusedError extends ObjectUnreadableError {
 }
 
 /**
- * Whether an error is the store's answer about the object itself: archived, or encrypted with a key that cannot be used.
- * A bare 403, a 5xx or a lost connection never is, nor a key service that is only busy.
+ * Whether an error is the store's answer about the object itself, which is only that it is archived. A bare 403, a 5xx
+ * or a lost connection never is, and neither is any `KMS.` code: the encryption key is normally that of the whole bucket,
+ * and it can be enabled or connected again.
  */
 function isAnswerAboutObject(error: unknown): boolean {
-	if (!(error instanceof AwsError)) return false;
-	if (error.code === "InvalidObjectState") return true;
-	return error.code.startsWith("KMS.") && !/Throttl|Limit|Internal|Timeout|Unavailable/i.test(error.code);
+	return error instanceof AwsError && error.code === "InvalidObjectState";
 }
 
 /** Statuses of a store that refuses for now: its keys, its load or its rate limit, never the object. */

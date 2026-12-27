@@ -4,7 +4,15 @@ import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach"
 import type { ObjectStore } from "@/lib/storage/types";
 import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
 import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
-import { acceptCopy, backupObjectCopyKey, isRefusedCopy, OBJECTS_BATCH_BYTES, refuseCopy } from "./objects-utils";
+import {
+	acceptCopy,
+	backupObjectCopyKey,
+	isRefusedCopy,
+	noteRefusal,
+	OBJECTS_BATCH_BYTES,
+	refusalOf,
+	refuseCopy,
+} from "./objects-utils";
 import { copyVerified, findObject, RefusedCopyError } from "./objects-store";
 
 /** Copying mail files into a backup's folder, one by one, and what becomes of a copy that is already there. */
@@ -14,6 +22,7 @@ const log = createLogger("backups");
 /** What a step finds out about copies as it goes on. It is kept also when the step itself fails. */
 export type Ledger = {
 	refused?: RefusedCopies;
+	refusedFrom?: Record<string, string>;
 	/** While a list is made again: `BackupObjectsCopyRun["oddSizes"]`. */
 	oddSizes?: Record<string, number | null>;
 };
@@ -40,7 +49,11 @@ async function settleExisting(
 	recorded: number | undefined,
 ): Promise<Held | null> {
 	const { oddSizes } = ledger;
-	const verdict = await judgeCopy(source, key, copy, copyKey, oddSizes?.[key] ?? recorded);
+	const refusal = refusalOf(source.head, copy.head.etag);
+	const verdict = await judgeCopy(source, key, copy, copyKey, {
+		recorded: oddSizes?.[key] ?? recorded,
+		refused: !!refusal && ledger.refusedFrom?.[key] === refusal,
+	});
 	if (verdict === "same" || verdict === "changed") return { size: copy.head.size, changed: verdict === "changed" };
 	if (verdict === "bad") {
 		// Remembered first: when copying it again fails, what lies there must not count.
@@ -82,7 +95,10 @@ async function copyFile(
 ): Promise<Held | null> {
 	const copyKey = backupObjectCopyKey(prefix, key);
 	const accepted = (held: Held | null) => {
-		if (held && !held.unchecked) ledger.refused = acceptCopy(ledger.refused, key);
+		if (held && !held.unchecked) {
+			ledger.refused = acceptCopy(ledger.refused, key);
+			ledger.refusedFrom = noteRefusal(ledger.refusedFrom, key, null);
+		}
 		return held;
 	};
 	const held = async (): Promise<Held | null> => {
@@ -92,17 +108,21 @@ async function copyFile(
 		if (await isProven(copy, copyKey)) return { size };
 		return { size, unchecked: true, refused: isRefusedCopy(ledger.refused, key, false) };
 	};
-	let seen = false;
+	let seen = null as FoundObject | null;
 	const copy = async () => {
 		const source = await findObject(env, key);
 		if (!source) return null;
-		seen = true;
+		seen = source;
 		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger, recorded);
 	};
 	try {
 		return accepted((await foundOrGone(env, key, copy)) ?? (await held()));
 	} catch (error) {
-		if (error instanceof RefusedCopyError && !error.removed) ledger.refused = refuseCopy(ledger.refused, key);
+		if (error instanceof RefusedCopyError && !error.removed) {
+			ledger.refused = refuseCopy(ledger.refused, key);
+			const refusal = seen && error.differs ? refusalOf(seen.head, error.differs) : null;
+			ledger.refusedFrom = noteRefusal(ledger.refusedFrom, key, refusal);
+		}
 		const left = seen ? null : await held().catch(() => null);
 		if (!left || left.refused) throw error;
 		return accepted(left);

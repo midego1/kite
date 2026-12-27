@@ -51,8 +51,14 @@ const STALLED_MS = 30_000;
 
 type Digest = { md5: string; sha256: string };
 
-/** What an object holds; null when it could not be read to its end, whatever the reason. */
-export async function digestOf({ store, head }: FoundObject, key: string): Promise<Digest | null> {
+/**
+ * What an object holds; null when it could not be read to its end, whatever the reason. With a `head`, also when it
+ * has another size by now.
+ */
+export async function digestOf(
+	{ store, head }: { store: ObjectStore; head?: R2Object },
+	key: string,
+): Promise<Digest | null> {
 	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 	let asked: ReturnType<typeof store.bucket.get> | undefined;
 	try {
@@ -71,7 +77,7 @@ export async function digestOf({ store, head }: FoundObject, key: string): Promi
 			sha256.update(value);
 		}
 		// A connection that breaks off can look like the end of the file.
-		if (read !== head.size || object.size !== head.size) return null;
+		if (read !== object.size || (head && object.size !== head.size)) return null;
 		return { md5: md5.digest("hex"), sha256: sha256.digest("hex") };
 	} catch {
 		return null;
@@ -105,14 +111,15 @@ export type Verdict = "same" | "changed" | "bad" | "unknown";
 /**
  * Compares a copy with its original, by content. It reads both, unless their stores tell a checksum of each. `recorded`
  * is the size the list of the backup gives the file: when the original still has it and the copy does not, the copy is
- * torn. A copy that contradicts its own checksum is bad only while the original matches that checksum.
+ * torn. A copy that contradicts its own checksum is bad only while the original matches that checksum. `refused` says
+ * that this very copy was made from this very original and was seen to differ from it (`refusalOf`).
  */
 export async function judgeCopy(
 	source: FoundObject,
 	key: string,
 	copy: FoundObject,
 	copyKey: string,
-	recorded?: number | null,
+	{ recorded, refused = false }: { recorded?: number | null; refused?: boolean } = {},
 ): Promise<Verdict> {
 	const sameSize = source.head.size === copy.head.size;
 	if (sameSize && sameByEtag(source.head, copy.head)) return "same";
@@ -121,11 +128,11 @@ export async function judgeCopy(
 	const proven = !!held && held.md5 === stated;
 	if (!sameSize) {
 		if (proven) return "changed";
-		if (source.head.size === recorded) return "bad";
+		if (refused || source.head.size === recorded) return "bad";
 	}
 	const original = held && (sameSize || stated) ? await digestOf(source, key) : null;
 	if (!original) return proven ? "same" : "unknown";
 	if (original.sha256 === held!.sha256) return "same";
 	if (proven) return "changed";
-	return original.md5 === stated ? "bad" : "unknown";
+	return refused || original.md5 === stated ? "bad" : "unknown";
 }

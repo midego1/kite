@@ -122,10 +122,13 @@ export async function findObject(env: CloudflareEnv, key: string): Promise<Found
 
 /**
  * A copy that does not count: its bytes are not those of the original, or that could not be told. `removed` when it is
- * certain that it is no longer there.
+ * certain that it is no longer there, `differs` its ETag when both were read and it is not the original.
  */
 export class RefusedCopyError extends Error {
-	constructor(readonly removed: boolean) {
+	constructor(
+		readonly removed: boolean,
+		readonly differs?: string,
+	) {
 		super("The copy could not be confirmed to hold what was sent");
 	}
 }
@@ -161,10 +164,10 @@ export async function copyVerified(
 	} catch (error) {
 		if (!(error instanceof CopyMismatchError)) throw error;
 		const original = await digestOf({ store, head }, key);
-		const copy = original && (await digestOf({ store: target, head }, targetKey));
+		const copy = original && (await digestOf({ store: target }, targetKey));
 		if (copy && copy.sha256 === original.sha256) return head.size;
 		if (!copy && !removeUnread) throw new RefusedCopyError(false);
-		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag));
+		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag), copy ? error.etag : undefined);
 	}
 }
 

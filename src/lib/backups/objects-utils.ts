@@ -227,6 +227,7 @@ export function startRebuild(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
 		...initialCopyRun(run.step),
 		// What was refused lies in the folder still, whatever the list says.
 		refused: run.refused,
+		refusedFrom: run.refusedFrom,
 		part: run.part,
 		rebuild: {
 			parts: run.part - 1,
@@ -275,6 +276,25 @@ export function acceptCopy(refused: RefusedCopies | undefined, key: string): Ref
 	return left.length ? left : undefined;
 }
 
+/**
+ * Names a refused copy together with the original it was made from. As long as both are still these, the copy is the
+ * bad one of the two. Null for an original without an ETag, which could be another one by now.
+ */
+export function refusalOf(original: { etag: string; size: number }, copyEtag: string): string | null {
+	return original.etag && copyEtag ? `${original.size} ${original.etag} ${copyEtag}` : null;
+}
+
+/** `refusedFrom` with what is known of `key` now: nothing, once it was accepted or refused for another reason. */
+export function noteRefusal(
+	refusedFrom: Record<string, string> | undefined,
+	key: string,
+	refusal: string | null,
+): Record<string, string> | undefined {
+	const { [key]: _old, ...others } = refusedFrom ?? {};
+	const noted = refusal && Object.keys(others).length < MAX_REFUSED ? { ...others, [key]: refusal } : others;
+	return Object.keys(noted).length ? noted : undefined;
+}
+
 /** Whether what lies in the backup's folder for `key` may not be used; `listed` when a part names it as copied. */
 export function isRefusedCopy(refused: RefusedCopies | undefined, key: string, listed: boolean): boolean {
 	return refused === true ? !listed : !!refused?.includes(key);
@@ -284,7 +304,7 @@ export function isRefusedCopy(refused: RefusedCopies | undefined, key: string, l
 export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 	if (run?.run !== "copy")
 		return { ...run?.copy, unreachable: run?.copy?.unreachable ?? 0, sample: run?.copy?.sample ?? [] };
-	const { rebuild, refused, recovered, searchUnfinished } = run;
+	const { rebuild, refused, refusedFrom, recovered, searchUnfinished } = run;
 	const { unreachable = 0, unchecked, changed, kept, sample = [] } = rebuild?.before ?? run;
 	const exact = isExactCopy(run) && (rebuild?.exact ?? true);
 	return {
@@ -293,7 +313,7 @@ export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 		unreachable,
 		sample,
 		refused,
-		...{ unchecked, changed, kept, recovered, searchUnfinished },
+		...{ refusedFrom, unchecked, changed, kept, recovered, searchUnfinished },
 	};
 }
 

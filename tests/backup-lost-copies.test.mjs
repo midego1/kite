@@ -710,6 +710,111 @@ test("a refused copy without a checksum that is not its original is not written 
 	assert.equal((await listed(id)).completeness, "incomplete");
 });
 
+/** Two stores in which nothing but the bytes tells about a copy; the first upload of `FILE` goes wrong. */
+async function refusedOnce(t, { store, cut, deletes = false }) {
+	const fixture = await lostFixture(t);
+	const { stores, etags, headers, failing, altering, backUp, copyOf } = fixture;
+	if (store === "encrypts the original") {
+		etags.mail = encrypted;
+		headers.mail = withKms;
+	} else headers.backups = () => ({});
+	altering.backups = (key) => key.endsWith(FILE);
+	failing.backups = (key, method) => {
+		if (!key.endsWith(FILE)) return false;
+		// The store kept only the first bytes of what it was sent.
+		if (cut && method !== "PUT") {
+			const kept = [...stores.backups.keys()].find((name) => name.endsWith(FILE));
+			if (kept) stores.backups.set(kept, stores.backups.get(kept).slice(0, 3));
+		}
+		return !deletes && method === "DELETE";
+	};
+	if (cut) {
+		const tag = etags.backups;
+		etags.backups = (bytes) => (text(bytes).startsWith("XXX") ? "cut" : tag(bytes));
+	}
+	const id = await backUp(START + MINUTE);
+	const left = stores.backups.get(copyOf(id, FILE));
+	altering.backups = never;
+	failing.backups = never;
+	return { ...fixture, id, left };
+}
+
+for (const store of ["encrypts the original", "drops the checksum"])
+	for (const cut of [false, true])
+		test(`a store that ${store}: a copy refused for being ${cut ? "cut short" : "altered"} is made again from the same original`, async (t) => {
+			const { id, left, work, retry, stores, row, listed, cursor, copyOf } = await refusedOnce(t, { store, cut });
+			assert.equal(text(left), cut ? "XXX" : "X".repeat(10));
+			await work();
+			await retry(id);
+			assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+			assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+			assert.equal((await listed(id)).completeness, "complete");
+			assert.deepEqual([cursor(id).refused, cursor(id).refusedFrom], [undefined, undefined]);
+		});
+
+test("a copy that was cut short is refused, not taken for one that could not be read: it is removed", async (t) => {
+	const { left } = await refusedOnce(t, { store: "encrypts the original", cut: true, deletes: true });
+	assert.equal(left, undefined);
+});
+
+test("a refused copy is made again after a restore and after its list was damaged", async (t) => {
+	const fixture = await refusedOnce(t, { store: "encrypts the original" });
+	const { id, stores, down, work, retry, restore, damage, row, copyOf } = fixture;
+	down.mail = always;
+	await work();
+	down.mail = never;
+	const [bytes] = [stores.mail.get(FILE)];
+	stores.mail.delete(FILE);
+	await restore(id);
+	stores.mail.set(FILE, bytes);
+	damage(id, rawKey(30));
+	await retry(id);
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+});
+
+for (const [name, change] of [
+	["the original was replaced since", ({ stores }) => stores.mail.set(FILE, encode(WRONG))],
+	[
+		"an older Kite noted the refusal, without the original",
+		({ id, cursor, setCursor }) => {
+			const { refusedFrom, ...run } = cursor(id);
+			assert.deepEqual(Object.keys(refusedFrom), [FILE]);
+			setCursor(id, run);
+		},
+	],
+	["the original has no ETag", ({ etags }) => (etags.mail = () => "")],
+	[
+		"something else was written there since",
+		({ stores, id, copyOf }) => stores.backups.set(copyOf(id, FILE), encode(WRONG)),
+	],
+])
+	test(`a refused copy is not written over when ${name}`, async (t) => {
+		const fixture = await refusedOnce(t, { store: "encrypts the original" });
+		const { id, stores, work, row, listed, copyOf } = fixture;
+		change(fixture);
+		const before = text(stores.backups.get(copyOf(id, FILE)));
+		await work();
+		assert.equal(text(stores.backups.get(copyOf(id, FILE))), before);
+		assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
+		assert.equal((await listed(id)).completeness, "incomplete");
+	});
+
+test("a copy refused because it could not be read back is not written over when the original goes bad on disk", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, etags, headers, failing, backUp, work, copyOf, cursor } = fixture;
+	const ofFirst = encrypted(encode("raw mail 7"));
+	etags.mail = (bytes) => (text(bytes) === WRONG ? ofFirst : encrypted(bytes));
+	headers.mail = withKms;
+	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	failing.backups = never;
+	assert.deepEqual([cursor(id).refused, cursor(id).refusedFrom], [[FILE], undefined]);
+	stores.mail.set(FILE, encode(WRONG));
+	await work();
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), "raw mail 7");
+});
+
 for (const [name, empties, expected] of [
 	["is followed by the rest", 2, ["complete", 1, false]],
 	["never ends", Infinity, ["incomplete", 0, true]],

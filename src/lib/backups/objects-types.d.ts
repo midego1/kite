@@ -35,6 +35,8 @@ export type BackupObjectsMark = {
 	 * backup's folder for certain. `true` when there were too many to remember: then no copy counts that no part names.
 	 */
 	refused?: RefusedCopies;
+	/** Of refused copies that were read and differ from their original: which copy of which original (`refusalOf`). */
+	refusedFrom?: Record<string, string>;
 	/** A restore could not read a part of the list and has counted its files as failed; Retry makes the list again. */
 	listDamaged?: true;
 	/** Copies that no list named any more, found in the folder, checked and named again. */

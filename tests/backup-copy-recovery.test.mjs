@@ -312,7 +312,7 @@ test("a damaged part in a store that refuses writes leaves the backup as it was,
 	assert.equal(manifest.named().length, FILES);
 });
 
-test("a damaged part that alone named files of deleted mail: the backup never says it is complete", async (t) => {
+test("a damaged part that alone named files of deleted mail: with no checksum to go by, the backup never says it is complete", async (t) => {
 	const { env, db, stores, failing, row, listed, backUp, work } = await outageFixture(t);
 	failing.mail = (key) => key === rawKey(44);
 	const id = await backUp();
@@ -320,6 +320,7 @@ test("a damaged part that alone named files of deleted mail: the backup never sa
 	const lost = manifest.read(manifest.part(1)).objects[0].key;
 	manifest.writeText(manifest.part(1), "{");
 	db.db.prepare("DELETE FROM messages WHERE raw_r2_key = ?").run(lost);
+	stores.mail.delete(lost);
 	failing.mail = never;
 	for (let retry = 0; retry < 2; retry++) {
 		assert.equal(await lib.retryBackupObjectsCopy(env, id), true);

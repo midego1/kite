@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
@@ -19,6 +19,8 @@ type StoredMeta = {
 	size: number;
 	uploaded: string;
 	etag: string;
+	/** Of the bytes as they were written; not for an upload in parts, as on R2. */
+	md5?: string;
 };
 
 function assertInside(root: string, path: string) {
@@ -55,6 +57,13 @@ class FileObject {
 	}
 	get version() {
 		return this.meta.etag;
+	}
+	get checksums() {
+		const { md5 } = this.meta;
+		return {
+			...(md5 ? { md5: Uint8Array.from(Buffer.from(md5, "hex")).buffer } : {}),
+			toJSON: () => (md5 ? { md5 } : {}),
+		};
 	}
 	get body(): ReadableStream<Uint8Array> {
 		if (this.range?.length === 0) return new ReadableStream({ start: (controller) => controller.close() });
@@ -157,7 +166,14 @@ export class FileBucket {
 		await mkdir(dirname(path), { recursive: true });
 		const temporary = `${path}.${randomUUID()}.partial`;
 		try {
-			await pipeline(toReadable(value), createWriteStream(temporary));
+			const hash = createHash("md5");
+			const hashed = async function* (source: AsyncIterable<Uint8Array>) {
+				for await (const chunk of source) {
+					hash.update(chunk);
+					yield chunk;
+				}
+			};
+			await pipeline(toReadable(value), hashed, createWriteStream(temporary));
 			const httpMetadata =
 				options?.httpMetadata instanceof Headers
 					? { contentType: options.httpMetadata.get("content-type") ?? undefined }
@@ -169,7 +185,8 @@ export class FileBucket {
 				}
 				await rename(temporary, path);
 				const { size } = await stat(path);
-				return this.writeMeta(key, path, { httpMetadata, customMetadata: options?.customMetadata, size });
+				const md5 = hash.digest("hex");
+				return this.writeMeta(key, path, { httpMetadata, customMetadata: options?.customMetadata, size, md5 });
 			});
 		} catch (error) {
 			await rm(temporary, { force: true });
@@ -230,8 +247,10 @@ export class FileBucket {
 		let entries;
 		try {
 			entries = await readdir(directory, { withFileTypes: true });
-		} catch {
-			return;
+		} catch (error) {
+			// Only a folder that is not there is empty: an unreadable one must not pass for one without files.
+			if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+			throw error;
 		}
 		const candidates = [];
 		for (const entry of entries) {

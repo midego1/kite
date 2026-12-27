@@ -36,6 +36,17 @@ test("put streams a ReadableStream to disk and keeps the metadata", async () => 
 	assert.equal(await new Response(ranged.body).text(), "world");
 });
 
+test("put keeps the MD5 of what it wrote, and an upload in parts has none", async () => {
+	const files = bucket();
+	const md5 = "5eb63bbbe01eeed093cb22bb8f5acdc3";
+	assert.deepEqual((await files.put("one", streamOf("hello ", "world"))).checksums.toJSON(), { md5 });
+	const { checksums } = await files.head("one");
+	assert.equal(Buffer.from(checksums.md5).toString("hex"), md5);
+	const upload = await files.createMultipartUpload("parts");
+	await upload.complete([await upload.uploadPart(1, "hello world")]);
+	assert.equal((await files.head("parts")).checksums.md5, undefined);
+});
+
 test("put accepts strings, buffers, views, blobs and null", async () => {
 	const files = bucket();
 	await files.put("a", "text");

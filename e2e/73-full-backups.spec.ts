@@ -149,3 +149,67 @@ test("an incomplete backup says so, names what is missing and warns before a res
 		removeBackupRows([id]);
 	}
 });
+
+test("copies that were found again, or that nobody could check, are said on the row and before a restore", async ({
+	page,
+}) => {
+	const cases = [
+		{
+			checks: { recovered: 14 },
+			failed: 0,
+			text: "Kite found 14 mail files it no longer named, checked them and uses them again.",
+			badge: "completed",
+			retry: false,
+			warning: null,
+		},
+		{
+			checks: { unchecked: 2 },
+			failed: 0,
+			text: "2 mail files in this backup could not be compared with the original yet or differ from it",
+			badge: "completed",
+			retry: true,
+			warning: "says how many it put back without a check",
+		},
+		{
+			checks: { kept: 3 },
+			failed: 3,
+			text: "They stay with the backup and are not used for a restore. For a complete backup, make a new one.",
+			badge: "incomplete",
+			retry: true,
+			warning: "3 mail files were found in this backup, but Kite cannot tell whether they are right.",
+		},
+		{
+			checks: { searchUnfinished: true as const },
+			failed: 0,
+			text: "Kite could not finish making it again, so it may hold files it does not name.",
+			badge: "completed",
+			retry: true,
+			warning: null,
+		},
+	];
+	const ids = cases.map((_, index) => `bak_e2e_checks_${index}`);
+	insertFullBackups(
+		cases.map(({ checks, failed }, index) => ({
+			id: ids[index],
+			daysAgo: "newest" as const,
+			objects: { count: 40, bytes: 2_000_000, failed },
+			checks,
+		})),
+	);
+	try {
+		await page.goto("/backups");
+		for (const { text, badge, retry, warning } of cases) {
+			const row = page.getByText(text).locator("xpath=ancestor::div[contains(@class, 'items-center')][1]");
+			await expect(row.getByText(badge, { exact: true })).toBeVisible({ timeout: 60_000 });
+			await expect(row.getByTitle("Retry copying mail files")).toHaveCount(retry ? 1 : 0);
+			if (!warning) continue;
+			await row.getByTitle("Restore mail files", { exact: true }).click();
+			const confirm = page.getByRole("alertdialog", { name: "Restore the mail files of this backup?" });
+			await expect(confirm).toContainText(warning);
+			await confirm.getByRole("button", { name: "Cancel" }).click();
+			await expect(confirm).toHaveCount(0);
+		}
+	} finally {
+		removeBackupRows(ids);
+	}
+});

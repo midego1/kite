@@ -55,6 +55,9 @@ const DELETES = {
 };
 
 for (const [name, prepare] of Object.entries(DELETES)) {
+	// Once the original is gone: what is left of a copy that could not be removed is said to be found, not gone.
+	const withoutOriginal = name === "the delete works" ? [0, 1] : [1, 0];
+
 	test(`${name}: a refused copy is not counted while Mail is out of reach`, async (t) => {
 		const fixture = await refusedFixture(t);
 		const { down, row, listed, backUp, copyOf, restore } = fixture;
@@ -76,7 +79,7 @@ for (const [name, prepare] of Object.entries(DELETES)) {
 		assert.deepEqual(totals(row(id)), ["copying", FILES - 1, 1, 0]);
 		stores.mail.delete(BAD);
 		await work();
-		assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 0, 1]);
+		assert.deepEqual(totals(row(id)), ["completed", FILES - 1, ...withoutOriginal]);
 		assertLeftOut(fixture, await restore(id));
 	});
 
@@ -106,7 +109,7 @@ for (const [name, prepare] of Object.entries(DELETES)) {
 		for (const [key, bytes] of originals) if (key !== BAD) stores.mail.set(key, bytes);
 		damage(id);
 		await retry(id);
-		assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 0, 1]);
+		assert.deepEqual(totals(row(id)), ["completed", FILES - 1, ...withoutOriginal]);
 		assertLeftOut(fixture, await restore(id));
 	});
 }
@@ -134,7 +137,7 @@ test("a refusal is remembered when the step that made it cannot write its list",
 	const id = await backUp(START + MINUTE);
 	stores.mail.delete(BAD);
 	await work();
-	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 0, 1]);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
 	assertLeftOut(fixture, await restore(id));
 });
 
@@ -179,7 +182,7 @@ test("a backup from before this was remembered: what its list says failed is not
 	assertLeftOut(fixture, await restore(id));
 	for (const [key, bytes] of originals) if (key !== BAD) stores.mail.set(key, bytes);
 	await retry(id);
-	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 0, 1]);
+	assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
 	assertLeftOut(fixture, await restore(id));
 });
 

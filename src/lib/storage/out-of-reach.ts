@@ -4,6 +4,7 @@ import { mayBeOutOfReach, type StorageConfig } from "./config-utils";
 import { RAW_ENV, rawEnvOf, type Proxied } from "./index";
 import { objectClassOf } from "./object-classes-utils";
 import { lookupObjectLocation } from "./object-locations";
+import { withinTime } from "./time-limit-utils";
 import type { KiteBucket, ObjectClass } from "./types";
 
 /** An object was not found while a store that could hold it cannot be used, so it is not known to be gone. */
@@ -103,15 +104,27 @@ const STORE_STATUSES = new Set([401, 408, 425, 429, 503]);
 const isRangeAnswer = (error: unknown) =>
 	(error instanceof AwsError && error.status === 416) || (error instanceof Error && /\(10039\)/.test(error.message));
 
-/**
- * Whether the store itself answers: a lookup beside `key`, of an object that is not there. The same prefix, because a
- * store's keys may be allowed on some prefixes only.
- */
+/** How long the lookup below may take. A store that needs longer for one small question is not of use just now. */
+const ANSWER_WITHIN_MS = 15_000;
+/** The same after a lookup of that store ran out of time, so a page with many files does not wait that long for each. */
+const ANSWER_AGAIN_WITHIN_MS = 1000;
+/** How long that lasts, unless the store answers before; also when the answer comes after its time. */
+const HANGS_FOR_MS = 60_000;
+const hangsUntil = new WeakMap<Pick<KiteBucket, "head">, number>();
+
+/** A lookup beside `key`, of an object that is not there. The same prefix: a store's keys may be allowed on some only. */
+const ask = (bucket: Pick<KiteBucket, "head">, key: string) => bucket.head(`${key}.kite-check`);
+
+/** Whether the store itself answers (`ask`). No answer in time is no answer. */
 async function answers(bucket: Pick<KiteBucket, "head">, key: string): Promise<boolean> {
+	const hangs = (hangsUntil.get(bucket) ?? 0) > Date.now();
+	const question = () => ask(bucket, key).then(() => hangsUntil.delete(bucket));
 	try {
-		await bucket.head(`${key}.kite-check`);
+		await withinTime(hangs ? ANSWER_AGAIN_WITHIN_MS : ANSWER_WITHIN_MS, question);
 		return true;
-	} catch {
+	} catch (error) {
+		// Only a lookup that had its full time, or a store that is merely slow would never get it again.
+		if (!hangs && (error as Error | null)?.name === "TimeoutError") hangsUntil.set(bucket, Date.now() + HANGS_FOR_MS);
 		return false;
 	}
 }
@@ -197,7 +210,8 @@ export async function reachObjectOnly<T>(
 /**
  * Deletes what `remove` deletes for `items` of one store, and returns those it could not with the first error. After a
  * failure they are tried one by one while the store answers, so one object it refuses does not keep the others. `remove`
- * reports each key the store confirmed (`onDeleted`), and that one is not asked for again.
+ * reports each key the store confirmed (`onDeleted`), and that one is not asked for again. The lookup has no time limit
+ * of its own here: a caller that needs one has it in its `bucket` (`delete-objects.ts`).
  */
 export async function removeFromStore<T>(
 	bucket: Pick<KiteBucket, "head">,
@@ -221,7 +235,11 @@ export async function removeFromStore<T>(
 	for (const [index, item] of rest.entries()) {
 		if (await tried([item])) continue;
 		left.push(item);
-		if (!(await answers(bucket, keyOf(item)))) return { left: [...left, ...rest.slice(index + 1)], error };
+		const answered = await ask(bucket, keyOf(item)).then(
+			() => true,
+			() => false,
+		);
+		if (!answered) return { left: [...left, ...rest.slice(index + 1)], error };
 	}
 	return { left, error };
 }

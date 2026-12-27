@@ -34,6 +34,7 @@ import {
 	type ReadManifestPart,
 } from "./objects-store";
 import { stopTryingAgain } from "./objects-copy";
+import { forMail, isProven } from "./objects-check";
 
 const log = createLogger("backups");
 
@@ -95,43 +96,54 @@ async function isPresent(env: CloudflareEnv, target: ObjectStore, key: string): 
 	return !!(await findObject(env, key)) || !!(await target.bucket.head(key));
 }
 
-type Outcome = "restored" | "present" | "failed" | "unreachable" | "absent";
+/** `unproven`: put back, and nothing shows that its content is right. */
+type Outcome = "restored" | "unproven" | "present" | "failed" | "unreachable" | "absent";
+
+/**
+ * How far the copy of a file may be used. `sure`: the list says that it was copied. `unchecked`: used, because it may
+ * be the last copy there is, and counted apart. `refused`: only when its own checksum shows that it is right.
+ */
+type Trust = "sure" | "unchecked" | "refused";
 
 /**
  * Puts one file back unless it is there. While the store it is written to is out of reach the file may still be in
  * it, so nothing is written (synced mail is never in that store, so it does not wait for it). An older store that is out of reach does not stop a restore: the file goes to the
  * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
  */
-async function restoreFile(env: CloudflareEnv, prefix: string, key: string, refused = false): Promise<Outcome> {
+async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trust: Trust): Promise<Outcome> {
 	const storage = await getStorage(env);
 	const target = storage.storeForKey(key);
 	const away = objectClassOf(key) === "mail" && isActiveStoreAway(storage.config, "mail");
 	if (await isPresent(env, target, key)) return "present";
 	if (away) return "unreachable";
-	if (refused) return "failed";
 	const copyKey = backupObjectCopyKey(prefix, key);
-	const copied = await foundOrGone(env, copyKey, async () => {
+	const outcome = await foundOrGone(env, copyKey, async (): Promise<Outcome | null> => {
 		const source = await findObject(env, copyKey);
-		return source ? copyVerified(source, target, copyKey, key) : null;
+		if (!source) return null;
+		const sure = trust === "sure" || (await isProven(source, copyKey));
+		if (!sure && trust === "refused") return "failed";
+		const mail = { ...source, head: forMail(source.head) };
+		const size = await copyVerified(mail, target, copyKey, key, { removeUnread: true });
+		if (size === null) return null;
+		return sure ? "restored" : "unproven";
 	});
-	return copied === null ? "failed" : "restored";
+	return outcome ?? "failed";
 }
 
 /**
  * A file that is not in the backup by its own list. A copy that could not write its list any more may have copied it
- * all the same, so that is looked for too, unless it was `refused`; else the file is still in storage, gone, or not known while a store is out
+ * all the same, so that is looked for too; else the file is still in storage, gone, or not known while a store is out
  * of reach.
  */
-async function lookForFile(env: CloudflareEnv, prefix: string, key: string, refused: boolean): Promise<Outcome> {
+async function lookForFile(env: CloudflareEnv, prefix: string, key: string, trust: Trust): Promise<Outcome> {
 	if (isRestorableKey(key)) {
-		const outcome = await restoreFile(env, prefix, key, refused);
+		const outcome = await restoreFile(env, prefix, key, trust);
 		if (outcome !== "failed") return outcome;
 	}
 	return (await foundOrGone(env, key, () => findObject(env, key))) ? "present" : "absent";
 }
 
 const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {
-	failed: "failed",
 	unreachable: "unreachable",
 	absent: "gone",
 };
@@ -142,9 +154,9 @@ async function restorePart(
 	prefix: string,
 	part: ReadManifestPart,
 ): Promise<BackupObjectsRestoreRun> {
-	const tally = { restored: 0, present: 0, failed: part.unread.length, unreachable: 0, absent: 0 };
+	const tally = { restored: 0, unproven: 0, present: 0, failed: part.unread.length, unreachable: 0, absent: 0 };
 	const lost: MissingFile[] = [];
-	const count = async (key: string, look: () => Promise<Outcome>) => {
+	const count = async (key: string, look: () => Promise<Outcome>, whenFailed: MissingFile["why"] = "failed") => {
 		let outcome: Outcome;
 		try {
 			outcome = await look();
@@ -153,19 +165,32 @@ async function restorePart(
 			if (outcome === "failed") log.warn("backup.object_restore_failed", { prefix, error });
 		}
 		tally[outcome] += 1;
-		const why = REASONS[outcome];
+		const why = outcome === "failed" ? whenFailed : REASONS[outcome];
 		if (why) lost.push({ key, why });
 	};
-	const { exact, refused } = run.copy ?? {};
-	for (const { key } of part.objects)
-		await count(key, () => restoreFile(env, prefix, key, isRefusedCopy(refused, key, true)));
+	const { exact, unsettled, refused } = run.copy ?? {};
+	const unchecked = new Set(part.unchecked);
+	const trustListed = (key: string): Trust => {
+		// An older release does not take a file off the refused ones when it has copied it after all.
+		if (isRefusedCopy(refused, key, true)) return exact ? "refused" : "unchecked";
+		// In a list that is half made again an older part may name what a newer one says failed.
+		return unsettled || unchecked.has(key) ? "unchecked" : "sure";
+	};
+	for (const { key } of part.objects) await count(key, () => restoreFile(env, prefix, key, trustListed(key)));
 	// Before refused copies were remembered, a file that failed may have left one behind.
 	const suspect = new Set(exact ? [] : part.failed);
+	const trustLeft = (key: string): Trust =>
+		suspect.has(key) || isRefusedCopy(refused, key, false) ? "refused" : "unchecked";
 	for (const key of new Set([...part.failed, ...part.missing]))
-		await count(key, () => lookForFile(env, prefix, key, suspect.has(key) || isRefusedCopy(refused, key, false)));
+		await count(key, () => lookForFile(env, prefix, key, trustLeft(key)));
+	for (const key of part.kept ?? []) {
+		if (isRestorableKey(key)) await count(key, () => restoreFile(env, prefix, key, "refused"), "unverified");
+		else tally.failed += 1;
+	}
 	return {
 		...run,
-		restored: run.restored + tally.restored,
+		restored: run.restored + tally.restored + tally.unproven,
+		unchecked: (run.unchecked ?? 0) + tally.unproven || undefined,
 		present: run.present + tally.present,
 		failed: run.failed + tally.failed,
 		unreachable: (run.unreachable ?? 0) + tally.unreachable,
@@ -180,7 +205,14 @@ function notReached(run: BackupObjectsRestoreRun): number {
 	return Math.max(0, (run.total ?? 0) - handled);
 }
 
-type RestoreProgress = { next: BackupObjectsRestoreRun; done: boolean; interrupted?: boolean; delaySeconds?: number };
+type RestoreProgress = {
+	next: BackupObjectsRestoreRun;
+	done: boolean;
+	interrupted?: boolean;
+	delaySeconds?: number;
+	/** At the end: the files that the damaged parts of the list named, as far as the totals tell. */
+	lost?: number;
+};
 
 /**
  * One manifest part. While a storage the restore needs is out of reach it waits a few times; after that it goes on
@@ -214,8 +246,9 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 	}
 	next = { ...next, part: run.part + 1 };
 	const done = next.part > (parts ?? 0);
-	if (done && next.damaged) next.failed += Math.max(1, notReached(next));
-	return { next, done };
+	const lost = done && next.damaged ? Math.max(1, notReached(next)) : 0;
+	next.failed += lost;
+	return { next, done, lost };
 }
 
 /** One step of a restore: one manifest part, then the next step or the result. */
@@ -236,14 +269,26 @@ async function saveRestore(
 ) {
 	const { done, interrupted, delaySeconds } = progress;
 	const next = { ...progress.next, leaseUntil: undefined, step: run.step + 1 };
+	// A list with a damaged part is not complete any more, and Retry makes it again. Counted once.
+	const lost = next.copy?.unsettled || next.copy?.listDamaged ? 0 : (progress.lost ?? 0);
+	if (lost) next.copy = { ...next.copy, listDamaged: true };
+	// They move from one count to another: some may have been counted as failed already, and the total stays the same.
+	const count = backup.objectsCount ?? 0;
+	const missing = backup.objectsMissing ?? 0;
+	const fromCount = Math.min(lost, count);
+	const fromMissing = Math.min(lost - fromCount, missing);
 	const result = restoreResult(next, new Date(), interrupted);
 	const saved = await changed(
 		env,
 		`UPDATE backups SET objects_cursor = ?, objects_status = ?, objects_restore = coalesce(?, objects_restore),
+		 objects_count = ?, objects_missing = ?, objects_failed = ?,
 		 objects_updated_at = ? WHERE id = ? AND objects_cursor = ?`,
 		JSON.stringify(next),
 		done ? "completed" : "restoring",
 		done ? JSON.stringify(result) : null,
+		count - fromCount,
+		missing - fromMissing,
+		(backup.objectsFailed ?? 0) + fromCount + fromMissing,
 		seconds(Date.now()),
 		backup.id,
 		JSON.stringify(run),

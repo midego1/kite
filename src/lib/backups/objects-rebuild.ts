@@ -1,6 +1,7 @@
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import type { BackupObjectsCopyRun, BackupObjectsManifestPart } from "./objects-types";
-import { addPart, backupObjectsManifestPartKey, filesOf, moveCopyRun, startAgain } from "./objects-utils";
+import type { Ledger } from "./objects-files";
+import { addPart, backupObjectsManifestPartKey, filesOf, filterPart, moveCopyRun, startAgain } from "./objects-utils";
 import {
 	beforeBodyColumn,
 	BODY_KEY_COLUMN,
@@ -19,7 +20,7 @@ const ATTACHMENTS = `SELECT r2_key AS key FROM message_attachments WHERE ${ATTAC
 const BODIES = `SELECT 'bodies/' || id || '.html' AS key FROM messages WHERE ${BODY_KEY_COLUMN} IS NOT NULL AND id ${IN_LIST}`;
 
 /** Those of `keys` that the database still names, which the walk has therefore just listed again. */
-async function namedInDatabase(env: CloudflareEnv, keys: string[]): Promise<Set<string>> {
+export async function namedInDatabase(env: CloudflareEnv, keys: string[]): Promise<Set<string>> {
 	const query = async (sql: string, list: string[]) => {
 		const { results } = await env.DB.prepare(sql).bind(JSON.stringify(list)).all<{ key: string }>();
 		return results.map((row) => row.key);
@@ -32,7 +33,7 @@ async function namedInDatabase(env: CloudflareEnv, keys: string[]): Promise<Set<
 	return new Set((await Promise.all([query(RAWS, keys), query(ATTACHMENTS, keys), bodies])).flat());
 }
 
-const keyOf = (entry: unknown) => (entry as { key?: unknown } | null)?.key;
+export const keyOf = (entry: unknown) => (entry as { key?: unknown } | null)?.key;
 
 /** `<kind>/<rest>`, like every mail file; what is not even that names no file. */
 const namesFile = (entry: unknown) => /^[a-z][\w-]*\/./.test(String(keyOf(entry)));
@@ -42,15 +43,11 @@ const namesFile = (entry: unknown) => /^[a-z][\w-]*\/./.test(String(keyOf(entry)
  * names no file goes; when a file is lost with it, the new list is one short (`mergeStep`).
  */
 async function onlyHere(env: CloudflareEnv, part: ReadManifestPart): Promise<ReadManifestPart> {
-	const keys = [...part.objects.map((object) => object.key), ...part.missing, ...part.failed];
+	const keys = [...part.objects.map((object) => object.key), ...part.missing, ...part.failed, ...(part.kept ?? [])];
 	const unread = part.unread.filter(namesFile);
 	const named = await namedInDatabase(env, [...keys, ...unread.map((entry) => keyOf(entry) as string)]);
-	const left = (list: string[]) => list.filter((key) => !named.has(key));
 	return {
-		objects: part.objects.filter((object) => !named.has(object.key)),
-		missing: left(part.missing),
-		failed: left(part.failed),
-		unreachable: left(part.unreachable ?? []),
+		...filterPart(part, (key) => !named.has(key)),
 		unread: unread.filter((entry) => !named.has(keyOf(entry) as string)),
 	};
 }
@@ -59,12 +56,14 @@ async function onlyHere(env: CloudflareEnv, part: ReadManifestPart): Promise<Rea
  * The second half of a rebuild. The walk has listed every file of the database in new parts, so each old part is cut
  * down to the files only it names, and one that is damaged becomes empty. Until its turn an old part stays as it was,
  * so a rebuild that stops halfway has lost nothing. A new list that is shorter than the old one has lost files of
- * deleted mail that only a damaged part named: they count as failed, as nothing can name them any more.
+ * deleted mail that only a damaged part named: they count as failed until the search that follows (`searchStep`) finds
+ * their copies.
  */
 export async function mergeStep(
 	env: CloudflareEnv,
 	run: BackupObjectsCopyRun,
 	prefix: string,
+	{ oddSizes }: Ledger,
 ): Promise<{ next: BackupObjectsCopyRun; done: boolean }> {
 	const { parts, tries, exact } = run.rebuild!;
 	let next = run;
@@ -76,6 +75,7 @@ export async function mergeStep(
 			throw error;
 		});
 		const left = part ? await onlyHere(env, part) : { objects: [], missing: [], failed: [], unread: [] };
+		if (oddSizes) for (const { key, size } of part?.objects ?? []) if (oddSizes[key] === null) oddSizes[key] = size;
 		const { unread, ...kept } = left;
 		const written: BackupObjectsManifestPart = { ...kept, objects: [...kept.objects, ...(unread as never[])] };
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, number), written);
@@ -86,6 +86,9 @@ export async function mergeStep(
 	next = moveCopyRun(next, run.step + 1);
 	if (inexact) next.exactAt = undefined;
 	if (number <= parts) return { next: { ...next, rebuild: { ...run.rebuild!, part: number } }, done: false };
-	next.failed += Math.max(0, filesOf(run.rebuild!.before) - filesOf(next));
-	return { next: { ...next, rebuild: undefined, rebuilt: true, again: startAgain(true, tries) }, done: true };
+	const lost = Math.max(0, filesOf(run.rebuild!.before) - filesOf(next));
+	next.failed += lost;
+	const after = { rebuild: undefined, rebuilt: true as const, again: startAgain(true, tries) };
+	const search = { lost, keys: [] };
+	return { next: { ...next, ...after, search, recovered: undefined, searchUnfinished: undefined }, done: true };
 }

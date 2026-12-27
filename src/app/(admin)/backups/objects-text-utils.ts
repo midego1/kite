@@ -31,24 +31,64 @@ const goneText = (count: number) =>
 const unknownText = (count: number) =>
 	`${mailFiles(count)} ${were(count)} not found. When this backup was made, Kite could not yet tell files that are gone from files it could not reach.`;
 
-/** What a finished or waiting copy is short of, in full sentences; empty when nothing is missing. */
-function shortfall(backup: BackupItem): BackupLine[] {
-	const { objectsFailed, objectsMissing } = backup;
+const uncheckedText = (count: number) =>
+	`${mailFiles(count)} in this backup could not be compared with the original yet or ${count === 1 ? "differs" : "differ"} from it, so Kite does not know whether ${count === 1 ? "it is" : "they are"} right.`;
+
+/** Files without any copy: a copy that was found and cannot be checked counts as failed too, and is said apart. */
+const withoutCopy = (backup: BackupItem) => Math.max(0, (backup.objectsFailed ?? 0) - backup.objectsKept);
+
+const keptText = (count: number) =>
+	`${mailFiles(count)} ${were(count)} found in this backup, but Kite cannot tell whether ${count === 1 ? "it is" : "they are"} right.`;
+
+/** What a damaged list of files left behind, and what became of it. */
+function searchLines(backup: BackupItem): BackupLine[] {
+	const { objectsRecovered: recovered, objectsKept: kept, objectsSearchUnfinished: unfinished } = backup;
 	const lines: BackupLine[] = [];
-	if (backup.objectsWaiting && objectsFailed)
+	if (recovered)
 		lines.push({
-			text: `${mailFiles(objectsFailed)} could not be copied yet. Kite tries again within a few minutes.`,
+			text: `The list of this backup was damaged. Kite found ${mailFiles(recovered)} it no longer named, checked ${recovered === 1 ? "it" : "them"} and uses ${recovered === 1 ? "it" : "them"} again.`,
+			tone: "neutral",
+		});
+	if (kept)
+		lines.push({
+			text: `Incomplete: ${keptText(kept)} ${kept === 1 ? "It stays" : "They stay"} with the backup and ${are(kept)} not used for a restore. For a complete backup, make a new one.`,
 			tone: "warning",
 		});
-	else if (objectsFailed)
+	if (unfinished)
 		lines.push({
-			text: `Incomplete: ${mailFiles(objectsFailed)} ${are(objectsFailed)} not in this backup. ${reasonText(objectsFailed, backup.objectsUnreachable)}`,
+			text: "The list of this backup was damaged, and Kite could not finish making it again, so it may hold files it does not name. Retry copying goes on with it.",
+			tone: "warning",
+		});
+	return lines;
+}
+
+/** What a finished or waiting copy is short of, in full sentences; empty when nothing is missing. */
+function shortfall(backup: BackupItem): BackupLine[] {
+	const { objectsMissing } = backup;
+	const failed = withoutCopy(backup);
+	const lines: BackupLine[] = [];
+	if (backup.objectsWaiting && failed)
+		lines.push({
+			text: `${mailFiles(failed)} could not be copied yet. Kite tries again within a few minutes.`,
+			tone: "warning",
+		});
+	else if (failed)
+		lines.push({
+			text: `Incomplete: ${mailFiles(failed)} ${are(failed)} not in this backup. ${reasonText(failed, backup.objectsUnreachable)}`,
 			tone: "error",
 		});
-	if (objectsMissing && backup.completeness === "unknown")
+	const { objectsUnchecked: unchecked, objectsChanged: changed } = backup;
+	if (unchecked)
+		lines.push({ text: `${uncheckedText(unchecked)} Retry copying to check, or make a new backup.`, tone: "warning" });
+	if (changed)
+		lines.push({
+			text: `${mailFiles(changed)} ${changed === 1 ? "has" : "have"} changed since this backup was made. The backup keeps ${changed === 1 ? "it" : "them"} as ${changed === 1 ? "it was" : "they were"}.`,
+			tone: "neutral",
+		});
+	if (backup.objectsMissingUnknown && objectsMissing)
 		lines.push({ text: `${unknownText(objectsMissing)} Retry copying to find out.`, tone: "warning" });
 	else if (objectsMissing) lines.push({ text: goneText(objectsMissing), tone: "neutral" });
-	return lines;
+	return [...lines, ...searchLines(backup)];
 }
 
 /** What a backup holds besides the database. */
@@ -93,8 +133,9 @@ export function keptLine(backup: BackupItem): BackupLine | null {
 export function restoreLine(backup: BackupItem): BackupLine | null {
 	const result = parseObjectsRestore(backup.objectsRestore);
 	if (!result || backup.objectsStatus === "restoring") return null;
-	const { restored, present, failed, unreachable = 0, absent = 0, interrupted } = result;
-	const parts = [`${restored.toLocaleString()} restored`, `${present.toLocaleString()} already there`];
+	const { restored, present, failed, unchecked = 0, unreachable = 0, absent = 0, interrupted } = result;
+	const without = unchecked ? ` (${unchecked.toLocaleString()} of them without a check of the content)` : "";
+	const parts = [`${restored.toLocaleString()} restored${without}`, `${present.toLocaleString()} already there`];
 	if (failed) parts.push(`${failed.toLocaleString()} could not be restored`);
 	if (unreachable) parts.push(`${unreachable.toLocaleString()} not restored because the file storage was out of reach`);
 	if (absent) parts.push(`${absent.toLocaleString()} not in this backup and not in storage`);
@@ -102,7 +143,7 @@ export function restoreLine(backup: BackupItem): BackupLine | null {
 	const incomplete = failed > 0 || unreachable > 0 || !!interrupted;
 	return {
 		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}`,
-		tone: incomplete ? "error" : absent ? "warning" : "neutral",
+		tone: incomplete ? "error" : absent || unchecked ? "warning" : "neutral",
 	};
 }
 
@@ -128,19 +169,30 @@ function examples(files: NamedMissingFile[], total: number): string {
 export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | null): string | null {
 	if (backup.objectsStatus === "failed")
 		return "This backup is incomplete: copying its mail files stopped before it finished. Mail files that are not in it come back only if they are still in storage. Retry copying them first if you can.";
-	const failed = backup.objectsFailed ?? 0;
+	const failed = withoutCopy(backup);
 	const missing = backup.objectsMissing ?? 0;
 	const named = files?.copy ?? [];
-	const notCopied = named.filter((file) => !wasNotFound(file));
+	const notCopied = named.filter((file) => !wasNotFound(file) && file.why !== "unverified");
 	const notFound = named.filter(wasNotFound);
 	const parts: string[] = [];
 	if (failed)
 		parts.push(
 			`This backup is incomplete: ${mailFiles(failed)} ${are(failed)} not in it. ${reasonText(failed, backup.objectsUnreachable)} A restore brings ${failed === 1 ? "it" : "them"} back only if still in storage.${examples(notCopied, failed)}`,
 		);
+	if (backup.objectsKept)
+		parts.push(
+			`${keptText(backup.objectsKept)} A restore does not use ${backup.objectsKept === 1 ? "it" : "them"}.${examples(
+				named.filter((file) => file.why === "unverified"),
+				backup.objectsKept,
+			)}`,
+		);
+	if (backup.objectsUnchecked)
+		parts.push(
+			`${uncheckedText(backup.objectsUnchecked)} A restore uses ${backup.objectsUnchecked === 1 ? "it" : "them"} and says how many it put back without a check.`,
+		);
 	if (missing)
 		parts.push(
-			`${backup.completeness === "unknown" ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(notFound, missing)}`,
+			`${backup.objectsMissingUnknown ? `This backup may be incomplete: ${unknownText(missing)}` : goneText(missing)}${examples(notFound, missing)}`,
 		);
 	return parts.join("\n\n") || null;
 }

@@ -16,9 +16,13 @@ import { root } from "./modules-bundle.mjs";
  */
 const directory = makeBundleDirectory("kite-backup-outage-");
 const scratch = mkdtempSync(join(tmpdir(), "kite-backup-outage-"));
-after(() => {
+const cleanUp = () => {
 	for (const path of [directory, scratch]) rmSync(path, { recursive: true, force: true });
-});
+};
+after(cleanUp);
+// A run that fails before its tests or is stopped gets no `after`.
+process.once("exit", cleanUp);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
 
 await build({
 	stdin: {
@@ -106,31 +110,50 @@ export const START = Date.UTC(2026, 9, 1, 2);
 const HOSTS = { "mail.files.example.net": "mail", "backups.files.example.net": "backups" };
 /** A cold store's host, whose name never resolves. */
 const NOWHERE = "cold.files.example.net";
+/** A store may answer fewer keys than asked for. */
+const LIST_PAGE = 20;
 const NO_SUCH_KEY = "<Error><Code>NoSuchKey</Code><Message>No such key</Message></Error>";
 
-/** An S3 bucket as far as whole objects, ranges, looks, deletes and lists go. */
-async function answer(objects, url, init, etagOf) {
+/** The metadata an object was sent with, by its bytes, so a test can put an object in a store without any. */
+const metadataOf = new WeakMap();
+
+/** An S3 bucket as far as whole objects, ranges, looks, deletes and lists go. `headersOf` adds headers to an object. */
+async function answer(objects, url, init, etagOf, headersOf) {
 	const [, bucket, ...rest] = url.pathname.split("/");
 	assert.ok(bucket);
 	const key = rest.map(decodeURIComponent).join("/");
 	const method = init?.method ?? "GET";
 	if (!key) {
 		const prefix = url.searchParams.get("prefix") ?? "";
-		const entries = [...objects.keys()]
-			.filter((name) => name.startsWith(prefix))
-			.map(
-				(name) =>
-					`<Contents><Key>${name}</Key><Size>${objects.get(name).byteLength}</Size><LastModified>2026-10-01T00:00:00.000Z</LastModified><ETag>"1"</ETag></Contents>`,
-			);
-		return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${entries.join("")}</ListBucketResult>`);
+		const after = url.searchParams.get("start-after") ?? "";
+		const names = [...objects.keys()].filter((name) => name.startsWith(prefix) && name > after).sort();
+		const page = names.slice(0, Math.min(Number(url.searchParams.get("max-keys") ?? 1000), LIST_PAGE));
+		const entries = page.map(
+			(name) =>
+				`<Contents><Key>${name}</Key><Size>${objects.get(name).byteLength}</Size><LastModified>2026-10-01T00:00:00.000Z</LastModified><ETag>"1"</ETag></Contents>`,
+		);
+		return new Response(
+			`<ListBucketResult><IsTruncated>${page.length < names.length}</IsTruncated><NextContinuationToken>next</NextContinuationToken>${entries.join("")}</ListBucketResult>`,
+		);
 	}
-	if (method === "PUT") objects.set(key, new Uint8Array(await new Response(init.body).arrayBuffer()));
+	if (method === "PUT") {
+		const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
+		objects.set(key, bytes);
+		metadataOf.set(
+			bytes,
+			Object.fromEntries([...new Headers(init.headers)].filter(([name]) => name.startsWith("x-amz-meta-"))),
+		);
+	}
 	if (method === "DELETE") return (objects.delete(key), new Response(null, { status: 204 }));
 	const found = objects.get(key);
 	if (!found) return new Response(method === "HEAD" ? null : NO_SUCH_KEY, { status: 404 });
 	const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("range") ?? "");
 	const body = range ? found.slice(Number(range[1]), Number(range[2]) + 1) : found;
-	const headers = { etag: `"${etagOf(found)}"`, "content-length": String(body.byteLength) };
+	const headers = {
+		...headersOf(metadataOf.get(found) ?? {}),
+		etag: `"${etagOf(found)}"`,
+		"content-length": String(body.byteLength),
+	};
 	if (range) headers["content-range"] = `bytes ${range[1]}-${range[2]}/${found.byteLength}`;
 	return new Response(method === "GET" ? body : null, { status: range ? 206 : 200, headers });
 }
@@ -141,7 +164,8 @@ export const FILES = MAILS + 2;
 
 export async function outageFixture(t, { settings = "" } = {}) {
 	t.mock.timers.enable({ apis: ["Date"], now: START });
-	const path = join(mkdtempSync(join(scratch, "db-")), "kite.db");
+	const home = mkdtempSync(join(scratch, "test-"));
+	const path = join(home, "kite.db");
 	cpSync(migrated, path);
 	const db = new lib.SqliteDatabase(path);
 	const stores = { mail: new Map(), backups: new Map() };
@@ -152,9 +176,13 @@ export async function outageFixture(t, { settings = "" } = {}) {
 	const etags = { mail: () => "1", backups: () => "1" };
 	/** `altering[name](key)`: the store keeps other bytes of the same length than it was sent. */
 	const altering = { mail: () => false, backups: () => false };
+	/** `headers[name](metadata)`: what the store answers with an object besides its size and ETag. */
+	const headers = { mail: (metadata) => metadata, backups: (metadata) => metadata };
+	/** Every request, as `<store> <method> <key>`. */
+	const requests = [];
 	const writes = [];
 	const queue = [];
-	const files = new lib.FileBucket(mkdtempSync(join(scratch, "files-")));
+	const files = new lib.FileBucket(join(home, "files"));
 	const raw = {
 		DB: db,
 		BUCKET: files,
@@ -174,16 +202,19 @@ export async function outageFixture(t, { settings = "" } = {}) {
 		const name = HOSTS[url.host];
 		assert.ok(name, `an unexpected request to ${url.host}`);
 		const key = url.pathname.split("/").slice(2).join("/");
-		const failure = failing[name](key, init?.method ?? "GET");
+		const method = init?.method ?? "GET";
+		requests.push(`${name} ${key ? method : "LIST"} ${key || url.searchParams.get("prefix")}`);
+		const failure = await failing[name](key, method);
 		if (failure === "network") throw new TypeError("fetch failed");
 		if (failure) {
 			const { status = 500, code = "InternalError" } = failure;
 			return new Response(`<Error><Code>${code}</Code></Error>`, { status });
 		}
 		if (init?.method === "PUT") writes.push(`${name}/${key}`);
-		if (init?.method !== "PUT" || !altering[name](key)) return answer(stores[name], url, init, etags[name]);
+		if (init?.method !== "PUT" || !altering[name](key))
+			return answer(stores[name], url, init, etags[name], headers[name]);
 		const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
-		return answer(stores[name], url, { ...init, body: sent.fill(88) }, etags[name]);
+		return answer(stores[name], url, { ...init, body: sent.fill(88) }, etags[name], headers[name]);
 	});
 	const credentials = await lib.sealSetting(raw, JSON.stringify({ accessKeyId: "id", secretAccessKey: "invented" }));
 	for (const [host, name] of Object.entries(HOSTS)) {
@@ -239,6 +270,8 @@ export async function outageFixture(t, { settings = "" } = {}) {
 		delete globalThis.__testCookies;
 		lib.clearStorageConfigCache();
 		db.db.close();
+		// At once: a file of tests would leave one database for each of them until it ends.
+		rmSync(home, { recursive: true, force: true });
 	});
 
 	const setTime = (at) => t.mock.timers.setTime(Math.max(at, Date.now()));
@@ -292,7 +325,7 @@ export async function outageFixture(t, { settings = "" } = {}) {
 	};
 	const copied = (id) => [...stores.backups.keys()].filter((key) => key.includes(`-${id}/files/`));
 	return {
-		...{ env, raw, db, stores, files, down, failing, etags, altering, queue, writes, originals },
+		...{ env, raw, db, stores, files, down, failing, etags, altering, headers, requests, queue, writes, originals },
 		...{ setTime, work, rows, row, listed, backUp, nights, request, alerts, copied },
 	};
 }

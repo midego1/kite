@@ -236,8 +236,10 @@ test("Send waits for a removal on its way, takes no input meanwhile, and gives u
 			await press();
 			// Nothing leaves while the file may still be on the message, and nothing typed now could be left behind.
 			await expect(popup).toHaveAttribute("inert", "");
+			// Nor are they shortcuts on the mail behind: the "a" of "late" would ask to reply to all.
 			await page.keyboard.type("Too late");
 			await page.waitForTimeout(1_500);
+			await expect(page.getByRole("alertdialog")).toHaveCount(0);
 			expect(sends).toBe(0);
 		};
 		const refused = async () => {

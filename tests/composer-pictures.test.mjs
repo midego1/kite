@@ -16,6 +16,10 @@ const {
 	withoutPicture,
 	listedAttachments,
 	createEmailHtmlSanitizer,
+	splitStoredDraftHtml,
+	joinQuotedHtml,
+	resolveAutoDirections,
+	linkifyOutgoingHtml,
 } = await bundleModules(
 	"kite-composer-pictures-",
 	[
@@ -25,13 +29,17 @@ const {
 		],
 		["listedAttachments", "src/components/compose/compose-attachment-utils.ts"],
 		["createEmailHtmlSanitizer", "src/app/(dashboard)/inbox/[messageId]/email-html-sanitizer-utils.ts"],
+		["splitStoredDraftHtml, joinQuotedHtml, resolveAutoDirections", "src/components/compose/rich-text-utils.ts"],
+		["linkifyOutgoingHtml", "src/lib/email/linkify-dom-utils.ts"],
 	],
 	// A wide slice of the app: its gated utility files are covered by their own tests.
 	{ sourcemap: false },
 );
 
 const { window } = new JSDOM("<!doctype html><body></body>", { url: "https://kite.example/inbox" });
-globalThis.document = window.document;
+globalThis.window = window;
+for (const name of ["document", "Node", "NodeFilter", "Element", "HTMLElement", "DOMParser"])
+	globalThis[name] = window[name];
 const sanitize = createEmailHtmlSanitizer(window);
 
 const file = (id, contentId, extra = {}) => ({
@@ -200,9 +208,9 @@ test("a reference no file answers is written back as it was, a file's own by the
 	const pictures = composerPictures("draft", [file("a", "Plan@x")]);
 	const cases = [
 		"cid:plan@x",
-		"cid:<Plan@x>",
+		"cid:%3CPlan@x%3E",
 		"CID:other@elsewhere",
-		'cid:"><img src=x onerror=alert(1)>',
+		"cid:plan@x(Logo)",
 		"cid:javascript:alert(1)",
 		"cid:%22%20onerror=%22x",
 		"cid:../../api/messages/other",
@@ -214,14 +222,81 @@ test("a reference no file answers is written back as it was, a file's own by the
 				const clone = element.cloneNode(true);
 				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", value]]], value);
 			}
-	// A file of the draft is named by its own Content-ID; without the files the address stays as it was written.
+	// A file of the draft is named by its own Content-ID; without the files only a plain address stays.
 	for (const value of ["CID:Plan@x", "  cId:Plan@x\n", "c\tid:Plan@x", "cid:Plan%40x"]) {
 		assert.deepEqual(images(editorPictureHtml(held(value, ""), pictures)), [[["src", "cid:Plan@x"]]], value);
-		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [[["src", value]]], value);
+		const plain = value === "CID:Plan@x" || value === "cid:Plan%40x";
+		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [plain ? [["src", value]] : []], value);
 	}
 	// Entities are the parser's to decode: the same rules then apply to what they spell.
 	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
 	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);
+});
+
+/** Values no file answers that are not a `cid:` address from the first character to the last. */
+const NOT_PLAIN = [
+	" cid:x@y",
+	"cid:x@y ",
+	"\u00a0cid:x@y",
+	"\ncid:x@y",
+	"c\tid:x@y",
+	"cid:x\r\ny",
+	"cid:x y",
+	"cid:x\u0001y",
+	"cid:x\u0085y",
+	"cid:",
+	'cid:"><img src=x onerror=alert(1)>',
+	"cid:x'onerror='alert(1)",
+	"cid:<svg/onload=alert(1)>",
+	" cid:javascript:alert(1)",
+];
+/** Another address in front of or behind a `cid:` one. */
+const OTHER_SCHEME = [
+	"javascript:cid:x@y",
+	"data:text/html,cid:x@y",
+	"https://tracker.example/cid:x@y",
+	"xcid:x@y",
+	"\u0001cid:x@y",
+];
+
+/** Everything an image can be given, by opening a draft, saving it, sending it and previewing what is sent. */
+function journey(html, pictures) {
+	const opened = splitStoredDraftHtml(html, (quoted) => sanitize(quoted, { forOutgoing: true })).body;
+	const shown = displayedPictureHtml(opened, pictures);
+	const saved = editorPictureHtml(editor(shown), pictures);
+	const sent = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(saved), null));
+	return { shown, saved, sent, previewed: displayedPictureHtml(sent, pictures) };
+}
+
+const sources = (html) => images(html).flatMap((attributes) => attributes.filter(([name]) => name === "src"));
+
+test("only a plain cid: address is ever written into src; anything else is left out", () => {
+	const pictures = composerPictures("draft", [file("a", "plan@x")]);
+	for (const value of NOT_PLAIN)
+		for (const element of [held(value, ""), held(null, value), held(value, "https://tracker.example/p.png")])
+			for (const files of [pictures, null])
+				assert.deepEqual(images(editorPictureHtml(element.cloneNode(true), files)), [[]], JSON.stringify(value));
+	// From a stored draft, through the composer and out again.
+	for (const value of [...NOT_PLAIN, ...OTHER_SCHEME]) {
+		const image = held(null, value).innerHTML;
+		for (const files of [pictures, null]) {
+			const { shown, saved, sent, previewed } = journey(`<p>Hi</p>${image}`, files);
+			for (const html of [shown, saved, sent, previewed])
+				for (const [, src] of sources(html)) {
+					// Only the sanitizer's own https: picture, which is not a `cid:` one, may be anything else.
+					assert.ok(
+						src === "" || /^cid:[^\s\p{Cc}"'<>]+$/iu.test(src) || src === value,
+						`${JSON.stringify(value)}: ${src}`,
+					);
+					if (src === value) assert.match(value, /^https:/);
+				}
+		}
+	}
+	// The spellings other mail apps use stay as they are stored.
+	for (const value of ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png", "cid:in@x", "cid:plan%40x", "cid:é@x"]) {
+		const { saved, sent } = journey(`<p>Hi</p><img src="${value}">`, null);
+		assert.deepEqual([sources(saved), sources(sent)], [[["src", value]], [["src", value]]], value);
+	}
 });
 
 test("a forwarded mail, a reopened draft and the folded quote bring no note or script address of their own", () => {

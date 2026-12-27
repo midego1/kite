@@ -6,11 +6,11 @@ import { withoutNewUnansweredPictures } from "./inline-picture-utils";
 export async function withoutNewBrokenPictures(
 	env: CloudflareEnv,
 	draft: { id: string; htmlBody: string | null; textBody: string | null },
-	html: string,
+	html: string | undefined,
 	files: Pick<AttachmentContent, "contentId">[],
-): Promise<string> {
-	// Every picture has its file: nothing to compare with the stored draft.
-	if (withoutNewUnansweredPictures(html, null, files) === html) return html;
+): Promise<string | undefined> {
+	// No text, or every picture has its file: nothing to compare with the stored draft.
+	if (!html || withoutNewUnansweredPictures(html, null, files) === html) return html;
 	// An imported draft keeps a large body in the Mail store; a body that cannot be read now must not count as empty.
 	const [stored] = await loadMessageBodies(env, [draft], { strict: true });
 	return withoutNewUnansweredPictures(html, stored.htmlBody, files);

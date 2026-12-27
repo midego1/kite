@@ -51,6 +51,7 @@ function keyId(event: KeyboardEvent): string {
  * Keeps keys from a page nobody can see yet, until the returned function is called. It listens first, on the window
  * in the capture phase, so it covers every way a key is bound (useHotkeys, the list's own listeners, a dialog's
  * Escape), including ones added later. The browser's own keys keep their default.
+ * A send that waits for a file removal holds keys the same way, while the composer takes no input.
  *
  * A key still down at that moment was pressed at the screen, not at the page: it stays held, repeats and all, until it
  * comes up, or a fresh press says that its release was never heard (the window lost the focus).

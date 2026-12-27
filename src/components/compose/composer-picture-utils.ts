@@ -14,6 +14,10 @@ const REFERENCE = "data-kite-cid";
 const HAS_IMAGE = /<img\b/i;
 /** A length of one pixel or less; zero is `isNotDrawn`'s. */
 const PIXEL = /^\s*(?:0*\.\d+|0*1(?:\.0*)?)\s*(?:px)?\s*$/i;
+/** A `cid:` address from its first character on. */
+const CID_ADDRESS = /^cid:./i;
+/** What no address holds. */
+const NOT_IN_AN_ADDRESS = /[\s\p{Cc}"'<>]/u;
 
 /**
  * A `cid:` address built from a Content-ID alone: the scheme is written here and everything that is not plainly part
@@ -73,13 +77,17 @@ function referenceOf(image: Element): string | null {
 
 /**
  * The address an image is saved and sent with, when it stands for a `cid:` picture: the file's own name, or for one no
- * file answers the reference as it was written, so that the draft keeps it.
+ * file answers the reference as it was written, so that the draft keeps it. Text read from the page is written only
+ * when it is plainly a `cid:` address; `null` for any other, which is then left out. Undefined keeps what is there.
  */
-function savedReference(image: Element, pictures: ComposerPictures | null): string | undefined {
+function savedReference(image: Element, pictures: ComposerPictures | null): string | null | undefined {
 	const held = referenceOf(image);
 	if (held === null) return pictures?.referenceFor(image.getAttribute("src") ?? "");
 	const file = pictures?.find(held);
-	return (file && pictures?.referenceFor(file.url)) || held;
+	const own = file && pictures?.referenceFor(file.url);
+	if (own) return own;
+	if (!CID_ADDRESS.test(held) || NOT_IN_AN_ADDRESS.test(held)) return null;
+	return held;
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */
@@ -100,7 +108,8 @@ export function restorePictureReferences(root: Element | DocumentFragment, pictu
 		const reference = savedReference(image, pictures);
 		// The editor's own note never leaves the screen, whatever it holds.
 		image.removeAttribute(REFERENCE);
-		if (reference) image.setAttribute("src", reference);
+		if (reference === null) image.removeAttribute("src");
+		else if (reference) image.setAttribute("src", reference);
 	}
 }
 

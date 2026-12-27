@@ -62,7 +62,7 @@ export async function POST(request: Request) {
 			throw err;
 		}
 		// A picture the stored draft no longer names and no file answers was removed, in another tab say.
-		if (html) html = await withoutNewBrokenPictures(env, draft, html, attachments);
+		html = await withoutNewBrokenPictures(env, draft, html, attachments);
 	}
 
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);

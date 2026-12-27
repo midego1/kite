@@ -244,7 +244,8 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	if (!backup?.objectsPrefix) return false;
 	const run = await claimStep<BackupObjectsCopyRun>(env, backup, message, { run: "copy", status: "copying" });
 	if (!run) return false;
-	const ledger: Ledger = { refused: run.refused, oddSizes: run.oddSizes };
+	// A copy of the sizes: they are added to, and `run` must stay as it was read for `saveCopy` to find it.
+	const ledger: Ledger = { refused: run.refused, oddSizes: run.oddSizes && { ...run.oddSizes } };
 	const { next: after, done, delaySeconds, error } = await nextStepOrWait(env, backup, run, ledger);
 	const next = { ...after, ...ledger };
 	const status = error ? "failed" : done ? "completed" : "copying";

@@ -88,7 +88,7 @@ function inBrowser(run) {
 	}
 }
 
-/** What main's composer holds of a stored draft: the same opening, without the pictures put on screen. */
+/** A stored draft as the composer opens it, without the pictures put on screen; main's, but for `kept` addresses. */
 const onMain = (html) =>
 	inBrowser(() => {
 		const { body, quoted } = composer.splitStoredDraftHtml(html, null);
@@ -971,8 +971,17 @@ test("another app's draft keeps its pictures and their files through Kite's comp
 			const { attachments } = await appSend(await writtenByAnotherApp(source));
 			// Main's own sanitizer takes this one address; every other reference is in what main holds.
 			if (name !== "angle brackets in the reference") assert.match(main, /<img [^>]*src="cid:/);
+			if (source.kept) assert.ok(main.includes(`src="${source.kept}"`), main);
+
+			await t.test("Send before any autosave carries it too", async () => {
+				const fresh = await writtenByAnotherApp(source);
+				assert.equal((await webSend(fresh, await composerHtml(fresh))).html, main);
+			});
 
 			await t.test("an untouched autosave stores what main would", async () => {
+				await save(id, await composerHtml(id));
+				assert.equal(htmlOf(id), main || null);
+				// Opened and saved a second time, it is the same text.
 				await save(id, await composerHtml(id));
 				assert.equal(htmlOf(id), main || null);
 			});

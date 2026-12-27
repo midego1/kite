@@ -23,7 +23,8 @@ function imagesOf(html: string): Image[] {
 	};
 	const callbacks: TokenizerCallbacks = {
 		onopentagname(start, end) {
-			image = html.slice(start, end).toLowerCase() === "img" ? { start: start - 1, end } : null;
+			// A browser reads `<image>` as `<img>`.
+			image = /^(?:img|image)$/i.test(html.slice(start, end)) ? { start: start - 1, end } : null;
 		},
 		onattribname(start, end) {
 			attribute = html.slice(start, end).toLowerCase();
@@ -37,7 +38,9 @@ function imagesOf(html: string): Image[] {
 			value += String.fromCodePoint(codepoint);
 		},
 		onattribend(_quote, end) {
-			if (image && attribute === "src") image.src ??= { value, from: after, to: end };
+			// A NUL reaches a browser's attribute as U+FFFD.
+			if (image && attribute === "src")
+				image.src ??= { value: value.replaceAll("\u0000", "\ufffd"), from: after, to: end };
 		},
 		onopentagend: close,
 		onselfclosingtag: close,
@@ -51,7 +54,8 @@ function imagesOf(html: string): Image[] {
 		onend: ignore,
 	};
 	const tokenizer = new Tokenizer({ decodeEntities: true }, callbacks);
-	tokenizer.write(html);
+	// A browser ends `<![CDATA[` in HTML at the first `>`; the stand-in has the same length, so positions hold.
+	tokenizer.write(html.replaceAll("<![CDATA[", "<!(CDATA("));
 	tokenizer.end();
 	return images;
 }

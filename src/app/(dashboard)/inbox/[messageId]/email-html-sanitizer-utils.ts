@@ -7,6 +7,7 @@ import {
 	parseCssColour,
 	paintsBackground,
 } from "@/components/messages/email-colour-utils";
+import { cidAddress } from "@/lib/email/cid-url-utils";
 import { linkifyTextNodes } from "@/lib/email/linkify-dom-utils";
 import { rootDirection, withRootDirection } from "@/lib/email/root-direction-utils";
 import { markLongWords } from "@/lib/email/word-wrap-utils";
@@ -340,6 +341,16 @@ function resolveInlineFile(element: Element, attribute: "href" | "src", options:
 	return file;
 }
 
+/**
+ * A `cid:` picture that stays in the mail is written as an address, however it was spelled, so that the URL rules keep
+ * it: a file name with a space in it is a common way to name one.
+ */
+function spellCidSource(element: Element, options: SanitizeEmailHtmlOptions): void {
+	if (!options.forOutgoing && !options.keepCid) return;
+	const address = cidAddress(element.getAttribute("src") ?? "");
+	if (address) element.setAttribute("src", address);
+}
+
 /** Mail-specific rules on top of DOMPurify's output: URL policy, image blocking and CSS filtering. */
 function finishElement(
 	element: Element,
@@ -365,6 +376,7 @@ function finishElement(
 
 	if (tag === "img") {
 		const file = resolveInlineFile(element, "src", options);
+		spellCidSource(element, options);
 		const src = element.getAttribute("src");
 		if (!src || !isSafeImageUrl(src, origin, options)) {
 			element.remove();

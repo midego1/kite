@@ -222,39 +222,49 @@ test("a reference no file answers is written back as it was, a file's own by the
 				const clone = element.cloneNode(true);
 				assert.deepEqual(images(editorPictureHtml(clone, files)), [[["src", value]]], value);
 			}
-	// A file of the draft is named by its own Content-ID; without the files only a plain address stays.
-	for (const value of ["CID:Plan@x", "  cId:Plan@x\n", "c\tid:Plan@x", "cid:Plan%40x"]) {
+	// A file of the draft is named by its own Content-ID; without the files the reference stays, spelled as an address.
+	for (const [value, alone] of [
+		["CID:Plan@x", "CID:Plan@x"],
+		["  cId:Plan@x\n", "cId:Plan@x"],
+		["c\tid:Plan@x", "cid:Plan@x"],
+		["cid:Plan%40x", "cid:Plan%40x"],
+	]) {
 		assert.deepEqual(images(editorPictureHtml(held(value, ""), pictures)), [[["src", "cid:Plan@x"]]], value);
-		const plain = value === "CID:Plan@x" || value === "cid:Plan%40x";
-		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [plain ? [["src", value]] : []], value);
+		assert.deepEqual(images(editorPictureHtml(held(value, ""), null)), [[["src", alone]]], value);
 	}
 	// Entities are the parser's to decode: the same rules then apply to what they spell.
 	const spelled = '<img src="cid&#58;Plan&#64;x"><img data-kite-cid="&#106;avascript:alert(1)" src="">';
 	assert.deepEqual(images(editorPictureHtml(editor(spelled), pictures)), [[["src", "cid:Plan@x"]], [["src", ""]]]);
 });
 
-/** Values no file answers that are not a `cid:` address from the first character to the last. */
-const NOT_PLAIN = [
-	" cid:x@y",
-	"cid:x@y ",
-	"\u00a0cid:x@y",
-	"\ncid:x@y",
-	"c\tid:x@y",
-	"cid:x\r\ny",
-	"cid:x y",
-	"cid:x\u0001y",
-	"cid:x\u0085y",
-	"cid:",
-	'cid:"><img src=x onerror=alert(1)>',
-	" cid:javascript:alert(1)",
-];
-/** Quotes and angle brackets are written the way an address spells them, which names the same file. */
+/** References no file answers, and the address each is written as: the same reference, spelled as a browser would. */
 const SPELLED_OUT = [
+	[" cid:x@y", "cid:x@y"],
+	["cid:x@y ", "cid:x@y"],
+	["\u00a0cid:x@y", "cid:x@y"],
+	["\ncid:x@y", "cid:x@y"],
+	["c\tid:x@y", "cid:x@y"],
+	["cid:x\r\ny", "cid:xy"],
+	["cid:x y", "cid:x%20y"],
+	["cid: x@y", "cid:%20x@y"],
+	["cid:x\u0001y", "cid:x%01y"],
+	["cid:x@y\u0001", "cid:x@y%01"],
+	["cid:x\u0085y", "cid:x%C2%85y"],
+	["cid:x\u00a0y", "cid:x%C2%A0y"],
+	["cid:x\u3000y", "cid:x%E3%80%80y"],
+	["cid:my plan.png", "cid:my%20plan.png"],
+	["cid:100% plan.png", "cid:100%25%20plan.png"],
+	["cid:100%ad plan.png", "cid:100%25ad%20plan.png"],
+	["cid:kế hoạch.png", "cid:kế%20hoạch.png"],
 	["cid:<Plan@x>", "cid:%3CPlan@x%3E"],
 	["cid:<svg/onload=alert(1)>", "cid:%3Csvg/onload=alert(1)%3E"],
 	["cid:x'onerror='alert(1)", "cid:x%27onerror=%27alert(1)"],
 	['cid:"><script>', "cid:%22%3E%3Cscript%3E"],
+	['cid:"><img src=x onerror=alert(1)>', "cid:%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E"],
+	[" cid:javascript:alert(1)", "cid:javascript:alert(1)"],
 ];
+/** A `cid:` that names nothing, which main drops too. */
+const NAMES_NOTHING = ["cid:", " cid: ", "cid:\n"];
 /** Another address in front of or behind a `cid:` one. */
 const OTHER_SCHEME = [
 	"javascript:cid:x@y",
@@ -275,35 +285,59 @@ function journey(html, pictures) {
 
 const sources = (html) => images(html).flatMap((attributes) => attributes.filter(([name]) => name === "src"));
 
-test("only a cid: address without markup is ever written into src; anything else is left out", () => {
+test("a cid: reference is never left out for its spelling, and only an address is written into src", () => {
 	const pictures = composerPictures("draft", [file("a", "plan@x")]);
-	for (const value of NOT_PLAIN)
+	for (const value of NAMES_NOTHING)
+		for (const element of [held(value, ""), held(null, value)])
+			assert.deepEqual(images(editorPictureHtml(element, pictures)), [[]], JSON.stringify(value));
+	for (const [value, written] of SPELLED_OUT) {
+		const address = [["src", written]];
 		for (const element of [held(value, ""), held(null, value), held(value, "https://tracker.example/p.png")])
 			for (const files of [pictures, null])
-				assert.deepEqual(images(editorPictureHtml(element.cloneNode(true), files)), [[]], JSON.stringify(value));
-	for (const [value, written] of SPELLED_OUT)
-		for (const element of [held(value, ""), held(null, value)])
-			assert.deepEqual(images(editorPictureHtml(element, pictures)), [[["src", written]]], value);
-	// From a stored draft, through the composer and out again.
-	for (const value of [...NOT_PLAIN, ...OTHER_SCHEME]) {
+				assert.deepEqual(images(editorPictureHtml(element.cloneNode(true), files)), [address], JSON.stringify(value));
+		// From a stored draft: opened, saved and sent, and the same again from what was sent.
+		const image = held(null, value).innerHTML;
+		for (const files of [pictures, null]) {
+			const first = journey(`<p>Hi</p>${image}`, files);
+			for (const { saved, sent } of [first, journey(first.sent, files)])
+				assert.deepEqual([sources(saved), sources(sent)], [address, address], JSON.stringify(value));
+		}
+		// A forwarded quote keeps it too.
+		assert.deepEqual(sources(sanitize(image, { keepCid: true })), address, JSON.stringify(value));
+	}
+	// Another address is not a `cid:` one: it is gone, or it is the sanitizer's own https: picture.
+	for (const value of OTHER_SCHEME) {
 		const image = held(null, value).innerHTML;
 		for (const files of [pictures, null]) {
 			const { shown, saved, sent, previewed } = journey(`<p>Hi</p>${image}`, files);
 			for (const html of [shown, saved, sent, previewed])
-				for (const [, src] of sources(html)) {
-					// Only the sanitizer's own https: picture, which is not a `cid:` one, may be anything else.
-					assert.ok(
-						src === "" || /^cid:[^\s\p{Cc}"'<>]+$/iu.test(src) || src === value,
-						`${JSON.stringify(value)}: ${src}`,
-					);
-					if (src === value) assert.match(value, /^https:/);
-				}
+				for (const [, src] of sources(html)) assert.ok(src === value && /^https:/.test(src), `${value}: ${src}`);
 		}
 	}
-	// The spellings other mail apps use stay as they are stored.
-	for (const value of ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png", "cid:in@x", "cid:plan%40x", "cid:é@x"]) {
+	// The spellings other mail apps use that already are addresses stay as they are stored.
+	for (const value of ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png", "cid:100%.png", "cid:plan%40x", "cid:é@x"]) {
 		const { saved, sent } = journey(`<p>Hi</p><img src="${value}">`, null);
 		assert.deepEqual([sources(saved), sources(sent)], [[["src", value]], [["src", value]]], value);
+	}
+});
+
+test("a reference with a space in it finds its file, after saving and opening twice and in what is sent", () => {
+	for (const [reference, contentId] of [
+		["cid:plan one@x", "plan one@x"],
+		["cid:100% plan@x", "100% plan@x"],
+		["cid:100%ad plan@x", "100%ad plan@x"],
+		["cid:kế hoạch@x", "kế hoạch@x"],
+		["cid:my\u00a0plan@x", "my\u00a0plan@x"],
+		[" cid:PLAN@x\n", "PLAN@x"],
+	]) {
+		const pictures = composerPictures("draft", [file("a", contentId)]);
+		let html = held(null, reference).innerHTML;
+		for (let opening = 0; opening < 2; opening += 1) {
+			const { shown, sent, previewed } = journey(html, pictures);
+			for (const drawn of [shown, previewed]) assert.deepEqual(sources(drawn), [["src", url("a")]], reference);
+			html = sent;
+		}
+		assert.match(sources(html)[0][1], /^cid:[^\s\p{Cc}"'<>]+$/u);
 	}
 });
 

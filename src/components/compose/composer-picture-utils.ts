@@ -7,20 +7,13 @@
  */
 import { isNotDrawn } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer-utils";
 import { createInlineFiles } from "@/components/messages/inline-files-utils";
-import { cidUrlIds } from "@/lib/email/cid-url-utils";
+import { cidAddress, cidUrlIds } from "@/lib/email/cid-url-utils";
 import type { ComposerPictureFile, ComposerPictures } from "./composer-picture-types";
 
 const REFERENCE = "data-kite-cid";
 const HAS_IMAGE = /<img\b/i;
 /** A length of one pixel or less; zero is `isNotDrawn`'s. */
 const PIXEL = /^\s*(?:0*\.\d+|0*1(?:\.0*)?)\s*(?:px)?\s*$/i;
-/** A `cid:` address from its first character on. */
-const CID_ADDRESS = /^cid:./i;
-/** What no address holds. */
-const NOT_IN_AN_ADDRESS = /[\s\p{Cc}]/u;
-
-/** A quote or an angle bracket as an address spells it, which names the same file. */
-const spelledOut = (mark: string) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`;
 
 /**
  * A `cid:` address built from a Content-ID alone: the scheme is written here and everything that is not plainly part
@@ -34,7 +27,9 @@ function cidReference(contentId: string): string {
 		held ? `%${held}` : decodeURIComponent(match),
 	);
 	// The sanitizer drops an address with a bare apostrophe, which would take the picture out at the next opening.
-	return `cid:${plain.replaceAll("'", "%27")}`;
+	const address = `cid:${plain.replaceAll("'", "%27")}`;
+	// A held `%XX` that is no text would stop what follows it from being decoded; then every `%` is spelled out.
+	return cidUrlIds(address).includes(contentId) ? address : `cid:${encoded.replaceAll("'", "%27")}`;
 }
 
 /** Only the draft's own files, by ids Kite made: a reference is nothing but a key to look one of them up with. */
@@ -80,18 +75,16 @@ function referenceOf(image: Element): string | null {
 
 /**
  * The address an image is saved and sent with, when it stands for a `cid:` picture: the file's own name, or for one no
- * file answers the reference as it was written, so that the draft keeps it. Text read from the page is written only
- * as a `cid:` address from its first character, with nothing in it that could be markup; `null` for any other, which
- * is then left out. Undefined keeps what is there.
+ * file answers the reference as it was written, spelled as an address, so that the draft keeps it. Text read from the
+ * page is never written as it stands; `null` for a `cid:` that names nothing, which is then left out. Undefined keeps
+ * what is there.
  */
 function savedReference(image: Element, pictures: ComposerPictures | null): string | null | undefined {
 	const held = referenceOf(image);
 	if (held === null) return pictures?.referenceFor(image.getAttribute("src") ?? "");
 	const file = pictures?.find(held);
 	const own = file && pictures?.referenceFor(file.url);
-	if (own) return own;
-	if (!CID_ADDRESS.test(held) || NOT_IN_AN_ADDRESS.test(held)) return null;
-	return held.replace(/["'<>]/g, spelledOut);
+	return own || cidAddress(held);
 }
 
 /** Points each referenced image at its file; one no drawable file answers gets an empty address, which loads nothing. */

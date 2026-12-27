@@ -60,6 +60,15 @@ test("a reference the stored draft already holds stays, however it is written no
 	assert.equal(withoutNewUnansweredPictures(html, stored, []), '<img src="cid:%3Clogo@x%3E"><img src="cid:Other@x">');
 });
 
+test("what the stored draft holds is read as a browser reads it", () => {
+	for (const [stored, written] of [
+		['<image src="cid:a@x">', '<img src="cid:a@x">'],
+		['<![CDATA[><img src="cid:a@x">]]>', '<img src="cid:a@x">'],
+		['<img src="cid:a\u0000@x">', '<img src="cid:a\ufffd@x">'],
+	])
+		assert.equal(withoutNewUnansweredPictures(written, stored, []), written, stored);
+});
+
 test("a picture that becomes a link is shown from it, and only the image address changes", () => {
 	const html = `<a href="cid:big@x">see</a><img alt="a > b" SRC = 'cid:big&#64;x' width="10"><img src="cid:small@x">`;
 

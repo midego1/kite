@@ -34,7 +34,7 @@ const NOT_IN_AN_ADDRESS = /[\s\p{Cc}"'<>]/gu;
 const PERCENT = /(?:%[0-9a-f]{2})+|%/gi;
 
 // `encodeURIComponent` leaves an apostrophe as it is.
-const spelledOut = (mark: string) => encodeURIComponent(mark).replace("'", "%27");
+const spelledOut = (mark: string) => encodeURIComponent(mark).replaceAll("'", "%27");
 
 /**
  * A `cid:` URL as an address, which the sanitizer of outgoing mail keeps: read as `cidUrlIds` reads it, with what no

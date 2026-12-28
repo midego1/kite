@@ -83,6 +83,18 @@ export function claudeThinkingDefault(
 }
 
 /**
+ * Whether a model takes a schema as Anthropic's `output_config.format`, by the same ids as @ai-sdk/anthropic: a
+ * Claude model other than 4.0, 3 and older. Automatic reading asks for it by name, because from 4.0.95 the SDK
+ * sends a forced `json` tool instead once a schema has more than ten optional properties, as Money Watch's does.
+ */
+export function claudeHasStructuredOutput(modelId: string | null | undefined): boolean {
+	const id = modelId ?? "";
+	if (!id.includes("claude-") || /claude-(instant(-|$)|v?2($|[-.:])|3($|[-.]))/.test(id)) return false;
+	if (/claude-opus-4[-@]/.test(id)) return /claude-opus-4-[15-8]/.test(id);
+	return !/claude-sonnet-4[-@]/.test(id) || /claude-sonnet-4-[56]/.test(id);
+}
+
+/**
  * The most a Workers AI request is widened to when its cut-off answer is asked once more: some Workers AI models
  * refuse a larger `max_tokens`. A first request above it keeps its own cap.
  */

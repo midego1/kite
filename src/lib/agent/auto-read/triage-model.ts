@@ -6,6 +6,7 @@ import {
 	type LanguageModel,
 	type LanguageModelUsage,
 } from "ai";
+import { claudeHasStructuredOutput } from "../output-budget-utils";
 import type { ModelCallOptions, ModelCallResult } from "./model-call-utils";
 import type { TriagePrompt } from "./triage-types";
 import { buildTriageJsonSchema } from "./triage-utils";
@@ -28,20 +29,29 @@ function structuredOutput(options: ModelCallOptions) {
 	return Output.object({ schema });
 }
 
+/** The options' provider options, naming the structured output mode where `claudeHasStructuredOutput` says so. */
+function providerOptions(options: ModelCallOptions, structured: boolean): ModelCallOptions["providerOptions"] {
+	if (!structured || options.preset !== "anthropic" || !claudeHasStructuredOutput(options.modelId))
+		return options.providerOptions;
+	const anthropic = { ...options.providerOptions.anthropic, structuredOutputMode: "outputFormat" };
+	return { ...options.providerOptions, anthropic };
+}
+
 /** One automatic triage request: no tools, no SDK retries (the job retries), provider-aware options. */
 export async function generateTriageText(
 	model: LanguageModel,
 	prompt: TriagePrompt,
 	options: ModelCallOptions,
 ): Promise<TriageModelResult> {
+	const output = structuredOutput(options);
 	try {
 		const result = await generateText({
 			model,
 			system: prompt.system,
 			messages: prompt.messages,
 			maxOutputTokens: options.maxOutputTokens,
-			providerOptions: options.providerOptions,
-			output: structuredOutput(options),
+			providerOptions: providerOptions(options, output !== undefined),
+			output,
 			maxRetries: 0,
 			abortSignal: AbortSignal.timeout(TRIAGE_CALL_TIMEOUT_MS),
 		});

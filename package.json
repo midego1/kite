@@ -172,7 +172,7 @@
 		"tsx": "^4.23.16",
 		"typescript": "^5.7.4",
 		"vite": "^8.4.4",
-		"wrangler": "^4.171.0"
+		"wrangler": "^4.176.0"
 	},
 	"overrides": {
 		"@esbuild-kit/core-utils": {

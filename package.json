@@ -95,7 +95,7 @@
 		"node": ">=22.21.0"
 	},
 	"dependencies": {
-		"@ai-sdk/anthropic": "^4.0.93",
+		"@ai-sdk/anthropic": "^4.0.115",
 		"@ai-sdk/openai-compatible": "^3.0.100",
 		"@modelcontextprotocol/server": "^2.4.0",
 		"@radix-ui/react-checkbox": "^1.4.1",

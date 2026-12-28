@@ -372,11 +372,19 @@ export function outputBudgetOf(options: ModelCallOptions, result?: ModelCallResu
 	};
 }
 
+/**
+ * An answer's text, or nothing when a content filter or a refusal ended it: @ai-sdk/openai-compatible gives a
+ * refusal as text with finish reason `content-filter`, which must never become a draft or a summary.
+ */
+export function usableText(result: { text: string; finishReason?: string | null }): string {
+	return result.finishReason === "content-filter" ? "" : result.text;
+}
+
 /** A `length` finish is a failed attempt: partial JSON is never parsed or repaired. */
 export function completedText(result: ModelCallResult, options?: ModelCallOptions): string {
 	if (result.finishReason === "length")
 		throw new ModelOutputTruncatedError(options ? outputBudgetOf(options, result) : null);
-	return result.text;
+	return usableText(result);
 }
 
 /** The same request with `CUT_OFF_RETRY_FACTOR` times the budget, for the one retry after a cut-off answer. */

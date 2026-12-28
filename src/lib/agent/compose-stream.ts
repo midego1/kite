@@ -6,6 +6,7 @@ import {
 	retriesAfterCutOff,
 	widenedAfterCutOff,
 	type ModelCallOptions,
+	usableText,
 } from "./auto-read/model-call-utils";
 import type { SpendReservation } from "./auto-read/spend-types";
 import { checkComposeOutput } from "./compose-output-utils";
@@ -78,7 +79,7 @@ async function streamAttempt(
 		// An answer that ran out of tokens ends mid-sentence; none of it may be inserted. The usage row records it
 		// as cut off (`settledOutcome`), and an answer that fails Kite's checks as unusable.
 		const cutOff = finishReason === "length";
-		const checked = cutOff ? null : checkComposeOutput(text, input.check);
+		const checked = cutOff ? null : checkComposeOutput(usableText({ text, finishReason }), input.check);
 		await input.settle(
 			attempt.reservation,
 			usage,

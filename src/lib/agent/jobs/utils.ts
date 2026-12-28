@@ -8,6 +8,7 @@ import {
 	callWithCutOffRetry,
 	ModelOutputTruncatedError,
 	outputBudgetOf,
+	usableText,
 } from "../auto-read/model-call-utils";
 import { personalInstructionsFor } from "../user-ai-settings";
 import { styleDescriptionFor } from "../writing-style";
@@ -107,7 +108,7 @@ async function generateRecordedDraft(
 		await record(classifyAiError(error).code);
 		throw traceAiError(error, trace);
 	}
-	const body = generated.text;
+	const body = usableText(generated);
 	// A draft that ran out of tokens ends mid-sentence: refused like Write with Kite's, its usage still counted.
 	if (generated.finishReason === "length") {
 		finishReason = "length";

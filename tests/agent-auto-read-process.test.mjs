@@ -17,6 +17,7 @@ await build({
 	entryPoints: {
 		draft: fileURLToPath(import.meta.resolve("../src/lib/agent/jobs/utils.ts")),
 		process: fileURLToPath(import.meta.resolve("../src/lib/agent/auto-read/process.ts")),
+		line: fileURLToPath(import.meta.resolve("../src/lib/agent/summaries/line-job.ts")),
 		state: fileURLToPath(import.meta.resolve("../src/lib/modules/state.ts")),
 		runtime: join(root, "server/runtime/sqlite-database.ts"),
 		migrate: join(root, "server/runtime/migrate.ts"),
@@ -37,6 +38,7 @@ await build({
 const load = (name) => import(pathToFileURL(join(outDir, `${name}.mjs`)).href);
 const { processAgentDraftJob } = await load("draft");
 const { processAgentTriageJob } = await load("process");
+const { processLineSummaryJob } = await load("line");
 const { clearModuleStateCache } = await load("state");
 const { SqliteDatabase } = await load("runtime");
 const { applyMigrations } = await load("migrate");
@@ -51,6 +53,9 @@ const benign = {
 	suspicious: { flagged: false, reasons: [] },
 };
 const reply = (content, finishReason = "stop") => ({ content, finishReason });
+const REFUSAL = "I'm sorry, but I can't help with that request.";
+/** OpenAI's shape of a refusal: no content, the sentence in `refusal`, and the answer otherwise complete. */
+const refusal = () => ({ content: null, refusal: REFUSAL, finishReason: "stop" });
 
 /**
  * Model replies, consumed in order; each entry is a reply, an HTTP status or `{ status, message }` for an
@@ -81,7 +86,13 @@ beforeEach(() => {
 			object: "chat.completion",
 			created: 0,
 			model: body.model,
-			choices: [{ index: 0, message: { role: "assistant", content: next.content }, finish_reason: next.finishReason }],
+			choices: [
+				{
+					index: 0,
+					message: { role: "assistant", content: next.content, refusal: next.refusal },
+					finish_reason: next.finishReason,
+				},
+			],
 			usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
 		});
 	};
@@ -887,4 +898,54 @@ test("concurrent deliveries of the same job claim once and never enqueue a conte
 	assert.equal(jobOf(db, jobId).status, "completed");
 	assert.deepEqual(sent, []);
 	assert.equal(requests.length, 1);
+});
+
+const draftsSaved = (db) => db.db.prepare("SELECT count(*) AS n FROM agent_draft_metadata").get().n;
+
+test("a model's refusal is never saved as the automatic draft", async (t) => {
+	const { db, env } = await setup(t);
+	db.db.exec(
+		"UPDATE mailbox_agent_settings SET auto_draft_enabled = 1, autonomy = 'off' WHERE mailbox_id = 'mailbox-a'",
+	);
+	const { jobId } = insertJob(db, { kind: "draft" });
+	replies = [refusal()];
+	await processAgentDraftJob(env, jobId);
+	assert.equal(requests.length, 1);
+	assert.equal(draftsSaved(db), 0);
+	assert.notEqual(jobOf(db, jobId).status, "completed");
+	assert.deepEqual(db.db.prepare("SELECT error_code AS code FROM ai_usage WHERE job_id = ?").all(jobId), [
+		{ code: "unusable_answer" },
+	]);
+});
+
+test("a model's refusal is never saved as a suggested reply", async (t) => {
+	const { db, env } = await setup(t);
+	const { jobId, messageId } = insertJob(db);
+	replies = [reply(JSON.stringify({ ...benign, category: "needs_reply", needsReply: true })), refusal()];
+	await processAgentTriageJob(env, jobId);
+	assert.equal(requests.length, 2);
+	assert.equal(draftsSaved(db), 0);
+	assert.ok(!suggestionsOf(db, messageId).some((suggestion) => suggestion.kind === "reply"));
+});
+
+test("a model's refusal is never stored as a message's one-line summary", async (t) => {
+	const { db, env } = await setup(t);
+	db.db.exec("UPDATE mailbox_agent_settings SET list_summaries = 1, autonomy = 'off' WHERE mailbox_id = 'mailbox-a'");
+	const { jobId } = insertJob(db, { kind: "line_summary", text: "The figures for the quarter are ready. ".repeat(20) });
+	replies = [refusal()];
+	await processLineSummaryJob(env, jobId);
+	assert.equal(requests.length, 1);
+	assert.equal(db.db.prepare("SELECT count(*) AS n FROM ai_summaries").get().n, 0);
+	assert.notEqual(jobOf(db, jobId).status, "completed");
+});
+
+test("a refused triage answer is repaired with an empty echo, never the refusal", async (t) => {
+	const { db, env } = await setup(t);
+	const { jobId } = insertJob(db);
+	replies = [refusal(), reply(JSON.stringify(benign))];
+	await processAgentTriageJob(env, jobId);
+	assert.equal(requests.length, 2);
+	assert.ok(!JSON.stringify(requests[1].body).includes(REFUSAL));
+	assert.equal(requests[1].body.messages.at(-1).content.startsWith(REPAIR_MARKER), true);
+	assert.equal(jobOf(db, jobId).status, "completed");
 });

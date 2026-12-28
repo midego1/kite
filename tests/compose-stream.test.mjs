@@ -79,7 +79,7 @@ beforeEach(() => {
 		return new Response(
 			[
 				chunk({ role: "assistant", content: "" }),
-				chunk({ content: answer }),
+				chunk(answer?.refusal ? { refusal: answer.refusal } : { content: answer }),
 				chunk({}, reason),
 				chunk(null, null, { usage: { prompt_tokens: 500, completion_tokens: 10, total_tokens: 510 } }),
 				"data: [DONE]\n\n",
@@ -390,6 +390,20 @@ test("an answer that fails Kite's checks is recorded as failed with unusable_ans
 		status: "failed",
 		error_code: "unusable_answer",
 		finish_reason: "stop",
+		cost_estimated: 0,
+	});
+});
+
+test("a model's refusal is never offered as written text", async (t) => {
+	const { db, env, user } = await setup(t);
+	answer = { refusal: "I'm sorry, but I can't help with that request." };
+	const result = await events(await createComposeStream(env, user, write()));
+	assert.equal(result.at(-1).code, "unusable_answer");
+	assert.ok(!result.some((event) => event.type === "done"));
+	assert.deepEqual(outcome(db), {
+		status: "failed",
+		error_code: "unusable_answer",
+		finish_reason: "content-filter",
 		cost_estimated: 0,
 	});
 });

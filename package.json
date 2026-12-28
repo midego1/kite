@@ -122,7 +122,7 @@
 		"lucide-react": "^1.16.0",
 		"mailauth": "^8.2.0",
 		"nanoid": "^6.0.2",
-		"next": "16.4.6",
+		"next": "16.5.3",
 		"nodemailer": "^10.2.1",
 		"postal-mime": "~4.2.1",
 		"qrcode": "^1.5.4",

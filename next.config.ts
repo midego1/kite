@@ -38,6 +38,9 @@ const nextConfig = (env: Partial<BuildVersionEnv>): NextConfig => ({
 	},
 	allowedDevOrigins: ["mail.dev"],
 	experimental: {
+		// On by default since Next 16.5: `next build` and `next dev` look up new versions online and can stop until they are
+		// run again, and `next dev` writes instructions into AGENTS.md. Kite updates its dependencies by pull request.
+		agentUpgrade: false,
 		serverActions: {
 			// Kite has no server actions, but `vite dev` treats every multipart POST without an action id as one
 			// and caps it at this size before route handlers (uploads, restore) apply their own limits. Production

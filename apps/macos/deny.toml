@@ -43,8 +43,8 @@ yanked = "deny"
 ignore = [
 	{ id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; GPUI depends on it too; jiff is a follow-up" },
 	{ id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no vulnerability; chosen by PLAN.md decision 20; jiff is a follow-up" },
-	# Drop the next entry as soon as a GPUI bump brings zbus 6.9 or newer in place of 5.x.
-	{ id = "RUSTSEC-2026-0724", reason = "zbus 5.x has no fixed release; GPUI's Linux crates pull it in; it is not in the app we ship" },
+	# zbus 5.19.1 has the fix, but the advisory does not list it yet. Drop the next entry as soon as it does.
+	{ id = "RUSTSEC-2026-0724", reason = "fixed in zbus 5.19.1, which is locked; the advisory lists only >= 6.9.0 so far" },
 ]
 
 [bans]

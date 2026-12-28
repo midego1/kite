@@ -12,6 +12,7 @@ import { ASSISTANT_DETAIL_PREFERENCE, ASSISTANT_STEPS_PREFERENCE } from "@/compo
 import { AgentDraftActions } from "./draft-card";
 import { KiteAvatar } from "./kite-avatar";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
+import { isSameOriginPath } from "@/lib/modules/path-utils";
 
 export function AgentTurnView({
 	turn,
@@ -100,7 +101,7 @@ export function AgentTurnView({
 											const draftId = agentDraftIdFromHref(href);
 											return draftId ? (
 												<Link href={`/drafts/${encodeURIComponent(draftId)}`}>{children}</Link>
-											) : href?.startsWith("/") && !href.startsWith("//") ? (
+											) : isSameOriginPath(href) ? (
 												<Link href={href}>{children}</Link>
 											) : (
 												<a href={href}>{children}</a>

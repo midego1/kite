@@ -5,12 +5,11 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1 KITE_RUNTIME=node
 
 # better-sqlite3 ships prebuilt binaries for this image; the toolchain is only
-# a fallback for platforms without one. Its package has no install script, so
-# node-gyp is run by name: it compiles only where there is no prebuilt binary.
+# a fallback for platforms without one.
 FROM base AS deps
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts && npm explore better-sqlite3 -- node-gyp rebuild --release
+RUN npm ci --ignore-scripts && npm rebuild better-sqlite3
 
 FROM deps AS build
 COPY . .

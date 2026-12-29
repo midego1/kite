@@ -6,6 +6,7 @@ import { planDeployment } from "./deploy-record-utils.mjs";
 const MAIN_SCRIPT = "kite";
 const PER_PAGE = 100;
 const MAX_RELEASE_PAGES = 10;
+const MAX_CHECK_RUN_PAGES = 10;
 
 /** Only a successful production deploy of the main Worker becomes a release. */
 export function planRelease(event) {
@@ -53,6 +54,40 @@ function githubClient({ fetch: doFetch, token, repo }) {
 		if (!response.ok) throw new Error(`GitHub API ${method} ${path.split("?")[0]} failed with ${response.status}`);
 		return response.json();
 	};
+}
+
+/**
+ * Find a successful production deploy of the main Worker for `sha` from its check runs. Used when the
+ * automatic check_run event did not start the workflow; the commit must still have deployed successfully.
+ */
+export async function planManualRelease(sha, { fetch: doFetch = fetch, token, repo }) {
+	if (!/^[0-9a-f]{40}$/.test(String(sha))) {
+		throw new Error(`Commit ${sha || "(empty)"} is not a full 40-character commit SHA`);
+	}
+	const call = githubClient({ fetch: doFetch, token, repo });
+	for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
+		const query = new URLSearchParams({
+			check_name: "Workers Builds: kite",
+			filter: "all",
+			per_page: String(PER_PAGE),
+			page: String(page),
+		});
+		const result = await call("GET", `/commits/${sha}/check-runs?${query}`);
+		if (!result || !Array.isArray(result.check_runs)) {
+			throw new Error("GitHub API returned an invalid check run list");
+		}
+		for (const checkRun of result.check_runs) {
+			if (checkRun?.head_sha !== sha) continue;
+			const plan = planRelease({ check_run: checkRun });
+			if (!plan.skip) return plan;
+		}
+		if (result.check_runs.length < PER_PAGE) {
+			throw new Error(`No successful production deploy of kite found for ${sha}`);
+		}
+	}
+	throw new Error(
+		`Check run history exceeds ${MAX_CHECK_RUN_PAGES * PER_PAGE} entries without a successful production deploy of kite for ${sha}; not publishing`,
+	);
 }
 
 /** The commit a tag ref names, following annotated tag objects. */

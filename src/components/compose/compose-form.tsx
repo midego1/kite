@@ -151,7 +151,7 @@ export function ComposeForm({
 	const [previewOpen, setPreviewOpen] = useState(false);
 	// The message sent from here is in its undo window, and this composer waits behind its bar.
 	const [undoOffered, setUndoOffered] = useState(false);
-	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
+	const [sending, setSending] = useState<{ scheduled: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
 	const removals = usePendingRemovals();
@@ -404,7 +404,7 @@ export function ComposeForm({
 		undoRequested.current = false;
 		setUndoRequestedWhileSending(false);
 		setPreviewOpen(false);
-		setSending({ undoable: !scheduledAt && sendingSettings.undoSeconds > 0 });
+		setSending({ scheduled: !!scheduledAt });
 		setSentInline(mode !== "page");
 		sentDraftIdRef.current = currentDraftId;
 		resetComposer();
@@ -786,7 +786,7 @@ export function ComposeForm({
 				<SendingBar
 					undoRequested={undoRequestedWhileSending}
 					onUndo={
-						sending.undoable
+						!sending.scheduled && sendingSettings.undoSeconds > 0
 							? () => {
 									undoRequested.current = true;
 									setUndoRequestedWhileSending(true);

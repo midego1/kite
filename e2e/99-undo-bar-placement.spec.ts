@@ -237,6 +237,8 @@ test.describe("the undo-send bar", () => {
 		page,
 	}) => {
 		await page.setViewportSize({ width: 1700, height: 900 });
+		// Hold the sending settings until after Send, so the notice has to pick up Undo when they arrive.
+		const settings = await holdAnswer(page, "**/api/settings/sending");
 		await page.goto("/inbox");
 		await openComposer(page);
 		const answer = await holdAnswer(page, "**/api/send");
@@ -247,7 +249,12 @@ test.describe("the undo-send bar", () => {
 		await composer.getByLabel("Subject").fill(`Placement ${uniqueToken()}`);
 		await composer.getByRole("textbox", { name: "Message body" }).fill("Undone too early");
 		await composer.getByRole("button", { name: "Send", exact: true }).click();
-		await page.getByRole("status").filter({ hasText: "Sending…" }).getByRole("button", { name: "Undo" }).click();
+		const sending = page.getByRole("status").filter({ hasText: "Sending…" });
+		await expect(sending).toBeVisible();
+		await settings.asked;
+		await expect(sending.getByRole("button", { name: "Undo" })).toHaveCount(0);
+		settings.release();
+		await sending.getByRole("button", { name: "Undo" }).click();
 		await answer.asked;
 		answer.release();
 		await expect(page.getByText("Try again")).toBeVisible();

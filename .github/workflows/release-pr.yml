@@ -94,7 +94,7 @@ jobs:
           {
             echo "Merging this pull request releases **Kite $version**: it deploys production, and the Release publish workflow then tags \`v$version\` and publishes the GitHub release."
             echo
-            echo "**Checks and merge:** pushes made by this workflow start no CI runs (GitHub never triggers workflows from \`GITHUB_TOKEN\` pushes), so the workflow dispatches CI, the documentation contract and the security scans on \`release/next\` itself, and enables auto-merge (squash). The pull request merges, and so releases, once every required check is green; there is nothing to close, reopen or approve."
+            echo "**Checks and merge:** pushes made by this workflow start no CI runs (GitHub never triggers workflows from \`GITHUB_TOKEN\` pushes), so the workflow dispatches CI, the documentation contract, the macOS app and the security scans on \`release/next\` itself, and enables auto-merge (squash). The pull request merges, and so releases, once every required check is green; there is nothing to close, reopen or approve."
             echo
             echo "\`release/next\` is prepared again by \`.github/workflows/release-pr.yml\` after every push to \`main\` while fragments remain, so edits made on this branch by hand are lost then; edit just before merging. See [Releasing](docs/releasing.md)."
             echo
@@ -234,7 +234,7 @@ jobs:
           # The contexts the "Protect main" ruleset requires from GitHub Actions.
           green=$(gh api --paginate "repos/$GH_REPO/commits/$head/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion == "success") | .name')
           missing=false
-          for name in "Mission validation" "Node build" "docs" "Gitleaks history scan" "Offline source security rules"; do
+          for name in "Mission validation" "Node build" "docs" "Gitleaks history scan" "Offline source security rules" "macOS gate" "E2E"; do
             grep -Fxq -- "$name" <<< "$green" || missing=true
           done
           dispatch=false
@@ -258,12 +258,13 @@ jobs:
             echo "merge=$merge"
           } >> "$GITHUB_OUTPUT"
       # Check runs of a workflow_dispatch run attach to the tip of release/next and carry the job names
-      # (Mission validation, Node build, docs, Gitleaks history scan, Offline source security rules) the
-      # ruleset requires. The pull-request-only jobs (Release version, PR report) are skipped on dispatch.
+      # (Mission validation, Node build, docs, Gitleaks history scan, Offline source security rules,
+      # macOS gate, E2E) the ruleset requires. The pull-request-only jobs (Release version, PR report) are
+      # skipped on dispatch.
       - if: steps.gate.outputs.dispatch == 'true'
         name: Run the required checks on release/next
         run: |
-          for workflow in ci.yml docs.yml security.yml; do
+          for workflow in ci.yml docs.yml macos.yml security.yml; do
             gh workflow run "$workflow" --ref release/next
           done
       # Waits for the required checks, which are pending (or not reported yet) after the step above.

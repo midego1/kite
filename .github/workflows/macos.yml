@@ -34,8 +34,9 @@ env:
 jobs:
   changes:
     # Whether this change touches the Mac app. A pull request is diffed from GitHub's merge commit to its first
-    # parent (the base), a push from the commit main was at before it. A dispatch, a new branch, or a base that cannot
-    # be fetched runs everything, and so does a failure here (the jobs below run unless this answered mac=false).
+    # parent (the base), a push from the commit main was at before it, and a dispatch on a release branch from main.
+    # Any other dispatch, a new branch, or a base that cannot be fetched runs everything, and so does a failure here
+    # (the jobs below run unless this answered mac=false).
     name: macOS changed areas
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -45,17 +46,17 @@ jobs:
     outputs:
       mac: ${{ steps.areas.outputs.mac || 'true' }}
     steps:
-      - if: github.event_name != 'workflow_dispatch'
+      - if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/')
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 2
-      - if: github.event_name != 'workflow_dispatch'
+      - if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/')
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - id: areas
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/')
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
@@ -71,6 +72,12 @@ jobs:
               exit 0
             fi
             base="$BEFORE"
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            if ! git fetch --no-tags --depth=1 origin main; then
+              echo "Could not fetch main; running everything."
+              exit 0
+            fi
+            base=FETCH_HEAD
           fi
           node scripts/changed-areas.mjs "$base"
 

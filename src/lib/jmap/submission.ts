@@ -24,7 +24,7 @@ type Submission = { draft: DraftRow; html: string | null; attachments: Attachmen
 const BODY_WITHIN_MS = 20_000;
 
 /** A submission that is refused before anything is sent, with the SetError that says why. */
-export class SubmissionRefusedError extends Error {
+class SubmissionRefusedError extends Error {
 	constructor(readonly setError: JmapSetError) {
 		super(setError.description ?? setError.type);
 		this.name = "SubmissionRefusedError";

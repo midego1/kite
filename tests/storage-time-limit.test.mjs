@@ -19,7 +19,7 @@ const {
 	],
 	["createStorageRouter", "src/lib/storage/router.ts"],
 	["AwsError", "src/lib/aws/client.ts"],
-	["digestOf", "src/lib/backups/objects-check.ts"],
+	["digestOf", "src/lib/storage/copy-digest.ts"],
 ]);
 const KEY = "inbound/one.eml";
 const never = () => new Promise(() => {});

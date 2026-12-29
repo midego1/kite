@@ -28,11 +28,25 @@ const KEYS_AT_ONCE = 500;
 /** Empty pages in a row that say there is more; past that the folder counts as one that cannot be read. */
 const MAX_EMPTY_PAGES = 20;
 
+/** A store gave too many empty pages in a row; `cursor` is where the next try goes on. */
+export class EmptyPagesError extends Error {
+	search?: BackupObjectsSearch;
+
+	constructor(readonly cursor: string) {
+		super("The storage gave too many empty pages in a row");
+	}
+}
+
 /** The next page that has files, or the last one. A store may answer an empty page before the end. */
-async function nextPage(bucket: KiteBucket, prefix: string, startAfter: string | undefined) {
-	let page = await bucket.list!({ prefix, limit: LISTED_AT_ONCE, startAfter });
+async function nextPage(bucket: KiteBucket, prefix: string, after: string | undefined, cursor?: string) {
+	let page = await bucket.list!({
+		prefix,
+		limit: LISTED_AT_ONCE,
+		...(cursor ? { cursor } : { startAfter: after }),
+	});
 	for (let empty = 1; page.truncated && !page.objects.length; empty++) {
-		if (!page.cursor || empty >= MAX_EMPTY_PAGES) throw new StorageOutOfReachError();
+		if (!page.cursor) throw new StorageOutOfReachError();
+		if (empty >= MAX_EMPTY_PAGES) throw new EmptyPagesError(page.cursor);
 		page = await bucket.list!({ prefix, limit: LISTED_AT_ONCE, cursor: page.cursor });
 	}
 	return page;
@@ -49,19 +63,25 @@ async function listStep(
 	const folder = backupObjectCopyKey(prefix, "");
 	const keys = [...search.keys];
 	const left = [...stores];
-	let { after } = search;
-	for (let lists = 0; left.length && keys.length < KEYS_AT_ONCE && lists < LISTS_PER_MESSAGE; lists++) {
-		const store = storage.store(left[0]!);
-		if (!store?.bucket.list) throw new StorageOutOfReachError();
-		const page = await nextPage(store.bucket, folder, after);
-		const files = page.objects.map((object) => object.key.slice(folder.length)).filter(isRestorableKey);
-		const named = files.length ? await namedInDatabase(env, files) : new Set<string>();
-		for (const key of files) if (!named.has(key) && !keys.includes(key)) keys.push(key);
-		after = page.truncated ? page.objects.at(-1)?.key : undefined;
-		if (!after) left.shift();
+	let { after, cursor } = search;
+	try {
+		for (let lists = 0; left.length && keys.length < KEYS_AT_ONCE && lists < LISTS_PER_MESSAGE; lists++) {
+			const store = storage.store(left[0]!);
+			if (!store?.bucket.list) throw new StorageOutOfReachError();
+			const page = await nextPage(store.bucket, folder, after, cursor);
+			cursor = undefined;
+			const files = page.objects.map((object) => object.key.slice(folder.length)).filter(isRestorableKey);
+			const named = files.length ? await namedInDatabase(env, files) : new Set<string>();
+			for (const key of files) if (!named.has(key) && !keys.includes(key)) keys.push(key);
+			after = page.truncated ? page.objects.at(-1)?.key : undefined;
+			if (!after) left.shift();
+		}
+	} catch (error) {
+		if (error instanceof EmptyPagesError) error.search = { ...search, stores: left, after, keys, cursor: undefined };
+		throw error;
 	}
 	const ready = keys.length > 0 && (keys.length >= KEYS_AT_ONCE || !left.length);
-	return { ...search, stores: left, after, keys, part: ready ? 1 : undefined };
+	return { ...search, stores: left, after, keys, cursor: undefined, part: ready ? 1 : undefined };
 }
 
 /** Leaves out the files that a part names. A part that cannot be read stops the search: it might name them all. */
@@ -130,5 +150,5 @@ export async function searchStep(
 	const { stores: left, keys } = next.search!;
 	if (left?.length || keys.length) return { next, done: false };
 	log.info("backup.lost_copies_searched", { prefix, recovered: next.recovered ?? 0, kept: next.kept ?? 0 });
-	return { next: { ...next, search: undefined }, done: true };
+	return { next: { ...next, search: undefined, searchUnfinished: undefined }, done: true };
 }

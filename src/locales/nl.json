@@ -525,6 +525,7 @@
 	"Restore composer": "Schrijfvenster herstellen",
 	"Restore floating composer": "Zwevend schrijfvenster herstellen",
 	"Retry": "Opnieuw proberen",
+	"Retry copying does not always help. If a file keeps failing, make a new backup.": "Opnieuw proberen helpt niet altijd. Als een bestand blijft mislukken, maak dan een nieuwe back-up.",
 	"Review": "Bekijken",
 	"Review send": "Verzending controleren",
 	"Rewrite": "Herschrijven",
@@ -1041,5 +1042,15 @@
 	"A message sent here just now still goes out unless you go back in time to undo it.": "Een bericht dat je hier zojuist hebt verzonden, gaat nog steeds weg, tenzij je op tijd teruggaat om het ongedaan te maken.",
 	"Nothing was saved or sent: you are signed out.": "Er is niets opgeslagen of verzonden: je bent afgemeld.",
 	"Nothing was saved or sent: another account is signed in now.": "Er is niets opgeslagen of verzonden: er is nu een ander account aangemeld.",
-	"Continue": "Doorgaan"
+	"Continue": "Doorgaan",
+	"{count} of them without a check": "{count} daarvan zonder controle",
+	"Kite could not compare the files restored without a check with the original, so they may not be right.": "Kite kon de bestanden die zonder controle zijn hersteld niet met het origineel vergelijken, dus ze zijn mogelijk niet juist.",
+	"The file storage could not be reached": "De bestandsopslag was niet bereikbaar",
+	"Could not be read or copied": "Kon niet worden gelezen of gekopieerd",
+	"Not in storage": "Niet in de opslag",
+	"Not found: gone, or out of reach at the time": "Niet gevonden: weg, of destijds niet bereikbaar",
+	"A new backup can give a copy Kite can check, but not with every file storage.": "Een nieuwe back-up kan een kopie geven die Kite kan controleren, maar niet bij elke bestandsopslag.",
+	"A copy was found in this backup, but Kite cannot tell whether it is right. A new backup can give a copy Kite can check, but not with every file storage.": "Er is een kopie in deze back-up gevonden, maar Kite kan niet vaststellen of die juist is. Een nieuwe back-up kan een kopie geven die Kite kan controleren, maar niet bij elke bestandsopslag.",
+	"The copy in this backup has another size than the backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has this file.": "De kopie in deze back-up heeft een andere grootte dan de back-up heeft genoteerd. Ze is dus afgekapt of gewijzigd en Kite heeft haar niet teruggezet. Herstel de mailbestanden van een andere back-up die dit bestand heeft.",
+	"{count, plural, one {The copy of # file has another size than this backup noted, so it was cut off or changed and Kite did not put it back.} other {The copies of # files have another size than this backup noted, so they were cut off or changed and Kite did not put them back.}} Restore the mail files of another backup that has what is missing.": "{count, plural, one {De kopie van # bestand heeft een andere grootte dan deze back-up heeft genoteerd. Ze is dus afgekapt of gewijzigd en Kite heeft haar niet teruggezet.} other {De kopieën van # bestanden hebben een andere grootte dan deze back-up heeft genoteerd. Ze zijn dus afgekapt of gewijzigd en Kite heeft ze niet teruggezet.}} Herstel de mailbestanden van een andere back-up die heeft wat ontbreekt."
 }

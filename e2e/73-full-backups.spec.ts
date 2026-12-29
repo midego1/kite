@@ -150,6 +150,34 @@ test("an incomplete backup says so, names what is missing and warns before a res
 	}
 });
 
+test("a restore says which files came back without a check, and why one was refused", async ({ page }) => {
+	const ids = ["bak_e2e_restored_unchecked", "bak_e2e_restored_refused"];
+	const objects = { count: 40, bytes: 2_000_000 };
+	const result = { present: 0, unreachable: 0, absent: 0, finishedAt: "2026-12-29T09:00:00.000Z" };
+	const sample = [{ key: "inbound/e2e-cut-off.eml", why: "size" }];
+	insertFullBackups([
+		{ id: ids[0], daysAgo: "newest", objects, restore: { ...result, restored: 40, failed: 0, unchecked: 3 } },
+		{ id: ids[1], daysAgo: "newest", objects, restore: { ...result, restored: 39, failed: 1, wrongSize: 1, sample } },
+	]);
+	try {
+		await page.goto("/backups");
+		await expect(page.getByText("40 restored (3 of them without a check)")).toContainText(
+			"so they may not be right. A new backup can give a copy Kite can check, but not with every file storage.",
+			{ timeout: 60_000 },
+		);
+		const refused = page.getByText("The copy of 1 file has another size than this backup noted");
+		await expect(refused).toContainText("Restore the mail files of another backup that has what is missing.");
+		const row = refused.locator("xpath=ancestor::div[contains(@class, 'items-center')][1]");
+		await row.getByRole("button", { name: "Show missing files" }).click();
+		const missing = page.getByRole("dialog", { name: "Missing mail files" });
+		await expect(missing.getByRole("listitem")).toContainText(
+			"The copy in this backup has another size than the backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has this file.",
+		);
+	} finally {
+		removeBackupRows(ids);
+	}
+});
+
 test("copies that were found again, or that nobody could check, are said on the row and before a restore", async ({
 	page,
 }) => {
@@ -168,7 +196,8 @@ test("copies that were found again, or that nobody could check, are said on the 
 			text: "2 mail files in this backup could not be compared with the original yet or differ from it",
 			badge: "completed",
 			retry: true,
-			warning: "says how many it put back without a check",
+			warning:
+				"says how many it put back without a check. A new backup can give a copy Kite can check, but not with every file storage.",
 		},
 		{
 			checks: { kept: 3 },
@@ -176,7 +205,8 @@ test("copies that were found again, or that nobody could check, are said on the 
 			text: "They stay with the backup and are not used for a restore. For a complete backup, make a new one.",
 			badge: "incomplete",
 			retry: true,
-			warning: "3 mail files were found in this backup, but Kite cannot tell whether they are right.",
+			warning:
+				"3 mail files were found in this backup, but Kite cannot tell whether they are right. A restore does not use them. A new backup can give a copy Kite can check, but not with every file storage.",
 		},
 		{
 			checks: { searchUnfinished: true as const },

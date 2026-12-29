@@ -77,8 +77,8 @@ async function copyFrom(
 	const head = await target.bucket.head(copyKey);
 	const settled = head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger, recorded));
 	if (settled) return settled;
-	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
-	return size === null ? null : { size };
+	const copied = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
+	return copied && { size: copied.size };
 }
 
 /**

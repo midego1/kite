@@ -82,6 +82,7 @@ test("an incomplete backup says so in its badge, with how many files and why", (
 	assert.deepEqual(lines(short(1200, 1200)), [
 		HOLDS,
 		`error: Incomplete: ${(1200).toLocaleString()} mail files are not in this backup. The file storage could not be reached.`,
+		"warning: Retry copying does not always help. If a file keeps failing, make a new backup.",
 	]);
 	assert.match(lines(short(1, 0))[1], /1 mail file is not in this backup\. It could not be read or copied\.$/);
 	assert.match(lines(short(5, 0))[1], /They could not be read or copied\.$/);
@@ -102,8 +103,8 @@ test("files that are gone are counted apart, and an old backup is not called com
 		"neutral: 2 mail files were already gone from storage when this backup was made.",
 	]);
 	const both = lines({ completeness: "incomplete", objectsFailed: 3, objectsUnreachable: 3, objectsMissing: 1 });
-	assert.equal(both.length, 3);
-	assert.match(both[2], /^neutral: 1 mail file was already gone/);
+	assert.equal(both.length, 4);
+	assert.match(both[3], /^neutral: 1 mail file was already gone/);
 	assert.equal(badge({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true }), "completed");
 	assert.match(
 		lines({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true })[1],
@@ -133,21 +134,33 @@ test("copies that were not checked, changed since or found again are said, each 
 		"the one that was found is said apart",
 	);
 	assert.match(
-		found[2],
+		found[3],
 		/^neutral: .* Kite found 2 mail files it no longer named, checked them and uses them again\.$/,
 	);
 	assert.match(
-		found[3],
+		found[4],
 		/^warning: Incomplete: 1 mail file was found .* It stays with the backup and is not used for a restore\. For a complete backup, make a new one\.$/,
 	);
 	assert.equal(lines({ ...kept, objectsFailed: 1 }).length, 3);
 	const files = { copy: [{ id: "0", why: "unverified", name: "plan.pdf" }], restore: [] };
 	const warning = lib.restoreWarning(backup({ ...kept, objectsFailed: 1 }), files);
-	assert.match(warning, /^1 mail file was found .* A restore does not use it\.\n• plan\.pdf$/);
+	assert.match(
+		warning,
+		/^1 mail file was found .* A restore does not use it\. A new backup can give a copy Kite can check, but not with every file storage\.\n• plan\.pdf$/,
+	);
 	assert.match(lines({ objectsSearchUnfinished: true })[1], /^warning: .* could not finish making it again/);
 	assert.match(
 		lib.restoreWarning(backup(unchecked), null),
-		/^3 mail files .* says how many it put back without a check/,
+		/^3 mail files .* says how many it put back without a check\. A new backup can give a copy Kite can check, but not with every file storage\.$/,
+	);
+});
+
+test("a file that keeps failing says that Retry may not help and a new backup does", () => {
+	const failed = lines({ completeness: "incomplete", objectsFailed: 1 });
+	assert.ok(
+		failed.some((line) =>
+			line.includes("Retry copying does not always help. If a file keeps failing, make a new backup."),
+		),
 	);
 });
 
@@ -173,9 +186,17 @@ test("the last restore says what did not come back", () => {
 		tone: "neutral",
 	});
 	assert.deepEqual(line({ restored: 5, unchecked: 2, present: 35 }), {
-		text: "Last restore of mail files: 5 restored (2 of them without a check of the content), 35 already there",
+		text: "Last restore of mail files: 5 restored (2 of them without a check), 35 already there. Kite could not compare the files restored without a check with the original, so they may not be right. A new backup can give a copy Kite can check, but not with every file storage.",
 		tone: "warning",
 	});
+	assert.deepEqual(line({ restored: 38, present: 0, failed: 2, wrongSize: 1 }), {
+		text: "Last restore of mail files: 38 restored, 0 already there, 2 could not be restored. The copy of 1 file has another size than this backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has what is missing.",
+		tone: "error",
+	});
+	assert.match(
+		line({ restored: 37, present: 0, failed: 3, wrongSize: 3 }).text,
+		/3 could not be restored\. The copies of 3 files have another size .* Kite did not put them back\. Restore the mail files of another backup/,
+	);
 	assert.deepEqual(line({ restored: 1, present: 38, absent: 1 }), {
 		text: "Last restore of mail files: 1 restored, 38 already there, 1 not in this backup and not in storage",
 		tone: "warning",

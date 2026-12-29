@@ -3,6 +3,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import type { Digest } from "@/lib/storage/copy-digest";
 import type { ObjectStore } from "@/lib/storage/types";
 import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
 import {
@@ -34,7 +35,7 @@ import {
 	type ReadManifestPart,
 } from "./objects-store";
 import { stopTryingAgain } from "./objects-copy";
-import { forMail, isProven } from "./objects-check";
+import { contentMd5, forMail, isProven, statedMd5, type FoundObject } from "./objects-check";
 
 const log = createLogger("backups");
 
@@ -96,8 +97,8 @@ async function isPresent(env: CloudflareEnv, target: ObjectStore, key: string): 
 	return !!(await findObject(env, key)) || !!(await target.bucket.head(key));
 }
 
-/** `unproven`: put back, and nothing shows that its content is right. */
-type Outcome = "restored" | "unproven" | "present" | "failed" | "unreachable" | "absent";
+/** `unproven`: put back, and nothing shows that its content is right. `wrongSize`: refused for its size. */
+type Outcome = "restored" | "unproven" | "wrongSize" | "present" | "failed" | "unreachable" | "absent";
 
 /**
  * How far the copy of a file may be used. `sure`: the list says that it was copied. `unchecked`: used, because it may
@@ -106,11 +107,30 @@ type Outcome = "restored" | "unproven" | "present" | "failed" | "unreachable" | 
 type Trust = "sure" | "unchecked" | "refused";
 
 /**
- * Puts one file back unless it is there. While the store it is written to is out of reach the file may still be in
+ * Whether what was put back is what the copy is known to hold: by the note it was made with, else by what the store of
+ * the backup tells of it. The bytes were hashed on their way, so none is read again; only a file sent in parts was not.
+ */
+async function isRight(source: FoundObject, copyKey: string, sent: Digest | null, trust: Trust): Promise<boolean> {
+	const stated = statedMd5(source.head);
+	const own = contentMd5(source.head);
+	if (sent) return stated ? sent.md5 === stated : trust === "sure" && (!own || sent.md5 === own);
+	const disagree = !!stated && !!own && stated !== own;
+	return (trust === "sure" && !disagree) || (await isProven(source, copyKey));
+}
+
+/**
+ * Puts one file back unless it is there. A copy that has another size than the list gives it was cut off or changed,
+ * and one that was refused is not to be trusted: both only come back when their own checksum shows that they are right. While the store it is written to is out of reach the file may still be in
  * it, so nothing is written (synced mail is never in that store, so it does not wait for it). An older store that is out of reach does not stop a restore: the file goes to the
  * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
  */
-async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trust: Trust): Promise<Outcome> {
+async function restoreFile(
+	env: CloudflareEnv,
+	prefix: string,
+	key: string,
+	trust: Trust,
+	listedSize?: number,
+): Promise<Outcome> {
 	const storage = await getStorage(env);
 	const target = storage.storeForKey(key);
 	const away = objectClassOf(key) === "mail" && isActiveStoreAway(storage.config, "mail");
@@ -120,12 +140,13 @@ async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trus
 	const outcome = await foundOrGone(env, copyKey, async (): Promise<Outcome | null> => {
 		const source = await findObject(env, copyKey);
 		if (!source) return null;
-		const sure = trust === "sure" || (await isProven(source, copyKey));
-		if (!sure && trust === "refused") return "failed";
+		const wrongSize = listedSize !== undefined && source.head.size !== listedSize;
+		if ((wrongSize || trust === "refused") && !(await isProven(source, copyKey)))
+			return wrongSize ? "wrongSize" : "failed";
 		const mail = { ...source, head: forMail(source.head) };
-		const size = await copyVerified(mail, target, copyKey, key, { removeUnread: true });
-		if (size === null) return null;
-		return sure ? "restored" : "unproven";
+		const copied = await copyVerified(mail, target, copyKey, key, { removeUnread: true });
+		if (!copied) return null;
+		return (await isRight(source, copyKey, copied.sent, trust)) ? "restored" : "unproven";
 	});
 	return outcome ?? "failed";
 }
@@ -144,6 +165,7 @@ async function lookForFile(env: CloudflareEnv, prefix: string, key: string, trus
 }
 
 const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {
+	wrongSize: "size",
 	unreachable: "unreachable",
 	absent: "gone",
 };
@@ -154,7 +176,8 @@ async function restorePart(
 	prefix: string,
 	part: ReadManifestPart,
 ): Promise<BackupObjectsRestoreRun> {
-	const tally = { restored: 0, unproven: 0, present: 0, failed: part.unread.length, unreachable: 0, absent: 0 };
+	const unread = part.unread.length;
+	const tally = { restored: 0, unproven: 0, wrongSize: 0, present: 0, failed: unread, unreachable: 0, absent: 0 };
 	const lost: MissingFile[] = [];
 	const count = async (key: string, look: () => Promise<Outcome>, whenFailed: MissingFile["why"] = "failed") => {
 		let outcome: Outcome;
@@ -176,7 +199,8 @@ async function restorePart(
 		// In a list that is half made again an older part may name what a newer one says failed.
 		return unsettled || unchecked.has(key) ? "unchecked" : "sure";
 	};
-	for (const { key } of part.objects) await count(key, () => restoreFile(env, prefix, key, trustListed(key)));
+	for (const { key, size } of part.objects)
+		await count(key, () => restoreFile(env, prefix, key, trustListed(key), size));
 	// Before refused copies were remembered, a file that failed may have left one behind.
 	const suspect = new Set(exact ? [] : part.failed);
 	const trustLeft = (key: string): Trust =>
@@ -192,7 +216,8 @@ async function restorePart(
 		restored: run.restored + tally.restored + tally.unproven,
 		unchecked: (run.unchecked ?? 0) + tally.unproven || undefined,
 		present: run.present + tally.present,
-		failed: run.failed + tally.failed,
+		failed: run.failed + tally.failed + tally.wrongSize,
+		wrongSize: (run.wrongSize ?? 0) + tally.wrongSize || undefined,
 		unreachable: (run.unreachable ?? 0) + tally.unreachable,
 		absent: (run.absent ?? 0) + tally.absent,
 		sample: addToSample(run.sample, lost),

@@ -29,6 +29,7 @@ import {
 	type StorageMigrateMessage,
 } from "./migration-utils";
 import { beforeBodyColumn } from "./body-column";
+import { confirmCopy, CopyMismatchError, digestBody, looksLikeContentMd5Etag, type Digest } from "./copy-digest";
 import { callStorageHook } from "./module-hooks";
 import { objectClassOf } from "./object-classes-utils";
 import { dropStaleLocationUnderLease, lookupObjectLocation, markOrphanCandidate } from "./object-locations";
@@ -152,20 +153,6 @@ function lengthOption(target: ObjectStore, length: number) {
 }
 
 /**
- * Whether `etag` is shaped like a real single-part content MD5 (32 hex characters): an MD5 is always exactly
- * this shape, so this reliably catches a multipart ETag (`<hash>-<parts>`, which also encodes the part
- * boundaries used to make it, not just the bytes). It does not reliably catch SSE-KMS or SSE-C server-side
- * encryption on real AWS (round-5 review, `L3b`): those ETags are documented as not being a hash of the object
- * data, but are still 32 hex characters, the same shape a real MD5 has, so there is no way to tell them apart
- * by shape alone. The copy below still fails safe when that happens: the mismatch this lets through is caught
- * there and rejected rather than trusted, so a wrongly "comparable" ETag can corrupt nothing, only make an
- * S3-to-S3 copy off an SSE-KMS/SSE-C source retry every sweep instead of ever completing.
- */
-function looksLikeContentMd5Etag(etag: string): boolean {
-	return /^[0-9a-f]{32}$/i.test(etag);
-}
-
-/**
  * Whether `existing` can stand in for `head` without copying: same size, and, when both stores are real
  * S3-compatible ones (not the self-hosted file bucket, whose ETag is a random UUID rather than a content hash,
  * `sized` above), the same ETag too. A multipart object's ETag is not a simple content hash (it also encodes the
@@ -185,18 +172,14 @@ export function matchesExisting(
 	return head.etag === existing.etag;
 }
 
-/** The target store answered another ETag than the source has. The copy, with this `etag`, is still there. */
-export class CopyMismatchError extends Error {
-	constructor(readonly etag: string) {
-		super("The copy's ETag does not match the source; the target store may have altered the bytes");
-	}
-}
+export { CopyMismatchError };
 
 /**
  * Copies one object with its metadata; large objects go part by part with ranged reads. The copy is written to
  * `targetKey`, which is `key` for a move between stores and another name for the copies full backups keep.
  * `storageClass`, used only by a same-store cold rewrite (`cold.ts`), rides along on the create/put call; a store
- * that does not understand it (a plain S3-compatible bucket) ignores the extra option.
+ * that does not understand it (a plain S3-compatible bucket) ignores the extra option. `onSent` hears what the bytes
+ * sent were, for an object copied in one piece.
  */
 export async function copyObject(
 	source: ObjectStore,
@@ -204,9 +187,9 @@ export async function copyObject(
 	target: ObjectStore,
 	key: string,
 	targetKey = key,
-	options?: { storageClass?: string; onPart?: () => Promise<void> },
+	options?: { storageClass?: string; onPart?: () => Promise<void>; onSent?: (sent: Digest) => void },
 ): Promise<number | null> {
-	const { onPart, ...rest } = options ?? {};
+	const { onPart, onSent, ...rest } = options ?? {};
 	const metadata = { httpMetadata: head.httpMetadata, customMetadata: head.customMetadata, ...rest };
 	if (head.size > MULTIPART_COPY_THRESHOLD && target.bucket.createMultipartUpload) {
 		const upload = await target.bucket.createMultipartUpload(targetKey, metadata);
@@ -235,29 +218,18 @@ export async function copyObject(
 	}
 	const object = await source.bucket.get(key);
 	if (!object) return null;
-	const body = object.size === 0 ? new Uint8Array(0) : sized(object.body, object.size, target);
+	const hashed = digestBody(object.body);
+	const body = object.size === 0 ? new Uint8Array(0) : sized(hashed.body, object.size, target);
 	const written = await target.bucket.put(targetKey, body, { ...metadata, ...lengthOption(target, object.size) });
-	// A single-part PUT's ETag is the MD5 of the bytes on both R2 and plain S3-compatible stores, so it is
-	// comparable across them; the self-hosted Node runtime's file bucket makes up a random one on every write
-	// instead (never a content hash), so this only compares when neither side is that store. `head.etag` can
-	// still fail to look like a real content MD5 (a multipart one from the source object itself having been
-	// uploaded in parts, which Drive always does, or SSE-KMS/SSE-C on AWS), in which case it is not comparable
-	// to this copy's own single-part ETag even for identical bytes.
-	if (
-		source.id !== DEFAULT_STORE_ID &&
-		target.id !== DEFAULT_STORE_ID &&
-		head.etag &&
-		looksLikeContentMd5Etag(head.etag) &&
-		written?.etag &&
-		head.etag !== written.etag
-	) {
-		// Never delete a copy this call has not itself recorded anywhere (`m2`, round-8 review): if this
-		// mover stalled between the PUT above and this compare, a second mover could already have found this
-		// exact copy (same size, so its own copy step is skipped), recorded it and deleted its own source,
-		// making this the only copy left. Throwing without deleting leaves it for cleanup or the next mover to
-		// judge with the full picture, instead of trusting a size-only glance at a copy nothing here owns yet.
-		throw new CopyMismatchError(written.etag);
-	}
+	const sent = hashed.digest();
+	onSent?.(sent);
+	// An ETag or a checksum that does not match is a reason to look, never proof of damage: read that side again
+	// and compare its bytes with what was sent. A single-part PUT's ETag is the MD5 of the bytes on both R2 and
+	// plain S3-compatible stores; the Node file bucket makes up a random one on every write, and multipart or
+	// SSE-KMS/SSE-C ETags are not content hashes either. Never delete a copy this call has not recorded anywhere:
+	// if this mover stalled between the PUT and this check, another mover may already have recorded this copy and
+	// deleted its own source, making it the only copy left. Throwing without deleting leaves it for the next look.
+	await confirmCopy(sent, { store: source, head, key }, { store: target, written, key: targetKey });
 	return object.size;
 }
 

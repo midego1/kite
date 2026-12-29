@@ -664,6 +664,23 @@ function demoCalendarWeek() {
 
 const SHOTS: Shot[] = [
 	{
+		// Admin → Backups: a file that keeps failing says that Retry may not help and a new backup does.
+		name: "2026-12-29-backup-retry-hint-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await seedBackupDemo();
+			await page.goto("/backups?inbox=classic");
+			const heading = page.getByRole("heading", { name: "Backup history" });
+			await expect(
+				page.getByText("Retry copying does not always help. If a file keeps failing, make a new backup.").first(),
+			).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
+			return page;
+		},
+	},
+	{
 		// Admin → Backups: what became of copies that a damaged list no longer named, and copies nobody could check yet.
 		name: "2026-12-27-backup-found-copies-light",
 		theme: "light",

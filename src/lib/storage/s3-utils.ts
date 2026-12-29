@@ -176,7 +176,8 @@ export function parseListObjects(xml: string): { objects: ListedObject[]; trunca
 	}));
 	const truncated = xmlTag(xml, "IsTruncated") === "true";
 	const cursor = truncated ? (xmlTag(xml, "NextContinuationToken") ?? undefined) : undefined;
-	return { objects, truncated: truncated && !!cursor, cursor };
+	if (truncated && !cursor) throw new Error("The storage said there is more but gave no continuation token");
+	return { objects, truncated, cursor };
 }
 
 export function parseListParts(xml: string): { partNumber: number; etag: string; size: number }[] {

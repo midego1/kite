@@ -95,6 +95,7 @@ export async function loadStorageServices(prefix, buckets, extraEntries = {}) {
 			bucket.lifecycle = null;
 		}
 		fake.state.denied.clear();
+		fake.state.etagOf = null;
 		db.db.exec(`
 			INSERT INTO users (id, email, password_hash, name, role, is_primary_admin, created_at) VALUES
 				('owner', 'owner@example.com', 'hash', 'Owner', 'admin', 1, 1),

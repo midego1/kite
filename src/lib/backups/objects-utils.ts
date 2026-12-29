@@ -304,7 +304,11 @@ export function isRefusedCopy(refused: RefusedCopies | undefined, key: string, l
 export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 	if (run?.run !== "copy")
 		return { ...run?.copy, unreachable: run?.copy?.unreachable ?? 0, sample: run?.copy?.sample ?? [] };
-	const { rebuild, refused, refusedFrom, recovered, searchUnfinished } = run;
+	return copyRunMark(run);
+}
+
+function copyRunMark(run: BackupObjectsCopyRun): BackupObjectsMark {
+	const { rebuild, refused, refusedFrom, recovered, search, searchUnfinished } = run;
 	const { unreachable = 0, unchecked, changed, kept, sample = [] } = rebuild?.before ?? run;
 	const exact = isExactCopy(run) && (rebuild?.exact ?? true);
 	return {
@@ -314,12 +318,13 @@ export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 		sample,
 		refused,
 		...{ refusedFrom, unchecked, changed, kept, recovered, searchUnfinished },
+		...(searchUnfinished && search ? { search } : {}),
 	};
 }
 
 /** The search for copies that no list names stopped before its end, and says so. */
 export function endSearch(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
-	return { ...run, search: undefined, searchUnfinished: true };
+	return { ...run, searchUnfinished: true };
 }
 
 /** A damaged list was not made again to its end, so there may be copies that nothing names, whatever the totals say. */
@@ -334,7 +339,7 @@ export function isListUnfinished({ unsettled, searchUnfinished }: BackupObjectsM
  */
 export function isTryingAgain(backup: { objectsStatus: string | null; objectsCursor: string | null }): boolean {
 	const run = backup.objectsStatus === "copying" ? parseObjectsRun(backup.objectsCursor) : null;
-	return run?.run === "copy" && !!(run.again || run.rebuild || run.search);
+	return run?.run === "copy" && !!(run.again || run.rebuild || (run.search && !run.searchUnfinished));
 }
 
 /**
@@ -372,6 +377,7 @@ export function restoreResult(
 		present: run.present,
 		failed: run.failed,
 		...(run.unchecked ? { unchecked: run.unchecked } : {}),
+		...(run.wrongSize ? { wrongSize: run.wrongSize } : {}),
 		unreachable: run.unreachable ?? 0,
 		absent: run.absent ?? 0,
 		sample: run.sample ?? [],

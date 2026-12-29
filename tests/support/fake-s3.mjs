@@ -63,9 +63,11 @@ export async function startFakeS3(options = {}) {
 	const hostname = options.hostname ?? "localhost";
 	const buckets = new Map();
 	for (const name of options.buckets ?? ["kite-test"])
-		buckets.set(name, { objects: new Map(), uploads: new Map(), cors: null, lifecycle: null });
+		buckets.set(name, { name, objects: new Map(), uploads: new Map(), cors: null, lifecycle: null });
 	const state = {
 		requests: [],
+		/** `etagOf(bucketName, key, bytes)`: an ETag the store answers instead of the MD5 of the bytes. */
+		etagOf: null,
 		/** Action names answered with AccessDenied, for example "DeleteObject" or "PutBucketCors". */
 		denied: new Set(),
 		/** Action names answered only after this many milliseconds, for example to run past a deadline. */
@@ -195,7 +197,7 @@ export async function startFakeS3(options = {}) {
 		};
 	}
 
-	function store(bucket, key, bytes, meta, etag = md5(bytes)) {
+	function store(bucket, key, bytes, meta, etag = state.etagOf?.(bucket.name, key, bytes) ?? md5(bytes)) {
 		bucket.objects.set(key, { bytes, meta, etag, lastModified: new Date() });
 		return etag;
 	}

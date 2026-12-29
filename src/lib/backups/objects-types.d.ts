@@ -11,10 +11,11 @@ type RunBase = { step: number; leaseUntil?: number };
 /**
  * Why a file is not in a backup, or did not come back from one: `unreachable` (the storage was out of reach, so the
  * file may well exist), `failed` (reading or writing it failed), `gone` (every store it can be in answered that it is
- * not there), `unknown` (written down as missing by a copy that is not `exact`, so gone or out of reach) or
- * `unverified` (a copy that no list named was found, and nothing shows that its content is right).
+ * not there), `unknown` (written down as missing by a copy that is not `exact`, so gone or out of reach), `unverified`
+ * (a copy that no list named was found, and nothing shows that its content is right) or `size` (its copy has another
+ * size than the list gives it, and no checksum shows that it is right).
  */
-export type MissingFileReason = "unreachable" | "failed" | "gone" | "unknown" | "unverified";
+export type MissingFileReason = "unreachable" | "failed" | "gone" | "unknown" | "unverified" | "size";
 export type MissingFile = { key: string; why: MissingFileReason };
 
 /** What a copy knows about the files that are not in the backup. */
@@ -43,6 +44,8 @@ export type BackupObjectsMark = {
 	recovered?: number;
 	/** The folder could not be searched to its end for such copies. */
 	searchUnfinished?: true;
+	/** Where the search stopped, so that Retry goes on from there. */
+	search?: BackupObjectsSearch;
 } & ContentTotals;
 
 /** What is known of the content of copies; absent for none, and in what an older release wrote. */
@@ -109,6 +112,8 @@ export type BackupObjectsSearch = {
 	stores?: string[];
 	/** The last key listed in it. */
 	after?: string;
+	/** The continuation token to go on from, when a store gave many empty pages in a row. */
+	cursor?: string;
 	/** Files not named by the database, by their own key. */
 	keys: string[];
 	/** The part to look for them in next; absent while listing. */
@@ -150,7 +155,6 @@ export type BackupObjectsCopyRun = RunBase &
 		/** Every file that could not be copied, those out of reach included. */
 		failed: number;
 		again?: BackupObjectsAgain;
-		search?: BackupObjectsSearch;
 	};
 
 export type BackupObjectsRestoreRun = RunBase & {
@@ -162,6 +166,8 @@ export type BackupObjectsRestoreRun = RunBase & {
 	failed: number;
 	/** How many of `restored` were put back without anything that shows that their content is right. */
 	unchecked?: number;
+	/** How many of `failed` were refused because their copy has another size than the list gives it. */
+	wrongSize?: number;
 	/** Files not put back because a storage was out of reach. */
 	unreachable?: number;
 	/** Files that are not in this backup and not in storage either. */
@@ -186,6 +192,8 @@ export type BackupObjectsRestoreResult = {
 	present: number;
 	failed: number;
 	unchecked?: number;
+	/** Of `failed`, as in `BackupObjectsRestoreRun`. */
+	wrongSize?: number;
 	unreachable?: number;
 	absent?: number;
 	sample?: MissingFile[];

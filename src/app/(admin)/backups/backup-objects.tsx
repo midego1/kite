@@ -10,6 +10,9 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { keptFullBackupCopies } from "@/lib/backups/objects-utils";
 import type { NamedMissingFile } from "@/lib/backups/objects-types";
+import type { MessageKey } from "@/lib/i18n/i18n-types";
+import { msg } from "@/lib/i18n/translator";
+import { useT } from "@/lib/i18n/use-t";
 import {
 	copyLines,
 	hasMissingFiles,
@@ -97,6 +100,7 @@ const TONES: Record<BackupLine["tone"], string> = {
 
 /** What a full backup holds and misses, why it is still kept, and how its last restore of files went. */
 export function BackupObjectsSummary({ backup }: { backup: BackupItem }) {
+	useT();
 	const lines = [...copyLines(backup), keptLine(backup), restoreLine(backup)].filter((line) => line !== null);
 	return (
 		<>
@@ -110,15 +114,21 @@ export function BackupObjectsSummary({ backup }: { backup: BackupItem }) {
 	);
 }
 
-const REASONS: Record<NamedMissingFile["why"], string> = {
-	unreachable: "The file storage could not be reached",
-	failed: "Could not be read or copied",
-	gone: "Not in storage",
-	unknown: "Not found: gone, or out of reach at the time",
-	unverified: "A copy was found, but Kite cannot tell whether it is right",
+const REASONS: Record<NamedMissingFile["why"], MessageKey> = {
+	unreachable: msg("The file storage could not be reached"),
+	failed: msg("Could not be read or copied"),
+	gone: msg("Not in storage"),
+	unknown: msg("Not found: gone, or out of reach at the time"),
+	unverified: msg(
+		"A copy was found in this backup, but Kite cannot tell whether it is right. A new backup can give a copy Kite can check, but not with every file storage.",
+	),
+	size: msg(
+		"The copy in this backup has another size than the backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has this file.",
+	),
 };
 
 function MissingFilesList({ title, files }: { title: string; files: NamedMissingFile[] }) {
+	const t = useT();
 	if (!files.length) return null;
 	return (
 		<section className="space-y-2">
@@ -127,7 +137,7 @@ function MissingFilesList({ title, files }: { title: string; files: NamedMissing
 				{files.map((file) => (
 					<li key={file.id} className="py-2">
 						<p className="break-words text-sm text-neutral-900">{file.name}</p>
-						<p className="text-xs text-neutral-500">{REASONS[file.why]}</p>
+						<p className="text-xs text-neutral-500">{t(REASONS[file.why])}</p>
 					</li>
 				))}
 			</ul>

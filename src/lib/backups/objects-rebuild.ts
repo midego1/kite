@@ -5,6 +5,7 @@ import { addPart, backupObjectsManifestPartKey, filesOf, filterPart, moveCopyRun
 import {
 	beforeBodyColumn,
 	BODY_KEY_COLUMN,
+	changed,
 	ManifestDamagedError,
 	putManifestFile,
 	readManifestPart,
@@ -61,6 +62,7 @@ async function onlyHere(env: CloudflareEnv, part: ReadManifestPart): Promise<Rea
  */
 export async function mergeStep(
 	env: CloudflareEnv,
+	backupId: string,
 	run: BackupObjectsCopyRun,
 	prefix: string,
 	{ oddSizes }: Ledger,
@@ -75,7 +77,24 @@ export async function mergeStep(
 			throw error;
 		});
 		const left = part ? await onlyHere(env, part) : { objects: [], missing: [], failed: [], unread: [] };
-		if (oddSizes) for (const { key, size } of part?.objects ?? []) if (oddSizes[key] === null) oddSizes[key] = size;
+		let learned = false;
+		if (oddSizes)
+			for (const { key, size } of part?.objects ?? [])
+				if (oddSizes[key] === null) {
+					oddSizes[key] = size;
+					learned = true;
+				}
+		if (learned) {
+			const saved = await changed(
+				env,
+				"UPDATE backups SET objects_cursor = ? WHERE id = ? AND objects_status = 'copying' AND objects_cursor = ?",
+				JSON.stringify({ ...run, oddSizes }),
+				backupId,
+				JSON.stringify(run),
+			);
+			if (!saved) throw new Error("The copy changed while its list was being made again");
+			run.oddSizes = { ...oddSizes };
+		}
 		const { unread, ...kept } = left;
 		const written: BackupObjectsManifestPart = { ...kept, objects: [...kept.objects, ...(unread as never[])] };
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, number), written);

@@ -5,11 +5,12 @@ import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow } from "@/lib/db/pending-columns";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import type { Digest } from "@/lib/storage/copy-digest";
 import { copyObject, CopyMismatchError, locationAwareSources } from "@/lib/storage/migration";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import { digestOf, type FoundObject } from "./objects-check";
+import type { FoundObject } from "./objects-check";
 import { readRestoreJob } from "./restore-job-store";
 import { isActiveRestore } from "./restore-job-utils";
 import type {
@@ -146,28 +147,28 @@ async function removeRefused(target: ObjectStore, key: string, etag: string): Pr
 }
 
 /**
- * `copyObject`, which leaves a copy with another ETag than its source in place and throws. Some stores (SSE-KMS and
- * SSE-C) answer ETags that say nothing about the bytes, so both are then read back once: the same bytes are a good
- * copy, others are removed. When one of the two cannot be read, a copy in a backup stays, for a later look. One that a
+ * `copyObject`, which leaves a copy in place that it could not confirm to hold the bytes of its original, and throws.
+ * One that was read and holds other bytes is removed. When one of the two could not be read, a copy in a backup stays,
+ * for a later look; neither is asked a second time, as a store that hangs is waited for half a minute. One that a
  * restore just wrote is removed (`removeUnread`): the backup still has the file, and what is left in its place would
- * count as the original from then on.
+ * count as the original from then on. `sent` is what was sent; null for a file copied in parts.
  */
 export async function copyVerified(
 	{ store, head }: FoundObject,
 	target: ObjectStore,
 	key: string,
 	targetKey: string,
-	{ removeUnread = false } = {},
-): Promise<number | null> {
+	{ removeUnread = false }: { removeUnread?: boolean } = {},
+): Promise<{ size: number; sent: Digest | null } | null> {
+	let sent = null as Digest | null;
 	try {
-		return await copyObject(store, head, target, key, targetKey);
+		const size = await copyObject(store, head, target, key, targetKey, { onSent: (digest) => (sent = digest) });
+		return size === null ? null : { size, sent };
 	} catch (error) {
 		if (!(error instanceof CopyMismatchError)) throw error;
-		const original = await digestOf({ store, head }, key);
-		const copy = original && (await digestOf({ store: target }, targetKey));
-		if (copy && copy.sha256 === original.sha256) return head.size;
-		if (!copy && !removeUnread) throw new RefusedCopyError(false);
-		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag), copy ? error.etag : undefined);
+		const { etag, unread } = error;
+		if (unread && !removeUnread) throw new RefusedCopyError(false);
+		throw new RefusedCopyError(await removeRefused(target, targetKey, etag), unread ? undefined : etag);
 	}
 }
 

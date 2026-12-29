@@ -75,7 +75,13 @@ function mountAutosave(t) {
 			requests.push({ method: init.method, subject: JSON.parse(init.body).subject, resolve });
 		});
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
-	const setters = { setDraftId() {}, setAttachments() {}, setStoredAttachments() {}, reportError() {} };
+	const setters = {
+		setDraftId() {},
+		setAttachments() {},
+		setStoredAttachments() {},
+		reportError() {},
+		setUnsaved() {},
+	};
 	let autosave;
 	let paused = false;
 	function Harness({ subject }) {

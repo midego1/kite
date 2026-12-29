@@ -293,6 +293,10 @@ because it may keep what it gets:
   ([RFC 8620, section 3.6.2](https://www.rfc-editor.org/rfc/rfc8620#section-3.6.2)), for that call only, when it asks for
   `bodyStructure`, `bodyValues`, `textBody` or `htmlBody` (or for no properties by name) of such a mail. Ask again with a
   growing delay. Everything else, `size` included, is answered as always. It ends when the outage ends.
+- **JMAP `EmailSubmission/set`** answers `serverUnavailable` for that submission in `notCreated`, and nothing is sent.
+- **`GET /api/drafts/{id}`** (the web composer) answers 503 `BODY_UNAVAILABLE` with `Retry-After`, also for one body that
+  the storage refuses but may still come, because a save of the opened text would replace the HTML. The list,
+  `GET /api/drafts`, never reads HTML from the storage: such a draft has `htmlBody` null there.
 - **JMAP `Email/set`** that sends a body property along with a change answers `serverFail` for that mail, because Kite
   cannot see whether it is the same body.
 
@@ -402,6 +406,13 @@ A draft does not keep a part's `location` (Content-Location), `language` or own 
 `Email/import` takes a `message/rfc822` blob that was uploaded first and stores it as a draft, which is how clients that compose MIME themselves send: upload, import, then `EmailSubmission/set`. Each entry takes `blobId`, `mailboxIds`, and optionally `keywords` and `receivedAt`. **The target must be exactly one Drafts mailbox** — importing into Inbox or a folder is rejected with `invalidProperties` on `mailboxIds`, because delivered mail belongs to the inbound pipeline that does threading and spam scoring. `$seen` and `$flagged` are stored, `$draft` is implied, and other keywords are ignored. `receivedAt` sets the message date, falling back to the `Date` header and then to now. The uploaded bytes are kept verbatim, so downloading the new message's `blobId` returns exactly what was uploaded rather than a reconstruction, and the `Message-ID` header is stored so the client can find its own draft again. Per-message failures come back in `notCreated` as `blobNotFound`, `invalidEmail`, `invalidProperties`, `forbidden` (the `From` address is not one the key may send from) or `tooLarge` (over `maxSizeUpload`, or a body over the decoded body limit of 2 MiB of text or 4 MiB of HTML, which a draft cannot hold whole and would be sent cut; see [Inbound mail limits](operations.md#inbound-mail-limits)). Anything that fails on the server answers `serverFail` with a generic description. As with `Email/set`, a message is imported with all its files or not at all, and one that is stored but cannot be read back is answered with its `id` alone.
 
 `EmailSubmission/set` sends a draft only whole: when the content of one of its files can no longer be read, it answers `forbidden` with a `description` that names the file, nothing is sent and the draft stays ([Files that are no longer stored](#files-that-are-no-longer-stored)).
+
+The same goes for its HTML, which for a large imported draft is a file in the storage. Each submission is answered on its own in `notCreated`, so the others of the call still go out:
+
+- `serverUnavailable`: the storage does not hand over the HTML or a file now (it waits 20 seconds for the HTML). Nothing was sent and the draft stays; submit the same draft again in a moment.
+- `forbidden`, with the reason in `description`: the HTML is gone for good or archived (open the draft in Kite to see its text), the draft or its files were changed while it was being read, or the draft is being sent already or was sent. Two submissions of one draft at the same time send it once.
+- `tooLarge`: the message does not fit in the database. `maxSize` is the limit in octets: 2,000,000 for its text, HTML and headers together, without its files.
+- `serverFail`: the draft could not be read from the database. Nothing was sent.
 
 `Email/query` supports the `header` filter: `["Message-ID", "<id@example.com>"]` matches messages with that value, and `["Message-ID"]` matches any message that has the header. `Message-ID`, `In-Reply-To` and `References` are answered from stored columns; Message-IDs compare with or without angle brackets, and header names are case-insensitive. Any other header name returns an `unsupportedFilter` error rather than silently matching everything.
 

@@ -8,6 +8,8 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { buildSnippet } from "@/lib/email/parse";
 import type { DraftRouteParams } from "./types";
 import { selectDraftWithBody } from "./utils";
+import { loadDraftBody } from "../bodies";
+import { canOffloadHtmlBodies, forgetOffloadedHtmlBody } from "@/lib/email/bodies";
 import { draftSendableFields, getDraftSender, readDraftPayload, userOwnsDraft } from "../utils";
 import { listMessageAttachments } from "@/lib/email/attachments";
 import { withoutNewBrokenPictures } from "@/lib/email/draft-pictures";
@@ -21,11 +23,14 @@ export async function GET(request: Request, { params }: DraftRouteParams) {
 	const { user, error } = await requireSessionUser(env, request);
 	if (error) return error;
 	const db = getDb(env);
-	const draft = await selectDraftWithBody(db, user.id, id);
+	const stored = await selectDraftWithBody(db, user.id, id);
 
-	if (!draft) {
+	if (!stored) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
 	}
+	// The composer saves over what it opens, so it never gets the text of a formatted draft whose HTML may still come.
+	const draft = await loadDraftBody(env, stored);
+	if (draft instanceof Response) return draft;
 
 	const attachments = await listMessageAttachments(env, id);
 	const [agent] = await db.select().from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, id)).limit(1);
@@ -84,10 +89,14 @@ export async function PATCH(request: Request, { params }: DraftRouteParams) {
 	// assistant draft, or it invalidates the send review the user is looking at.
 	if (agent && !draftSaveChangesPayload({ ...draft, scheduledAt: agent.scheduledAt }, { ...next, scheduledAt }))
 		return NextResponse.json({ draft: { id } });
-	await db
+	const save = db
 		.update(messages)
 		.set({ ...next, snippet: buildSnippet(next.textBody, next.htmlBody) })
 		.where(eq(messages.id, id));
+	// A large imported draft has its HTML outside the row, which a save without HTML would otherwise bring back.
+	const mayBeOutside = !draft.htmlBody || !next.htmlBody;
+	if (mayBeOutside && (await canOffloadHtmlBodies(env))) await db.batch([save, forgetOffloadedHtmlBody(db, id)]);
+	else await save;
 	await markAiAssistedDraft(db, id, input.aiAssisted);
 	if (agent)
 		await db

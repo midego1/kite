@@ -143,6 +143,7 @@
 	"Could not remove attachment": "تعذّرت إزالة المرفق",
 	"Could not review draft": "تعذّرت مراجعة المسودة",
 	"Could not save the attachments with the draft ({reason}). They will still be sent.": "تعذّر حفظ المرفقات مع المسودة ({reason}). سيتم إرسالها على أي حال.",
+	"This draft is too large to save. Your latest changes are only in this window. Make the message shorter to save it again.": "هذه المسودة أكبر من أن تُحفظ. آخر تغييراتك موجودة في هذه النافذة فقط. اجعل الرسالة أقصر لحفظها من جديد.",
 	"Could not save the draft": "تعذّر حفظ المسودة",
 	"Your message is not sent or saved yet, so the account was not changed. Try again, or close it first.": "لم تُرسل رسالتك أو تُحفظ بعد، لذلك لم يتغيّر الحساب. حاول مرة أخرى، أو أغلق الرسالة أولًا.",
 	"The server did not answer, so this page stays in the same account. Try again.": "لم يستجب الخادم، لذلك تبقى هذه الصفحة في الحساب نفسه. حاول مرة أخرى.",

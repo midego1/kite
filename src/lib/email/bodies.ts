@@ -77,7 +77,11 @@ function isMissingKeyColumn(error: unknown): boolean {
 	return missingColumnFromError(error) === KEY_COLUMN;
 }
 
-/** The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+/**
+ * The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. Whoever stores a body there
+ * leaves a text body in the row, empty when the HTML holds no words. A key beside no text body at all is a draft that
+ * was emptied by a release that left the key behind: its writer removed that HTML, and it must not come back.
+ */
 async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id: string; size: number | null }[]> {
 	const db = getDb(env);
 	try {
@@ -85,7 +89,7 @@ async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id:
 			db
 				.select({ id: messageBodyKeys.id, key: keyColumn, size: messageBodyKeys.bodySize })
 				.from(messageBodyKeys)
-				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn))),
+				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn), isNotNull(messageBodyKeys.textBody))),
 		);
 		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key));
 	} catch (error) {
@@ -258,4 +262,13 @@ export function recordOffloadedHtmlBody(db: AppDatabase, messageId: string, offl
 		.update(messageBodyKeys)
 		.set({ htmlBodyKey: offload.key, bodySize: offload.bodySize })
 		.where(eq(messageBodyKeys.id, messageId));
+}
+
+/**
+ * The statement for a save that rewrites a message's bodies, to run in one batch with it (only once
+ * `canOffloadHtmlBodies`): what the Mail store holds is an older version from then on, and must not come back when the
+ * new one has no HTML. The object goes with the message (`deleteMessageWithObjects`).
+ */
+export function forgetOffloadedHtmlBody(db: AppDatabase, messageId: string) {
+	return db.update(messageBodyKeys).set({ htmlBodyKey: null, bodySize: null }).where(eq(messageBodyKeys.id, messageId));
 }

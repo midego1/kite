@@ -1482,7 +1482,7 @@ test("a send that cannot read the stored text answers as out of reach and sends 
 	// While a file is named by no picture, nothing is dropped and the stored text is not read.
 	await removeFile(id, "notes.txt");
 	database.db
-		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
+		.prepare("UPDATE messages SET text_body = 'Plan', html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
 		.run(`bodies/${id}.html`, id);
 	const down = async () => {
 		throw new Error("connection refused");

@@ -177,7 +177,7 @@ test("copies that were found again, or that nobody could check, are said on the 
 			badge: "incomplete",
 			retry: true,
 			warning:
-				"3 mail files were found in this backup, but Kite cannot tell whether they are right. Make a new backup to get a copy Kite can check.",
+				"3 mail files were found in this backup, but Kite cannot tell whether they are right. A restore does not use them. Make a new backup to get a copy Kite can check.",
 		},
 		{
 			checks: { searchUnfinished: true as const },

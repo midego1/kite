@@ -43,6 +43,8 @@ export type BackupObjectsMark = {
 	recovered?: number;
 	/** The folder could not be searched to its end for such copies. */
 	searchUnfinished?: true;
+	/** Where the search stopped, so that Retry goes on from there. */
+	search?: BackupObjectsSearch;
 } & ContentTotals;
 
 /** What is known of the content of copies; absent for none, and in what an older release wrote. */
@@ -109,6 +111,8 @@ export type BackupObjectsSearch = {
 	stores?: string[];
 	/** The last key listed in it. */
 	after?: string;
+	/** The continuation token to go on from, when a store gave many empty pages in a row. */
+	cursor?: string;
 	/** Files not named by the database, by their own key. */
 	keys: string[];
 	/** The part to look for them in next; absent while listing. */
@@ -150,7 +154,6 @@ export type BackupObjectsCopyRun = RunBase &
 		/** Every file that could not be copied, those out of reach included. */
 		failed: number;
 		again?: BackupObjectsAgain;
-		search?: BackupObjectsSearch;
 	};
 
 export type BackupObjectsRestoreRun = RunBase & {

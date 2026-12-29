@@ -60,7 +60,7 @@ import {
 } from "./objects-store";
 import { copyBatch, type Ledger } from "./objects-files";
 import { mergeStep } from "./objects-rebuild";
-import { searchStep } from "./objects-search";
+import { EmptyPagesError, searchStep } from "./objects-search";
 
 const log = createLogger("backups");
 
@@ -101,7 +101,8 @@ async function walkStep(
 ): Promise<Progress> {
 	if (run.rebuild) ledger.oddSizes ??= {};
 	const page = await readPage(env, run);
-	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger);
+	const firstCopy = run.freshAt === run.step;
+	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger, { firstCopy });
 	if (namesFiles(part))
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part, { neverWritten: fresh });
 	const { next, done } = advanceCopyRun(run, { lastId, exhausted: page.exhausted && !rest.length, part });
@@ -180,6 +181,18 @@ function afterPass({ next, done }: Progress): Progress {
 	return { next: { ...next, again }, done: false, delaySeconds: COPY_AGAIN_DELAYS_SECONDS[again.tries - 1] };
 }
 
+async function searchNextStep(
+	env: CloudflareEnv,
+	backup: Backup,
+	run: BackupObjectsCopyRun,
+	ledger: Ledger,
+	prefix: string,
+): Promise<Progress> {
+	const searched = await searchStep(env, run, prefix, ledger);
+	if (searched.done) await writeManifest(env, backup, searched.next, false);
+	return afterPass(searched);
+}
+
 async function nextStep(
 	env: CloudflareEnv,
 	backup: Backup,
@@ -189,11 +202,9 @@ async function nextStep(
 	const prefix = backup.objectsPrefix!;
 	// Every step of a first copy so far ran once and wrote what it did, this one included.
 	const fresh = run.freshAt === run.step && !parseObjectsRun(backup.objectsCursor)?.leaseUntil;
-	if (run.search) {
-		const searched = await searchStep(env, run, prefix, ledger);
-		if (searched.done) await writeManifest(env, backup, searched.next, false);
-		return afterPass(searched);
-	}
+	if (run.searchUnfinished && !run.again && !run.rebuild?.walked)
+		return { next: moveCopyRun(run, run.step + 1), done: true };
+	if (run.search && !run.searchUnfinished) return searchNextStep(env, backup, run, ledger, prefix);
 	if (run.again || run.rebuild?.walked) {
 		// Its place would be taken by the default store, which may hold an older version of a part.
 		if (isActiveStoreAway((await getStorage(env)).config, "backups")) throw new StorageOutOfReachError();
@@ -201,10 +212,11 @@ async function nextStep(
 	const progress = await (run.again
 		? againStep(env, run, prefix, ledger)
 		: run.rebuild?.walked
-			? mergeStep(env, run, prefix, ledger)
+			? mergeStep(env, backup.id, run, prefix, ledger)
 			: walkStep(env, run, prefix, ledger, fresh));
 	// The list is made again and usable; `again` stays, for an older release that knows of no search.
-	const after = progress.next.search ? { ...progress, done: false } : afterPass(progress);
+	const after =
+		progress.next.search && !progress.next.searchUnfinished ? { ...progress, done: false } : afterPass(progress);
 	// Also before a wait, so a copy that never gets to try again can still be restored from.
 	if (progress.done) await writeManifest(env, backup, after.next, fresh && !run.again);
 	return after;
@@ -225,14 +237,18 @@ async function nextStepOrWait(
 	} catch (error) {
 		const waits = run.waits ?? 0;
 		log.warn("backup.objects_step_failed", { backupId: backup.id, waits, error });
+		const current =
+			error instanceof EmptyPagesError && run.search
+				? { ...run, search: { ...(error.search ?? run.search), cursor: error.cursor } }
+				: run;
 		if (waits < MAX_COPY_WAITS) {
-			const next = { ...moveCopyRun(run, run.step + 1), freshAt: undefined, waits: waits + 1 };
+			const next = { ...moveCopyRun(current, run.step + 1), freshAt: undefined, waits: waits + 1 };
 			return { next, done: false, delaySeconds: COPY_WAIT_SECONDS };
 		}
-		if (run.search) {
-			return afterPass({ next: endSearch(moveCopyRun(run, run.step + 1)), done: true });
+		if (current.search) {
+			return afterPass({ next: endSearch(moveCopyRun(current, run.step + 1)), done: true });
 		}
-		const { next, failed } = giveUpCopy(run);
+		const { next, failed } = giveUpCopy(current);
 		const why = error instanceof ManifestWriteError ? COPY_LIST_ERROR : COPY_STEP_ERROR;
 		return { next, done: true, ...(failed ? { error: why } : {}) };
 	}
@@ -352,6 +368,7 @@ async function retryRun(env: CloudflareEnv, backup: Backup): Promise<BackupObjec
 		...mark,
 		exactAt: exact ? step : undefined,
 	};
+	if (marks.searchUnfinished && marks.search) return { ...next, search: marks.search, searchUnfinished: undefined };
 	// Without its parts the copy cannot say what it is short of, so the list is made again from the database; so is one
 	// that was left half made, in which a file could be named twice.
 	return isListUnfinished(marks) || listDamaged || !parts

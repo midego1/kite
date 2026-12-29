@@ -34,7 +34,7 @@ import {
 	type ReadManifestPart,
 } from "./objects-store";
 import { stopTryingAgain } from "./objects-copy";
-import { forMail, isProven } from "./objects-check";
+import { contentMd5, forMail, isProven, statedMd5 } from "./objects-check";
 
 const log = createLogger("backups");
 
@@ -120,10 +120,16 @@ async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trus
 	const outcome = await foundOrGone(env, copyKey, async (): Promise<Outcome | null> => {
 		const source = await findObject(env, copyKey);
 		if (!source) return null;
+		const stated = statedMd5(source.head);
+		const own = contentMd5(source.head);
+		if (stated && own && stated !== own) return "failed";
 		const sure = trust === "sure" || (await isProven(source, copyKey));
 		if (!sure && trust === "refused") return "failed";
 		const mail = { ...source, head: forMail(source.head) };
-		const size = await copyVerified(mail, target, copyKey, key, { removeUnread: true });
+		const size = await copyVerified(mail, target, copyKey, key, {
+			removeUnread: true,
+			expectedMd5: stated ?? own ?? undefined,
+		});
 		if (size === null) return null;
 		return sure ? "restored" : "unproven";
 	});

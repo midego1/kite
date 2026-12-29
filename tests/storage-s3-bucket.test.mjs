@@ -260,11 +260,16 @@ test("metadata helpers refuse names S3 cannot carry and keep camelCase names", (
 		/did not answer with a list/,
 	);
 	assert.throws(() => utils.parseListObjects(""), /did not answer with a list/);
-	assert.deepEqual(utils.parseListObjects("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"), {
-		objects: [],
-		truncated: false,
-		cursor: undefined,
-	});
+	assert.throws(
+		() => utils.parseListObjects("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"),
+		/continuation token|more/i,
+	);
+	assert.deepEqual(
+		utils.parseListObjects(
+			"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken></ListBucketResult>",
+		),
+		{ objects: [], truncated: true, cursor: "next" },
+	);
 	assert.match(utils.corsRuleJson(["https://a.example"]), /"ExposeHeaders": \[\s+"ETag"/);
 	assert.equal(utils.bucketPath({ bucket: "b", addressing: "virtual" }), "/");
 	assert.equal(utils.objectPath({ bucket: "b", addressing: "path" }, "a b/c!"), "/b/a%20b/c%21");

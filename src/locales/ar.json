@@ -525,6 +525,7 @@
 	"Restore composer": "استعادة نافذة الكتابة",
 	"Restore floating composer": "استعادة نافذة الكتابة العائمة",
 	"Retry": "إعادة المحاولة",
+	"Retry copying does not always help. If a file keeps failing, make a new backup.": "إعادة المحاولة لا تساعد دائمًا. إذا استمر فشل أحد الملفات، فأنشئ نسخة احتياطية جديدة.",
 	"Review": "مراجعة",
 	"Review send": "مراجعة الإرسال",
 	"Rewrite": "إعادة صياغة",

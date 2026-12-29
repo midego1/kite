@@ -402,7 +402,7 @@ test("a refused copy whose original is gone is said to be found, not gone, and c
 	const fixture = await lostFixture(t);
 	const { etags, headers, failing, row, listed, backUp, work, retry, restore, deleteMail } = fixture;
 	etags.backups = encrypted;
-	headers.backups = () => ({});
+	headers.backups = () => ({ "x-amz-server-side-encryption": "aws:kms" });
 	failing.backups = (key, method) => method === "GET" && key.endsWith(FILE);
 	const id = await backUp(START + MINUTE);
 	const original = fixture.stores.mail.get(FILE);
@@ -837,3 +837,161 @@ for (const [name, empties, expected] of [
 		const view = await listed(id);
 		assert.deepEqual([view.completeness, view.objectsRecovered, view.objectsSearchUnfinished], expected);
 	});
+
+test("a copy that arrives altered during the first copying is refused and made again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, originals, etags, altering, row, listed, backUp, work, copyOf } = fixture;
+	// An upload in parts: the source has no content MD5 in its ETag, so only the checksum of the bytes sent tells.
+	etags.mail = (bytes) => `${md5(bytes)}-2`;
+	altering.backups = (key) => key.endsWith(FILE);
+	const id = await backUp(START + MINUTE);
+	assert.deepEqual(totals(row(id)), ["copying", FILES - 1, 1, 0]);
+	assert.equal(stores.backups.has(copyOf(id, FILE)), false, "the altered copy was removed");
+	altering.backups = never;
+	await work();
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal((await listed(id)).completeness, "complete");
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+});
+
+test("a restore refuses a copy whose bytes contradict the checksum it was written with", async (t) => {
+	const fixture = await lostFixture(t);
+	const { stores, headers, backUp, restore, copyOf } = fixture;
+	const id = await backUp();
+	headers.backups = (metadata) =>
+		"x-amz-meta-kite-md5" in metadata ? metadata : { ...metadata, "x-amz-meta-kite-md5": md5(encode("raw mail 7")) };
+	stores.backups.set(copyOf(id, FILE), encode(WRONG));
+	stores.mail.clear();
+	const result = await restore(id);
+	assert.deepEqual([result.restored, result.failed], [FILES - 1, 1]);
+	assert.equal(stores.mail.has(FILE), false);
+});
+
+test("a Retry killed after rewriting an old part keeps the size it learned, so a torn copy is made again", async (t) => {
+	const fixture = await lostFixture(t);
+	const {
+		env,
+		db,
+		stores,
+		headers,
+		failing,
+		originals,
+		row,
+		listed,
+		backUp,
+		retry,
+		damage,
+		partOf,
+		copyOf,
+		cursor,
+		setTime,
+		work,
+	} = fixture;
+	headers.backups = () => ({});
+	failing.mail = (key) => key === rawKey(44);
+	const id = await backUp();
+	failing.mail = never;
+	const oldPart = partOf(id, FILE);
+	stores.backups.set(copyOf(id, FILE), encode("raw"));
+	damage(id, rawKey(30));
+	const prepare = db.prepare.bind(db);
+	let killed = false;
+	const mock = t.mock.method(db, "prepare", (sql) => {
+		if (
+			!killed &&
+			/UPDATE backups SET objects_cursor = \?, objects_status = \?/.test(sql) &&
+			!text(stores.backups.get(oldPart)).includes(FILE)
+		) {
+			killed = true;
+			throw new Error("killed");
+		}
+		return prepare(sql);
+	});
+	await assert.rejects(retry(id), /killed/);
+	assert.ok(killed);
+	mock.mock.restore();
+	setTime(Date.now() + 11 * MINUTE);
+	await lib.processBackupObjectsMessage(env, { kind: "backup.objects.copy", backupId: id, step: cursor(id).step });
+	await work();
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
+	assert.equal((await listed(id)).completeness, "complete");
+});
+
+test("a folder that says there is more without a token is not taken for its end", async (t) => {
+	const fixture = await lostFixture(t);
+	const { listed, retry, deleteMail } = fixture;
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE);
+	const real = globalThis.fetch;
+	t.mock.method(globalThis, "fetch", async (input, init) => {
+		const url = new URL(input instanceof Request ? input.url : input);
+		if (!url.searchParams.get("prefix")?.endsWith("/files/")) return real(input, init);
+		return new Response("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>");
+	});
+	await retry(id);
+	assert.equal((await listed(id)).objectsSearchUnfinished, true);
+});
+
+test("a folder with many empty pages in a row goes on where Retry left it", async (t) => {
+	const fixture = await lostFixture(t);
+	const { listed, retry, deleteMail, cursor } = fixture;
+	const id = await damagedBackup(fixture);
+	deleteMail(FILE);
+	const real = globalThis.fetch;
+	t.mock.method(globalThis, "fetch", async (input, init) => {
+		const url = new URL(input instanceof Request ? input.url : input);
+		if (!url.searchParams.get("prefix")?.endsWith("/files/")) return real(input, init);
+		const token = url.searchParams.get("continuation-token");
+		const after = url.searchParams.get("start-after");
+		if (!token && !after)
+			return new Response(
+				"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t1</NextContinuationToken></ListBucketResult>",
+			);
+		const match = /^t(\d+)$/.exec(token ?? "");
+		if (match && Number(match[1]) < 80)
+			return new Response(
+				`<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t${Number(match[1]) + 1}</NextContinuationToken></ListBucketResult>`,
+			);
+		return real(input, init);
+	});
+	await retry(id);
+	assert.equal(cursor(id).search?.cursor, "t80");
+	assert.equal((await listed(id)).objectsSearchUnfinished, true);
+	await retry(id);
+	const view = await listed(id);
+	assert.deepEqual([view.completeness, view.objectsRecovered, view.objectsSearchUnfinished], ["complete", 1, false]);
+});
+
+test("a damaged copy left by a killed first copy is made again when the step runs again", async (t) => {
+	const fixture = await lostFixture(t);
+	const { env, db, stores, headers, altering, failing, originals, listed, work, copyOf, setTime } = fixture;
+	headers.backups = () => ({});
+	altering.backups = (key) => key.endsWith(FILE);
+	failing.backups = (_key, method) => method === "DELETE";
+	const id = await lib.createBackupRecord(env, "manual", "owner");
+	await lib.runDatabaseBackup(env, id);
+	const prepare = db.prepare.bind(db);
+	let killed = false;
+	const mock = t.mock.method(db, "prepare", (sql) => {
+		if (
+			!killed &&
+			/UPDATE backups SET objects_cursor = \?, objects_status = \?/.test(sql) &&
+			[...stores.backups.keys()].some((key) => key.endsWith(`/files/${FILE}`))
+		) {
+			killed = true;
+			throw new Error("killed");
+		}
+		return prepare(sql);
+	});
+	await assert.rejects(work(), /killed/);
+	assert.ok(killed);
+	mock.mock.restore();
+	altering.backups = never;
+	failing.backups = never;
+	setTime(Date.now() + 11 * MINUTE);
+	await lib.processBackupObjectsMessage(env, { kind: "backup.objects.copy", backupId: id, step: 1 });
+	await work();
+	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
+	assert.equal((await listed(id)).completeness, "complete");
+});

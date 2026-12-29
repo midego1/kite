@@ -82,6 +82,7 @@ test("an incomplete backup says so in its badge, with how many files and why", (
 	assert.deepEqual(lines(short(1200, 1200)), [
 		HOLDS,
 		`error: Incomplete: ${(1200).toLocaleString()} mail files are not in this backup. The file storage could not be reached.`,
+		"warning: Retry copying does not always help. If a file keeps failing, make a new backup.",
 	]);
 	assert.match(lines(short(1, 0))[1], /1 mail file is not in this backup\. It could not be read or copied\.$/);
 	assert.match(lines(short(5, 0))[1], /They could not be read or copied\.$/);
@@ -102,8 +103,8 @@ test("files that are gone are counted apart, and an old backup is not called com
 		"neutral: 2 mail files were already gone from storage when this backup was made.",
 	]);
 	const both = lines({ completeness: "incomplete", objectsFailed: 3, objectsUnreachable: 3, objectsMissing: 1 });
-	assert.equal(both.length, 3);
-	assert.match(both[2], /^neutral: 1 mail file was already gone/);
+	assert.equal(both.length, 4);
+	assert.match(both[3], /^neutral: 1 mail file was already gone/);
 	assert.equal(badge({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true }), "completed");
 	assert.match(
 		lines({ completeness: "unknown", objectsMissing: 2, objectsMissingUnknown: true })[1],
@@ -133,11 +134,11 @@ test("copies that were not checked, changed since or found again are said, each 
 		"the one that was found is said apart",
 	);
 	assert.match(
-		found[2],
+		found[3],
 		/^neutral: .* Kite found 2 mail files it no longer named, checked them and uses them again\.$/,
 	);
 	assert.match(
-		found[3],
+		found[4],
 		/^warning: Incomplete: 1 mail file was found .* It stays with the backup and is not used for a restore\. For a complete backup, make a new one\.$/,
 	);
 	assert.equal(lines({ ...kept, objectsFailed: 1 }).length, 3);
@@ -148,6 +149,15 @@ test("copies that were not checked, changed since or found again are said, each 
 	assert.match(
 		lib.restoreWarning(backup(unchecked), null),
 		/^3 mail files .* says how many it put back without a check/,
+	);
+});
+
+test("a file that keeps failing says that Retry may not help and a new backup does", () => {
+	const failed = lines({ completeness: "incomplete", objectsFailed: 1 });
+	assert.ok(
+		failed.some((line) =>
+			line.includes("Retry copying does not always help. If a file keeps failing, make a new backup."),
+		),
 	);
 });
 

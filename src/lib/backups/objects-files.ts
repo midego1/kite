@@ -2,7 +2,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
+import { contentMd5, forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
 import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
 import {
 	acceptCopy,
@@ -47,6 +47,7 @@ async function settleExisting(
 	copyKey: string,
 	ledger: Ledger,
 	recorded: number | undefined,
+	firstCopy: boolean,
 ): Promise<Held | null> {
 	const { oddSizes } = ledger;
 	const refusal = refusalOf(source.head, copy.head.etag);
@@ -58,6 +59,12 @@ async function settleExisting(
 	if (verdict === "bad") {
 		// Remembered first: when copying it again fails, what lies there must not count.
 		ledger.refused = refuseCopy(ledger.refused, key);
+		return null;
+	}
+	if (firstCopy && verdict === "unknown") {
+		// The folder was empty before this copy: a copy that differs from its original was written by this run.
+		ledger.refused = refuseCopy(ledger.refused, key);
+		ledger.refusedFrom = noteRefusal(ledger.refusedFrom, key, refusal);
 		return null;
 	}
 	if (copy.head.size !== source.head.size && oddSizes && Object.keys(oddSizes).length < MAX_ODD_SIZES)
@@ -73,11 +80,14 @@ async function copyFrom(
 	copyKey: string,
 	ledger: Ledger,
 	recorded: number | undefined,
+	firstCopy: boolean,
 ): Promise<Held | null> {
 	const head = await target.bucket.head(copyKey);
-	const settled = head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger, recorded));
+	const settled =
+		head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger, recorded, firstCopy));
 	if (settled) return settled;
-	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
+	const expectedMd5 = contentMd5(source.head) ?? undefined;
+	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey, { expectedMd5 });
 	return size === null ? null : { size };
 }
 
@@ -92,6 +102,7 @@ async function copyFile(
 	key: string,
 	ledger: Ledger,
 	recorded: number | undefined,
+	firstCopy: boolean,
 ): Promise<Held | null> {
 	const copyKey = backupObjectCopyKey(prefix, key);
 	const accepted = (held: Held | null) => {
@@ -113,7 +124,7 @@ async function copyFile(
 		const source = await findObject(env, key);
 		if (!source) return null;
 		seen = source;
-		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger, recorded);
+		return copyFrom(source, key, (await getStorage(env)).storeForKey(copyKey), copyKey, ledger, recorded, firstCopy);
 	};
 	try {
 		return accepted((await foundOrGone(env, key, copy)) ?? (await held()));
@@ -153,7 +164,11 @@ export async function copyBatch(
 	prefix: string,
 	items: { id: string; key: string }[],
 	ledger: Ledger,
-	{ found = new Set(), sizes }: { found?: ReadonlySet<string>; sizes?: ReadonlyMap<string, number> } = {},
+	{
+		found = new Set(),
+		sizes,
+		firstCopy = false,
+	}: { found?: ReadonlySet<string>; sizes?: ReadonlyMap<string, number>; firstCopy?: boolean } = {},
 ) {
 	const part = {
 		objects: [],
@@ -173,7 +188,7 @@ export async function copyBatch(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		try {
-			const held = await copyFile(env, prefix, key, ledger, sizes?.get(key));
+			const held = await copyFile(env, prefix, key, ledger, sizes?.get(key), firstCopy);
 			record(part, key, held, found.has(key));
 			bytes += held?.size ?? 0;
 		} catch (error) {

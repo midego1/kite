@@ -1,5 +1,6 @@
 import type { BackupMissingFiles, NamedMissingFile } from "@/lib/backups/objects-types";
 import { wasNotFound } from "@/lib/backups/objects-utils";
+import { t } from "@/lib/i18n/translator";
 import type { BackupItem } from "./types";
 import { formatBackupSize, getStatusClass, parseObjectsRestore } from "./utils";
 
@@ -72,11 +73,16 @@ function shortfall(backup: BackupItem): BackupLine[] {
 			text: `${mailFiles(failed)} could not be copied yet. Kite tries again within a few minutes.`,
 			tone: "warning",
 		});
-	else if (failed)
+	else if (failed) {
 		lines.push({
 			text: `Incomplete: ${mailFiles(failed)} ${are(failed)} not in this backup. ${reasonText(failed, backup.objectsUnreachable)}`,
 			tone: "error",
 		});
+		lines.push({
+			text: t("Retry copying does not always help. If a file keeps failing, make a new backup."),
+			tone: "warning",
+		});
+	}
 	const { objectsUnchecked: unchecked, objectsChanged: changed } = backup;
 	if (unchecked)
 		lines.push({ text: `${uncheckedText(unchecked)} Retry copying to check, or make a new backup.`, tone: "warning" });

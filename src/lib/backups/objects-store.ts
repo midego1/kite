@@ -157,15 +157,15 @@ export async function copyVerified(
 	target: ObjectStore,
 	key: string,
 	targetKey: string,
-	{ removeUnread = false } = {},
+	{ removeUnread = false, expectedMd5 }: { removeUnread?: boolean; expectedMd5?: string } = {},
 ): Promise<number | null> {
 	try {
-		return await copyObject(store, head, target, key, targetKey);
+		return await copyObject(store, head, target, key, targetKey, { expectedMd5 });
 	} catch (error) {
 		if (!(error instanceof CopyMismatchError)) throw error;
 		const original = await digestOf({ store, head }, key);
 		const copy = original && (await digestOf({ store: target }, targetKey));
-		if (copy && copy.sha256 === original.sha256) return head.size;
+		if (copy && (expectedMd5 ? copy.md5 === expectedMd5 : copy.sha256 === original.sha256)) return head.size;
 		if (!copy && !removeUnread) throw new RefusedCopyError(false);
 		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag), copy ? error.etag : undefined);
 	}

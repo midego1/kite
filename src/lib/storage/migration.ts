@@ -29,6 +29,7 @@ import {
 	type StorageMigrateMessage,
 } from "./migration-utils";
 import { beforeBodyColumn } from "./body-column";
+import { checkWrittenMd5, CopyMismatchError, md5Body } from "./copy-digest";
 import { callStorageHook } from "./module-hooks";
 import { objectClassOf } from "./object-classes-utils";
 import { dropStaleLocationUnderLease, lookupObjectLocation, markOrphanCandidate } from "./object-locations";
@@ -185,12 +186,7 @@ export function matchesExisting(
 	return head.etag === existing.etag;
 }
 
-/** The target store answered another ETag than the source has. The copy, with this `etag`, is still there. */
-export class CopyMismatchError extends Error {
-	constructor(readonly etag: string) {
-		super("The copy's ETag does not match the source; the target store may have altered the bytes");
-	}
-}
+export { CopyMismatchError };
 
 /**
  * Copies one object with its metadata; large objects go part by part with ranged reads. The copy is written to
@@ -204,9 +200,9 @@ export async function copyObject(
 	target: ObjectStore,
 	key: string,
 	targetKey = key,
-	options?: { storageClass?: string; onPart?: () => Promise<void> },
+	options?: { storageClass?: string; expectedMd5?: string; onPart?: () => Promise<void> },
 ): Promise<number | null> {
-	const { onPart, ...rest } = options ?? {};
+	const { onPart, expectedMd5, ...rest } = options ?? {};
 	const metadata = { httpMetadata: head.httpMetadata, customMetadata: head.customMetadata, ...rest };
 	if (head.size > MULTIPART_COPY_THRESHOLD && target.bucket.createMultipartUpload) {
 		const upload = await target.bucket.createMultipartUpload(targetKey, metadata);
@@ -235,8 +231,10 @@ export async function copyObject(
 	}
 	const object = await source.bucket.get(key);
 	if (!object) return null;
-	const body = object.size === 0 ? new Uint8Array(0) : sized(object.body, object.size, target);
+	const hashed = md5Body(object.body);
+	const body = object.size === 0 ? new Uint8Array(0) : sized(hashed.body, object.size, target);
 	const written = await target.bucket.put(targetKey, body, { ...metadata, ...lengthOption(target, object.size) });
+	checkWrittenMd5(written, hashed.digest(), head, expectedMd5);
 	// A single-part PUT's ETag is the MD5 of the bytes on both R2 and plain S3-compatible stores, so it is
 	// comparable across them; the self-hosted Node runtime's file bucket makes up a random one on every write
 	// instead (never a content hash), so this only compares when neither side is that store. `head.etag` can

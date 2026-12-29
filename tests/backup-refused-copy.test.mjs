@@ -189,11 +189,13 @@ test("a backup from before this was remembered: what its list says failed is not
 test("a store whose ETags say nothing of the bytes: the copies are read back, and only a wrong one is refused", async (t) => {
 	// Like SSE-KMS: 32 hex characters that are no hash of what was sent.
 	const encrypted = (bytes) => md5(`another key ${text(bytes)}`);
+	const withKms = (metadata) => ({ ...metadata, "x-amz-server-side-encryption": "aws:kms" });
 	for (const name of ["mail", "backups"]) {
 		await t.test(name, async (t) => {
 			const fixture = await refusedFixture(t);
 			const { stores, originals, etags, altering, row, listed, backUp, restore, retry } = fixture;
 			etags[name] = encrypted;
+			fixture.headers[name] = withKms;
 			const id = await backUp();
 			assert.deepEqual(totals(row(id)), ["completed", FILES - 1, 1, 0]);
 			altering.backups = never;

@@ -525,6 +525,7 @@
 	"Restore composer": "Schrijfvenster herstellen",
 	"Restore floating composer": "Zwevend schrijfvenster herstellen",
 	"Retry": "Opnieuw proberen",
+	"Retry copying does not always help. If a file keeps failing, make a new backup.": "Opnieuw proberen helpt niet altijd. Als een bestand blijft mislukken, maak dan een nieuwe back-up.",
 	"Review": "Bekijken",
 	"Review send": "Verzending controleren",
 	"Rewrite": "Herschrijven",

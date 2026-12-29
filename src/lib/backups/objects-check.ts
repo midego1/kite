@@ -14,13 +14,13 @@ const MAX_METADATA_LENGTH = 1500;
 type Described = Pick<R2Object, "size" | "etag" | "customMetadata" | "checksums">;
 
 /** Only a real checksum: a store that has none for an object (an upload in parts, one encrypted with KMS) tells none. */
-function contentMd5(head: Described): string | null {
+export function contentMd5(head: Described): string | null {
 	const md5 = head.checksums?.md5;
 	return md5 ? Buffer.from(md5).toString("hex") : null;
 }
 
 /** What the copy's own source said of its content; null for a copy from before this, or a store that drops it. */
-function statedMd5(head: Described): string | null {
+export function statedMd5(head: Described): string | null {
 	const stated = head.customMetadata?.[CHECKSUM_METADATA];
 	return stated && /^[0-9a-f]{32}$/.test(stated) ? stated : null;
 }

@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { keptFullBackupCopies } from "@/lib/backups/objects-utils";
 import type { NamedMissingFile } from "@/lib/backups/objects-types";
+import { useT } from "@/lib/i18n/use-t";
 import {
 	copyLines,
 	hasMissingFiles,
@@ -97,6 +98,7 @@ const TONES: Record<BackupLine["tone"], string> = {
 
 /** What a full backup holds and misses, why it is still kept, and how its last restore of files went. */
 export function BackupObjectsSummary({ backup }: { backup: BackupItem }) {
+	useT();
 	const lines = [...copyLines(backup), keptLine(backup), restoreLine(backup)].filter((line) => line !== null);
 	return (
 		<>

@@ -460,6 +460,10 @@ test("missing and unused texts fail a language we keep and are only listed for a
 });
 
 test("what is wrong in a catalog fails whoever keeps the language", () => {
+	const without = (key) => {
+		const { [key]: _removed, ...rest } = MADE_UP;
+		return rest;
+	};
 	for (const [wrong, catalog, failure] of [
 		["a lost placeholder", { ...MADE_UP, "Hello {name}": "Hallo" }, /placeholders of Hello/],
 		["a renamed placeholder", { ...MADE_UP, "Hello {name}": "Hallo {naam}" }, /placeholders of Hello/],
@@ -469,15 +473,35 @@ test("what is wrong in a catalog fails whoever keeps the language", () => {
 		["a value that is no text", { ...MADE_UP, Inbox: 3 }, /not a text: Inbox/],
 		["broken JSON", '{ "Inbox": "Postvak", }', /broken JSON/],
 		["a list", "[]", /one JSON object/],
-		["a key in other capitals", { ...MADE_UP, inbox: "Postvak" }, /rename "inbox" to "Inbox"/],
-		["a key with an extra space", { ...MADE_UP, "Hello  {name} ": "Hallo {name}" }, /differs only in form/],
-		["a key with another apostrophe and dots", { ...MADE_UP, "Don’t send...": "Niet" }, /differs only in form/],
+		["a key in other capitals", { ...without("Inbox"), inbox: "Postvak" }, /rename "inbox" to "Inbox"/],
+		[
+			"a key with an extra space",
+			{ ...without("Hello {name}"), "Hello  {name} ": "Hallo {name}" },
+			/differs only in form/,
+		],
+		[
+			"a key with another apostrophe and dots",
+			{ ...without("Don't send…"), "Don’t send...": "Niet" },
+			/differs only in form/,
+		],
 	])
 		for (const [kind, { failures }] of Object.entries(checkBoth(catalog)))
 			assert.ok(
 				failures.some((line) => failure.test(line)),
 				`${wrong}, ${kind}: ${failures.join("; ")}`,
 			);
+});
+
+test("a text whose other form is already in the catalog is unused, not a rename", () => {
+	const keys = [...MADE_UP_KEYS, "Reply all"];
+	const catalog = { ...MADE_UP, "Reply All": "Allen beantwoorden", "Reply all": "Allen beantwoorden" };
+	const check = (community) =>
+		checkCatalog({ text: JSON.stringify(catalog), keys, language: "nl", community, describeMessage });
+	assert.deepEqual(check(true), {
+		failures: [],
+		notes: ["nl: 1 no longer used", 'unused: "Reply All"'],
+	});
+	assert.deepEqual(check(false), { failures: ['unused: "Reply All"'], notes: [] });
 });
 
 test("the language list and the catalogs agree, and Dutch and Arabic are ours to keep", () => {

@@ -101,8 +101,7 @@ async function walkStep(
 ): Promise<Progress> {
 	if (run.rebuild) ledger.oddSizes ??= {};
 	const page = await readPage(env, run);
-	const firstCopy = run.freshAt === run.step;
-	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger, { firstCopy });
+	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger);
 	if (namesFiles(part))
 		await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part, { neverWritten: fresh });
 	const { next, done } = advanceCopyRun(run, { lastId, exhausted: page.exhausted && !rest.length, part });

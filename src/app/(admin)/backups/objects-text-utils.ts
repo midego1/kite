@@ -139,7 +139,7 @@ export function keptLine(backup: BackupItem): BackupLine | null {
 export function restoreLine(backup: BackupItem): BackupLine | null {
 	const result = parseObjectsRestore(backup.objectsRestore);
 	if (!result || backup.objectsStatus === "restoring") return null;
-	const { restored, present, failed, unchecked = 0, unreachable = 0, absent = 0, interrupted } = result;
+	const { restored, present, failed, unchecked = 0, wrongSize = 0, unreachable = 0, absent = 0, interrupted } = result;
 	const without = unchecked ? ` (${t("{count} of them without a check", { count: unchecked })})` : "";
 	const parts = [`${restored.toLocaleString()} restored${without}`, `${present.toLocaleString()} already there`];
 	if (failed) parts.push(`${failed.toLocaleString()} could not be restored`);
@@ -147,11 +147,14 @@ export function restoreLine(backup: BackupItem): BackupLine | null {
 	if (absent) parts.push(`${absent.toLocaleString()} not in this backup and not in storage`);
 	const again = unreachable ? ". Restore them again once the storage is back" : "";
 	const note = unchecked
-		? `. ${t("Kite could not compare the files restored without a check with the original, so they may not be right.")} ${t("Make a new backup to get a copy Kite can check.")}`
+		? `. ${t("Kite could not compare the files restored without a check with the original, so they may not be right.")} ${t("A new backup can give a copy Kite can check, but not with every file storage.")}`
+		: "";
+	const refused = wrongSize
+		? `. ${t("{count, plural, one {The copy of # file has another size than this backup noted, so it was cut off or changed and Kite did not put it back.} other {The copies of # files have another size than this backup noted, so they were cut off or changed and Kite did not put them back.}} Restore the mail files of another backup that has what is missing.", { count: wrongSize })}`
 		: "";
 	const incomplete = failed > 0 || unreachable > 0 || !!interrupted;
 	return {
-		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}${note}`,
+		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}${refused}${note}`,
 		tone: incomplete ? "error" : absent || unchecked ? "warning" : "neutral",
 	};
 }
@@ -190,14 +193,14 @@ export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | n
 		);
 	if (backup.objectsKept)
 		parts.push(
-			`${keptText(backup.objectsKept)} A restore does not use ${backup.objectsKept === 1 ? "it" : "them"}. ${t("Make a new backup to get a copy Kite can check.")}${examples(
+			`${keptText(backup.objectsKept)} A restore does not use ${backup.objectsKept === 1 ? "it" : "them"}. ${t("A new backup can give a copy Kite can check, but not with every file storage.")}${examples(
 				named.filter((file) => file.why === "unverified"),
 				backup.objectsKept,
 			)}`,
 		);
 	if (backup.objectsUnchecked)
 		parts.push(
-			`${uncheckedText(backup.objectsUnchecked)} A restore uses ${backup.objectsUnchecked === 1 ? "it" : "them"} and says how many it put back without a check. ${t("Make a new backup to get a copy Kite can check.")}`,
+			`${uncheckedText(backup.objectsUnchecked)} A restore uses ${backup.objectsUnchecked === 1 ? "it" : "them"} and says how many it put back without a check. ${t("A new backup can give a copy Kite can check, but not with every file storage.")}`,
 		);
 	if (missing)
 		parts.push(

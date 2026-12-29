@@ -988,45 +988,12 @@ test("a folder with many empty pages in a row goes on where Retry left it", asyn
 	assert.deepEqual([view.completeness, view.objectsRecovered, view.objectsSearchUnfinished], ["complete", 1, false]);
 });
 
-test("a damaged copy left by a killed first copy is made again when the step runs again", async (t) => {
-	const fixture = await lostFixture(t);
-	const { env, db, stores, headers, altering, failing, originals, listed, work, copyOf, setTime } = fixture;
-	headers.backups = () => ({});
-	altering.backups = (key) => key.endsWith(FILE);
-	failing.backups = (_key, method) => method === "DELETE";
-	const id = await lib.createBackupRecord(env, "manual", "owner");
-	await lib.runDatabaseBackup(env, id);
-	const prepare = db.prepare.bind(db);
-	let killed = false;
-	const mock = t.mock.method(db, "prepare", (sql) => {
-		if (
-			!killed &&
-			/UPDATE backups SET objects_cursor = \?, objects_status = \?/.test(sql) &&
-			[...stores.backups.keys()].some((key) => key.endsWith(`/files/${FILE}`))
-		) {
-			killed = true;
-			throw new Error("killed");
-		}
-		return prepare(sql);
-	});
-	await assert.rejects(work(), /killed/);
-	assert.ok(killed);
-	mock.mock.restore();
-	altering.backups = never;
-	failing.backups = never;
-	setTime(Date.now() + 11 * MINUTE);
-	await lib.processBackupObjectsMessage(env, { kind: "backup.objects.copy", backupId: id, step: 1 });
-	await work();
-	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
-	assert.equal((await listed(id)).completeness, "complete");
-});
-
 test("opaque 32-hex ETags that are not the content MD5: copies and restores still work for each store", async (t) => {
 	const opaque = (bytes) => md5(`not the bytes ${text(bytes)}`);
 	for (const [name, mail, backups, unchecked] of [
 		["mail store", opaque, md5, FILES],
 		["backup store", md5, opaque, undefined],
-		["both stores", opaque, opaque, undefined],
+		["both stores", opaque, opaque, FILES],
 	]) {
 		await t.test(name, async (t) => {
 			const fixture = await lostFixture(t);
@@ -1095,28 +1062,4 @@ test("a first copy killed after writing a good copy: an original that cannot be 
 	assert.equal((await listed(id)).objectsUnchecked, 1);
 	assert.equal((await listed(id)).completeness, "unknown");
 	assert.equal(cursor(id).refused, undefined);
-});
-
-test("a copy whose target read-back fails once is accepted when both sides read back as the same bytes", async (t) => {
-	const fixture = await lostFixture(t);
-	const { stores, originals, etags, failing, requests, writes, row, listed, backUp, copyOf } = fixture;
-	etags.mail = encrypted;
-	etags.backups = md5;
-	let reads = 0;
-	failing.backups = (key, method) => method === "GET" && key.endsWith(`/files/${FILE}`) && reads++ === 0;
-	const id = await backUp();
-	assert.ok(reads >= 1);
-	assert.equal(
-		writes.filter((entry) => entry.startsWith("backups/") && entry.endsWith(`/files/${FILE}`)).length,
-		1,
-		"the copy was accepted, not refused and copied again",
-	);
-	assert.equal(
-		requests.filter((request) => /^backups DELETE .*\/files\//.test(request)).length,
-		0,
-		"nothing was removed",
-	);
-	assert.deepEqual(totals(row(id)), ["completed", FILES, 0, 0]);
-	assert.equal((await listed(id)).completeness, "complete");
-	assert.equal(text(stores.backups.get(copyOf(id, FILE))), text(originals.get(FILE)));
 });

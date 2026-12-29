@@ -3,9 +3,15 @@ import { DEFAULT_STORE_ID } from "./config-utils";
 import { withinTime } from "./time-limit-utils";
 import type { ObjectStore } from "./types";
 
-/** The target store answered another ETag than the source has. The copy, with this `etag`, is still there. */
+/**
+ * What was sent could not be confirmed to be what the source holds, or what the target holds now. The copy, with this
+ * `etag`, is still there. `unread`: the side in doubt could not be read again, so nothing shows that it is wrong.
+ */
 export class CopyMismatchError extends Error {
-	constructor(readonly etag: string) {
+	constructor(
+		readonly etag: string,
+		readonly unread: boolean,
+	) {
 		super("The copy's ETag does not match the source; the target store may have altered the bytes");
 	}
 }
@@ -54,29 +60,45 @@ export function looksLikeContentMd5Etag(etag: string): boolean {
 }
 
 /**
- * Whether what the target wrote needs a look: the target or the source store reports a checksum that differs from
- * the bytes sent, or two non-default stores' comparable ETags differ. None of these proves the copy is wrong; the
- * caller reads the target back and compares its bytes with what was sent.
+ * Which side of a copy needs another look: one whose store tells a checksum that is not that of the bytes sent, or,
+ * between two non-default stores, whose ETags differ. That proves nothing by itself. `source`: the bytes may have been
+ * read wrong, or its ETag says nothing of them. `target`: they may have been stored wrong, or the same.
  */
-export function writtenCopyIsSuspect(
+function copyDoubts(
 	sent: Digest,
 	head: { checksums?: { md5?: ArrayBuffer }; etag?: string },
 	written: { checksums?: { md5?: ArrayBuffer }; etag?: string } | null,
 	sourceId: string,
 	targetId: string,
-): boolean {
+): { source: boolean; target: boolean } {
+	const comparable =
+		sourceId !== DEFAULT_STORE_ID && targetId !== DEFAULT_STORE_ID && looksLikeContentMd5Etag(head.etag ?? "");
+	const told = storedMd5(head.checksums) ?? (comparable ? head.etag!.toLowerCase() : null);
 	const stored = storedMd5(written?.checksums);
-	if (stored && stored !== sent.md5) return true;
-	const source = storedMd5(head.checksums);
-	if (source && source.toLowerCase() !== sent.md5) return true;
-	return (
-		sourceId !== DEFAULT_STORE_ID &&
-		targetId !== DEFAULT_STORE_ID &&
-		!!head.etag &&
-		looksLikeContentMd5Etag(head.etag) &&
-		!!written?.etag &&
-		head.etag !== written.etag
-	);
+	return {
+		source: !!told && told !== sent.md5,
+		target: (!!stored && stored !== sent.md5) || (comparable && !!written?.etag && written.etag !== head.etag),
+	};
+}
+
+/**
+ * Reads a side of a copy again when there is a doubt about it, and throws `CopyMismatchError` unless it holds the
+ * bytes that were sent. A source that gives other bytes the second time was read wrong once, so the copy may hold
+ * what never was the file, however well it was stored.
+ */
+export async function confirmCopy(
+	sent: Digest,
+	source: { store: ObjectStore; head: R2Object; key: string },
+	target: { store: ObjectStore; written: R2Object | null; key: string },
+): Promise<void> {
+	const { head } = source;
+	const doubts = copyDoubts(sent, head, target.written, source.store.id, target.store.id);
+	const confirm = async (side: { store: ObjectStore; head?: R2Object }, key: string) => {
+		const held = await digestOf(side, key);
+		if (held?.sha256 !== sent.sha256) throw new CopyMismatchError(target.written?.etag ?? "", !held);
+	};
+	if (doubts.source) await confirm({ store: source.store, head }, source.key);
+	if (doubts.target) await confirm({ store: target.store }, target.key);
 }
 
 /**

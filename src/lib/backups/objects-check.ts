@@ -59,11 +59,10 @@ function sameByEtag(one: R2Object, other: R2Object): boolean {
 
 /**
  * `same`: the bytes of the original. `changed`: what the original held when it was copied, and it holds something else
- * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unread`: the copy was read and the
- * original could not be, so nothing shows the copy is wrong. `unknown`: anything else, also when both were read and
- * differ: without a checksum on the copy nobody can tell which of the two is right.
+ * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unknown`: anything else, also when
+ * both were read and differ: without a checksum on the copy nobody can tell which of the two is right.
  */
-export type Verdict = "same" | "changed" | "bad" | "unread" | "unknown";
+export type Verdict = "same" | "changed" | "bad" | "unknown";
 
 /**
  * Compares a copy with its original, by content. It reads both, unless their stores tell a checksum of each. `recorded`
@@ -87,9 +86,8 @@ export async function judgeCopy(
 		if (proven) return "changed";
 		if (refused || source.head.size === recorded) return "bad";
 	}
-	const attempted = !!held && (sameSize || !!stated);
-	const original = attempted ? await digestOf(source, key) : null;
-	if (!original) return proven ? "same" : attempted ? "unread" : "unknown";
+	const original = held && (sameSize || stated) ? await digestOf(source, key) : null;
+	if (!original) return proven ? "same" : "unknown";
 	if (original.sha256 === held!.sha256) return "same";
 	if (proven) return "changed";
 	return refused || original.md5 === stated ? "bad" : "unknown";

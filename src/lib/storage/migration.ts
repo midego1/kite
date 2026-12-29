@@ -29,7 +29,7 @@ import {
 	type StorageMigrateMessage,
 } from "./migration-utils";
 import { beforeBodyColumn } from "./body-column";
-import { CopyMismatchError, digestBody, digestOf, looksLikeContentMd5Etag, writtenCopyIsSuspect } from "./copy-digest";
+import { confirmCopy, CopyMismatchError, digestBody, looksLikeContentMd5Etag, type Digest } from "./copy-digest";
 import { callStorageHook } from "./module-hooks";
 import { objectClassOf } from "./object-classes-utils";
 import { dropStaleLocationUnderLease, lookupObjectLocation, markOrphanCandidate } from "./object-locations";
@@ -178,7 +178,8 @@ export { CopyMismatchError };
  * Copies one object with its metadata; large objects go part by part with ranged reads. The copy is written to
  * `targetKey`, which is `key` for a move between stores and another name for the copies full backups keep.
  * `storageClass`, used only by a same-store cold rewrite (`cold.ts`), rides along on the create/put call; a store
- * that does not understand it (a plain S3-compatible bucket) ignores the extra option.
+ * that does not understand it (a plain S3-compatible bucket) ignores the extra option. `onSent` hears what the bytes
+ * sent were, for an object copied in one piece.
  */
 export async function copyObject(
 	source: ObjectStore,
@@ -186,9 +187,9 @@ export async function copyObject(
 	target: ObjectStore,
 	key: string,
 	targetKey = key,
-	options?: { storageClass?: string; onPart?: () => Promise<void> },
+	options?: { storageClass?: string; onPart?: () => Promise<void>; onSent?: (sent: Digest) => void },
 ): Promise<number | null> {
-	const { onPart, ...rest } = options ?? {};
+	const { onPart, onSent, ...rest } = options ?? {};
 	const metadata = { httpMetadata: head.httpMetadata, customMetadata: head.customMetadata, ...rest };
 	if (head.size > MULTIPART_COPY_THRESHOLD && target.bucket.createMultipartUpload) {
 		const upload = await target.bucket.createMultipartUpload(targetKey, metadata);
@@ -221,16 +222,14 @@ export async function copyObject(
 	const body = object.size === 0 ? new Uint8Array(0) : sized(hashed.body, object.size, target);
 	const written = await target.bucket.put(targetKey, body, { ...metadata, ...lengthOption(target, object.size) });
 	const sent = hashed.digest();
-	// An ETag or a checksum that does not match is a reason to look, never proof of damage: read the target back
+	onSent?.(sent);
+	// An ETag or a checksum that does not match is a reason to look, never proof of damage: read that side again
 	// and compare its bytes with what was sent. A single-part PUT's ETag is the MD5 of the bytes on both R2 and
 	// plain S3-compatible stores; the Node file bucket makes up a random one on every write, and multipart or
 	// SSE-KMS/SSE-C ETags are not content hashes either. Never delete a copy this call has not recorded anywhere:
 	// if this mover stalled between the PUT and this check, another mover may already have recorded this copy and
 	// deleted its own source, making it the only copy left. Throwing without deleting leaves it for the next look.
-	if (writtenCopyIsSuspect(sent, head, written, source.id, target.id)) {
-		const copy = await digestOf({ store: target, head: written ?? undefined }, targetKey);
-		if (copy?.sha256 !== sent.sha256) throw new CopyMismatchError(written?.etag ?? "");
-	}
+	await confirmCopy(sent, { store: source, head, key }, { store: target, written, key: targetKey });
 	return object.size;
 }
 

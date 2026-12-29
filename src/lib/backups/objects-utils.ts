@@ -377,6 +377,7 @@ export function restoreResult(
 		present: run.present,
 		failed: run.failed,
 		...(run.unchecked ? { unchecked: run.unchecked } : {}),
+		...(run.wrongSize ? { wrongSize: run.wrongSize } : {}),
 		unreachable: run.unreachable ?? 0,
 		absent: run.absent ?? 0,
 		sample: run.sample ?? [],

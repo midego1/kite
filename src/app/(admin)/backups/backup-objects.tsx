@@ -120,7 +120,10 @@ const REASONS: Record<NamedMissingFile["why"], MessageKey> = {
 	gone: msg("Not in storage"),
 	unknown: msg("Not found: gone, or out of reach at the time"),
 	unverified: msg(
-		"A copy was found in this backup, but Kite cannot tell whether it is right. Make a new backup to get a copy Kite can check.",
+		"A copy was found in this backup, but Kite cannot tell whether it is right. A new backup can give a copy Kite can check, but not with every file storage.",
+	),
+	size: msg(
+		"The copy in this backup has another size than the backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has this file.",
 	),
 };
 

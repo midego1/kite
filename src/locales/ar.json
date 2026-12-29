@@ -1045,10 +1045,12 @@
 	"Continue": "متابعة",
 	"{count} of them without a check": "{count} منها دون فحص",
 	"Kite could not compare the files restored without a check with the original, so they may not be right.": "تعذّر على Kite مقارنة الملفات التي استُعيدت دون فحص بالأصل، لذا قد لا تكون صحيحة.",
-	"Make a new backup to get a copy Kite can check.": "أنشئ نسخة احتياطية جديدة للحصول على نسخة يستطيع Kite فحصها.",
-	"A copy was found in this backup, but Kite cannot tell whether it is right. Make a new backup to get a copy Kite can check.": "وُجدت نسخة في هذه النسخة الاحتياطية، لكن Kite لا يستطيع تحديد ما إذا كانت صحيحة. أنشئ نسخة احتياطية جديدة للحصول على نسخة يستطيع Kite فحصها.",
 	"The file storage could not be reached": "تعذّر الوصول إلى مخزن الملفات",
 	"Could not be read or copied": "تعذّر قراءته أو نسخه",
 	"Not in storage": "غير موجود في المخزن",
-	"Not found: gone, or out of reach at the time": "غير موجود: إما مفقود أو تعذّر الوصول إليه آنذاك"
+	"Not found: gone, or out of reach at the time": "غير موجود: إما مفقود أو تعذّر الوصول إليه آنذاك",
+	"A new backup can give a copy Kite can check, but not with every file storage.": "قد تمنحك نسخة احتياطية جديدة نسخة يستطيع Kite فحصها، لكن ليس مع كل مخزن ملفات.",
+	"A copy was found in this backup, but Kite cannot tell whether it is right. A new backup can give a copy Kite can check, but not with every file storage.": "وُجدت نسخة في هذه النسخة الاحتياطية، لكن Kite لا يستطيع تحديد ما إذا كانت صحيحة. قد تمنحك نسخة احتياطية جديدة نسخة يستطيع Kite فحصها، لكن ليس مع كل مخزن ملفات.",
+	"The copy in this backup has another size than the backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has this file.": "حجم النسخة الموجودة في هذه النسخة الاحتياطية يختلف عن الحجم المسجَّل فيها، أي إنها اقتُطعت أو تغيّرت، ولذلك لم يُعِدها Kite. استعِد ملفات البريد من نسخة احتياطية أخرى تحتوي على هذا الملف.",
+	"{count, plural, one {The copy of # file has another size than this backup noted, so it was cut off or changed and Kite did not put it back.} other {The copies of # files have another size than this backup noted, so they were cut off or changed and Kite did not put them back.}} Restore the mail files of another backup that has what is missing.": "{count, plural, zero {لا توجد ملفات يختلف حجم نسختها عن الحجم المسجَّل في هذه النسخة الاحتياطية.} one {حجم نسخة ملف واحد يختلف عن الحجم المسجَّل في هذه النسخة الاحتياطية، أي إنها اقتُطعت أو تغيّرت، ولذلك لم يُعِدها Kite.} two {حجم نسختي ملفين يختلف عن الحجم المسجَّل في هذه النسخة الاحتياطية، أي إنهما اقتُطعتا أو تغيّرتا، ولذلك لم يُعِدهما Kite.} few {حجم نسخ # ملفات يختلف عن الحجم المسجَّل في هذه النسخة الاحتياطية، أي إنها اقتُطعت أو تغيّرت، ولذلك لم يُعِدها Kite.} many {حجم نسخ # ملفًا يختلف عن الحجم المسجَّل في هذه النسخة الاحتياطية، أي إنها اقتُطعت أو تغيّرت، ولذلك لم يُعِدها Kite.} other {حجم نسخ # ملف يختلف عن الحجم المسجَّل في هذه النسخة الاحتياطية، أي إنها اقتُطعت أو تغيّرت، ولذلك لم يُعِدها Kite.}} استعِد ملفات البريد من نسخة احتياطية أخرى تحتوي على ما ينقص."
 }

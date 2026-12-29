@@ -325,18 +325,10 @@ test("release publish has only the contents and checks permissions it needs", ()
 test("release publish runs only for manual runs or successful production Cloudflare check runs on main", () => {
 	const yaml = readFileSync(new URL("../.github/workflows/release-publish.yml", import.meta.url), "utf8");
 	const condition = /^    if: >-\n((?:      [^\n]+\n)+)/m.exec(yaml)?.[1].replace(/\s+/g, " ").trim();
-	assert.ok(condition, "the publish job has an if condition");
-	for (const clause of [
-		"github.ref == 'refs/heads/main'",
-		"github.event_name == 'workflow_dispatch'",
-		"github.event_name == 'check_run'",
-		"github.event.check_run.app.slug == 'cloudflare-workers-and-pages'",
-		"startsWith(github.event.check_run.name, 'Workers Builds: ')",
-		"github.event.check_run.conclusion == 'success'",
-		"contains(github.event.check_run.details_url, '/production/builds/')",
-	]) {
-		assert.ok(condition.includes(clause), clause);
-	}
+	assert.equal(
+		condition,
+		"github.ref == 'refs/heads/main' && ( github.event_name == 'workflow_dispatch' || (github.event_name == 'check_run' && github.event.check_run.app.slug == 'cloudflare-workers-and-pages' && startsWith(github.event.check_run.name, 'Workers Builds: ') && github.event.check_run.conclusion == 'success' && contains(github.event.check_run.details_url, '/production/builds/')) )",
+	);
 });
 
 test("the writing guard flags long entries, code in backticks and migration notes, unless the fragment opts out", () => {

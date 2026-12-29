@@ -234,9 +234,8 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
   that no other one is still making that backup, it holds a lock on
   `/data/process.lock` for as long as it runs. If a second one does start, or
   the old one is not gone yet during an update, the backup waits 15 minutes
-  instead (a nightly one is then marked failed). That file and
-  `process.lock-journal` hold nothing and can stay out of your own copies of
-  the volume.
+  instead (a nightly one is then marked failed). That file holds
+  nothing and can stay out of your own copies of the volume.
 
 ## Email assistant and MCP
 

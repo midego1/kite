@@ -10,6 +10,7 @@ import { lib, MINUTE, outageFixture, rawKey, START } from "./support/backup-outa
 
 /** Every file that writes to a bucket: how often, and which kinds of mail key (`KINDS`), if any. */
 const WRITERS = {
+	"src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts": [1, "bodies"],
 	"src/lib/avatar-images.ts": [2],
 	"src/lib/alerts/relay-signature.ts": [1],
 	"src/lib/alerts/state.ts": [1],

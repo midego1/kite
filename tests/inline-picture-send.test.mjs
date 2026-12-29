@@ -78,6 +78,18 @@ test("a file is unnamed until a picture means it, by the lookup and not by how i
 	assert.equal(hasUnnamedFile(both, []), false);
 });
 
+test("a file answers a new picture by its Content-ID in another spelling or by its file name", () => {
+	const files = [file("p.png", "<plan@x>")];
+	for (const reference of ["cid:PLAN@x", "cid:%3Cplan@x%3E", "cid:p.png", "cid:P.PNG"]) {
+		const html = `<p>Room</p><img src="${reference}">`;
+		assert.equal(withoutNewUnansweredPictures(html, '<p>Room</p><img src="cid:plan@x">', files), html, reference);
+	}
+	assert.equal(
+		withoutNewUnansweredPictures('<p>Room</p><img src="cid:plan@x"><img src="cid:orphan@gone">', null, files),
+		'<p>Room</p><img src="cid:plan@x">',
+	);
+});
+
 test("a picture that becomes a link is shown from it, and only the image address changes", () => {
 	const html = `<a href="cid:big@x">see</a><img alt="a > b" SRC = 'cid:big&#64;x' width="10"><img src="cid:small@x">`;
 

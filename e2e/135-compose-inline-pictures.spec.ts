@@ -395,6 +395,31 @@ test("a draft from another app shows its picture, which is listed once it is del
 		.toEqual([false, 0]);
 });
 
+test("a second spelling of a picture stays after delete, save and undo while its file is still named", async ({
+	page,
+}) => {
+	const token = uniqueToken("cid");
+	const api = await apiContext(STORAGE_STATE);
+	const id = await draftFromAnotherApp(api, token, `Twice ${token}`, {
+		after: `<div><img src="cid:ROOM@${token}" alt="Again" width="40" height="40"></div><div>Noor</div>`,
+	});
+	await suppressMailboxTour(page);
+	await page.goto(`/drafts/${id}`);
+	const composer = page.locator("[data-compose-sheet]").first();
+	const body = composer.getByRole("textbox", { name: "Message body" });
+	const storedHtml = async () => {
+		const answer = (await (await api.get(`/api/drafts/${id}`)).json()) as { draft: { htmlBody: string | null } };
+		return answer.draft.htmlBody ?? "";
+	};
+	await expectDrawn(body, "Room");
+	await body.press("ControlOrMeta+a");
+	await body.press("Delete");
+	await expect.poll(storedHtml).not.toContain("cid:");
+	await body.press("ControlOrMeta+z");
+	await expect.poll(storedHtml).toContain(`src="cid:room@${token}"`);
+	await expect.poll(storedHtml).toContain(`src="cid:ROOM@${token}"`);
+});
+
 test("a draft from another app keeps a picture it names in capitals, through save, delete, undo and Send", async ({
 	browser,
 }) => {

@@ -283,7 +283,7 @@ test("a try that the provider refused does not stand in the way of the next one"
 	const kite = await fixture(t);
 	const fetcher = globalThis.fetch;
 	const refusing = t.mock.method(globalThis, "fetch", async (input, init) =>
-		String(input).includes("api.resend.com")
+		new URL(String(input)).hostname === "api.resend.com"
 			? Response.json({ message: "Try later" }, { status: 500 })
 			: fetcher(input, init),
 	);

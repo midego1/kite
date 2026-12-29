@@ -34,6 +34,7 @@ await build({
 			export { foundOrGone } from "./src/lib/storage/out-of-reach.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
+			export { derivedTextBody } from "./src/lib/email/bodies-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "draft-files-entry.ts",
@@ -1194,11 +1195,10 @@ test("a removed file takes its picture out of a draft whose text stands in the M
 	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
 	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
 	const key = `bodies/${id}.html`;
-	const row = database.db.prepare("SELECT text_body AS text FROM messages WHERE id = ?").get(id);
 	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
 	database.db
-		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ? WHERE id = ?")
-		.run(key, bytes(written).byteLength, id);
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ?, text_body = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, app.derivedTextBody(written), id);
 
 	await removeFile(id, "plan.png");
 	assert.equal(await (await bucket.get(key)).text(), kept);
@@ -1208,7 +1208,78 @@ test("a removed file takes its picture out of a draft whose text stands in the M
 		)
 		.get(id);
 	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
-	assert.equal(after.size, bytes(row.text ?? "").byteLength + bytes(kept).byteLength);
+	// The derived text follows the HTML it was made from, and the size counts the HTML alone.
+	assert.deepEqual([after.text, after.size], [app.derivedTextBody(kept), bytes(kept).byteLength]);
+});
+
+test("a removed file leaves an offloaded draft's own text alone, and its size counts both bodies", async (t) => {
+	const { database, bucket, create, upload, stored, files, removeFile } = await pictureDrafts(t);
+	const written = '<p>Plan</p><img src="cid:plan@x">';
+	const kept = "<p>Plan</p>";
+	const result = await create({
+		textBody: [{ partId: "plain", type: "text/plain" }],
+		htmlBody: [{ partId: "html", type: "text/html" }],
+		bodyValues: { plain: { value: "Plan text" }, html: { value: written } },
+		attachments: [
+			{
+				blobId: await upload("png", "image/png", "plan.png"),
+				type: "image/png",
+				name: "plan.png",
+				cid: "plan@x",
+			},
+		],
+	});
+	const { id } = stored(result);
+	const key = `bodies/${id}.html`;
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
+		.run(key, id);
+
+	await removeFile(id, "plan.png");
+	assert.equal(await (await bucket.get(key)).text(), kept);
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	assert.deepEqual([after.text, after.size], ["Plan text", bytes("Plan text").byteLength + bytes(kept).byteLength]);
+});
+
+test("a removal whose row update fails after the store write repairs the row on the second try", async (t) => {
+	const { database, env, bucket, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
+	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
+	const key = `bodies/${id}.html`;
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ?, text_body = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, app.derivedTextBody(written), id);
+	const prepare = env.DB.prepare.bind(env.DB);
+	let failed = false;
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!failed && /^update "messages" set "body_size"/.test(statement)) {
+			failed = true;
+			throw new Error("D1_ERROR: secret detail");
+		}
+		return prepare(statement);
+	});
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, kept, true]);
+	const row = database.db.prepare("SELECT body_size AS size FROM messages WHERE id = ?").get(id);
+	assert.equal(row.size, bytes(written).byteLength);
+
+	await removeFile(id, "plan.png");
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	assert.deepEqual([after.text, after.size], [app.derivedTextBody(kept), bytes(kept).byteLength]);
 });
 
 test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {

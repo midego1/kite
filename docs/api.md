@@ -297,16 +297,13 @@ because it may keep what it gets:
   cannot see whether it is the same body.
 
 A storage that answers can still refuse the HTML of one mail (a disabled encryption key, a damaged file), for a moment or
-for good. A mail app that keeps what it gets is never handed the plain text in place of its markup.
+for good. That never holds up another mail or a later call: the mail comes with its plain text.
 
-- **`GET /api/v1/messages`** answers the mail with its plain text and sets `"bodyUnavailable": true` on it: ask for it
-  again later.
-- **JMAP `Email/get`** answers the method error `serverFail` for that call, rather than a stand-in text it might keep
-  for good. It is not `serverUnavailable`, so apps do not repeat the call in a loop; ask again later. With
-  `urn:kite:app`, an app that asks for [`kite:bodyUnavailable`](#kites-own-properties-urnkiteapp) gets every mail with
-  its plain text where the HTML was refused, and the marker set on that mail.
-- **JMAP `Email/set`** that sends a body property along with a change answers `serverFail` for that mail when the body
-  cannot be read, because Kite cannot see whether it is the same body.
+- **`GET /api/v1/messages`** sets `"bodyUnavailable": true` on it: ask for it again later.
+- **JMAP `Email/get`** always answers every id in `list` or `notFound`, and an email that exists never in `notFound`.
+  JMAP has no way to say that a body is a stand-in, so a mail app that keeps its copy can keep the text, also of a mail
+  it read while the storage was only half away. With `urn:kite:app` an app can ask for
+  [`kite:bodyUnavailable`](#kites-own-properties-urnkiteapp).
 
 HTML that is gone for good, or archived by the storage, is answered as text, as before.
 

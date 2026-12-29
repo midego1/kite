@@ -176,10 +176,9 @@ export async function loadMessageBodies<T extends BodyRow>(
 /**
  * `loadMessageBodies` for an app that keeps what it gets (JMAP, the API). An outage throws
  * `MessageBodyUnavailableError`, which ends when the outage does. A store that answers but does not hand over some
- * bodies may go on refusing them for good, so those messages carry `bodyUnavailable` and their text, for the answer to
- * decide: the API shows the text marked, and JMAP refuses it unless the app asks for the marker. A body that is gone, or
- * archived, shows its text without it; `sizes` has the size of each such message as stored, so it does not depend on
- * what was read.
+ * bodies may go on refusing them for good, so those messages show their text, holding up nothing, and carry
+ * `bodyUnavailable` for the answer to say so. A body that is gone, or archived, shows its text without it; `sizes` has
+ * the size of each such message as stored, so it does not depend on what was read.
  */
 export async function loadBodiesForApps<T extends BodyRow>(
 	env: CloudflareEnv,

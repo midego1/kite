@@ -363,6 +363,7 @@ test("a proxied upload streams its parts, completes, and serves ranges", async (
 	assert.equal(item.objectKey, `drive/${id}`);
 	const whole = await streamDriveFile(env, new Request("https://kite.test/"), item, false);
 	assert.equal(await whole.text(), "0123456789");
+	assert.equal(whole.headers.get("Cache-Control"), "private, no-store");
 	const ranged = await streamDriveFile(
 		env,
 		new Request("https://kite.test/", { headers: { Range: "bytes=2-4" } }),
@@ -370,6 +371,7 @@ test("a proxied upload streams its parts, completes, and serves ranges", async (
 		true,
 	);
 	assert.equal(ranged.status, 206);
+	assert.equal(ranged.headers.get("Cache-Control"), "private, no-store, no-transform");
 	assert.equal(ranged.headers.get("Content-Range"), "bytes 2-4/10");
 	assert.equal(await ranged.text(), "234");
 	const bad = await streamDriveFile(

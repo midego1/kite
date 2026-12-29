@@ -27,6 +27,9 @@ export function parseByteRange(header: string | null, size: number): ByteRange |
 	return start >= size || start > end ? "invalid" : { start, end };
 }
 
+/** Cache-Control for a partial response: a proxy must not compress or otherwise change the bytes. */
+export const DRIVE_RANGED_CACHE_CONTROL = "private, no-store, no-transform";
+
 /** Changes whenever the item's bytes may have: If-Range compares against it. */
 export function driveEtag(item: { id: string; size: number; updatedAt: Date }): string {
 	return `"${item.id}-${item.updatedAt.getTime().toString(36)}-${item.size.toString(36)}"`;

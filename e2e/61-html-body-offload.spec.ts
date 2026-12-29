@@ -178,7 +178,12 @@ test("a large imported draft opens in the composer with its formatting and keeps
 		await page.waitForTimeout(4_000);
 		await expect(notLoaded).toBeVisible();
 		await expect(subject).toBeDisabled();
-		await notLoaded.getByRole("button", { name: "Try again" }).click();
+		// The keyboard stays with the composer: no key is a mail shortcut on the button, nor once it is gone.
+		await notLoaded.getByRole("button", { name: "Try again" }).focus();
+		await page.keyboard.press("Shift+?");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		await page.keyboard.press("Enter");
+		await expect(page.locator("form[data-compose-sheet]")).toBeFocused();
 		await expect(notLoaded).toBeVisible();
 		await page.unroute(`**/api/drafts/${draftId}`);
 		await notLoaded.getByRole("button", { name: "Try again" }).click();
@@ -202,6 +207,7 @@ test("a large imported draft opens in the composer with its formatting and keeps
 		const tooLarge = page.getByRole("alert").filter({ hasText: "This draft is too large to save" });
 		await page.keyboard.type(", and more");
 		await expect(tooLarge).toBeVisible();
+		await expect(page.getByText("Draft saved", { exact: true })).toHaveCount(0);
 		await page.waitForTimeout(4_000);
 		await page.keyboard.type(", and yet more");
 		await expect(tooLarge).toBeVisible();

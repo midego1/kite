@@ -20,57 +20,64 @@ export function useComposeToast() {
 	return [toast, setToast] as const;
 }
 
-export function ComposeToast({
-	toast,
-	action,
-}: {
-	toast: ComposeToastState;
+type ToastCardProps = {
+	toast: NonNullable<ComposeToastState>;
 	action?: { label: string; run: () => void };
-}) {
+	className?: string;
+};
+
+function ToastCard({ toast, action, className }: ToastCardProps) {
+	return (
+		<div
+			role={toast.type === "error" ? "alert" : "status"}
+			className={cn(
+				TOAST_SURFACE_CLASS,
+				"flex items-center gap-4 font-medium",
+				toast.type === "success" ? "border-green-600" : "border-red-600",
+				className,
+			)}
+		>
+			<span className="min-w-0 flex-1">{toast.message}</span>
+			{action && (
+				<button type="button" className={TOAST_ACTION_CLASS} onClick={action.run}>
+					{action.label}
+				</button>
+			)}
+		</div>
+	);
+}
+
+export function ComposeToast({ toast }: { toast: ComposeToastState }) {
 	if (!toast) return null;
 	return (
 		<InSendStack>
-			<div
-				role={toast.type === "error" ? "alert" : "status"}
-				className={cn(
-					TOAST_SURFACE_CLASS,
-					"pointer-events-auto flex max-w-full items-center gap-4 font-medium",
-					toast.type === "success" ? "border-green-600" : "border-red-600",
-				)}
-			>
-				<span>{toast.message}</span>
-				{action && (
-					<button type="button" className={TOAST_ACTION_CLASS} onClick={action.run}>
-						{action.label}
-					</button>
-				)}
-			</div>
+			<ToastCard toast={toast} className="pointer-events-auto max-w-full" />
 		</InSendStack>
 	);
 }
 
-/** What the composer has to say: what holds until it is over (a draft not loaded, or not saved) above what passes. */
-export function ComposeNotices({
-	toast,
+/**
+ * What holds until it is over: the draft was not loaded, or is not saved. It stands in the composer, under its header,
+ * and not in the corner: there it would cover a phone's header, and its Close button, for as long as it lasts.
+ */
+export function ComposeLastingNotice({
 	unsaved,
-	load,
+	loadFailure,
+	onRetry,
 }: {
-	toast: ComposeToastState;
 	/** Why the draft does not hold what the composer shows, until a save works. */
 	unsaved: string | null;
-	load: { failure: string | null; retry: () => void };
+	loadFailure: string | null;
+	onRetry: () => void;
 }) {
 	const t = useT();
+	const message = loadFailure ?? unsaved;
+	if (!message) return null;
 	return (
-		<>
-			{load.failure && (
-				<ComposeToast
-					toast={{ type: "error", message: load.failure }}
-					action={{ label: t("Try again"), run: load.retry }}
-				/>
-			)}
-			{unsaved && <ComposeToast toast={{ type: "error", message: unsaved }} />}
-			<ComposeToast toast={toast} />
-		</>
+		<ToastCard
+			toast={{ type: "error", message }}
+			action={loadFailure ? { label: t("Try again"), run: onRetry } : undefined}
+			className="mx-4 my-2 shrink-0"
+		/>
 	);
 }

@@ -38,7 +38,7 @@ import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { ComposeNotices, useComposeToast, type ComposeToastState } from "./compose-toast";
+import { ComposeLastingNotice, ComposeToast, useComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
@@ -258,6 +258,12 @@ export function ComposeForm({
 
 	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
+
+	function retryLoad() {
+		// The button goes with its message; the focus stays in the composer, where no key is a mail shortcut.
+		formRef.current?.focus();
+		draftLoad.retry();
+	}
 
 	/** Puts the draft this composer was opened for into its fields. */
 	function applyDraft(draft: ComposeDraft) {
@@ -779,7 +785,7 @@ export function ComposeForm({
 			{mode === "popup" && modalMode && !minimized && !sentInline && (
 				<div className="fixed inset-0 z-40 bg-neutral-950/65" aria-hidden="true" />
 			)}
-			<ComposeNotices toast={toast} unsaved={unsaved} load={draftLoad} />
+			<ComposeToast toast={toast} />
 			<form
 				onSubmit={onSubmit}
 				ref={formRef}
@@ -815,7 +821,14 @@ export function ComposeForm({
 				)}
 				<ComposeHeader
 					mode={mode}
-					title={composeTitle({ loadingDraft, loadFailed: !!draftLoad.failure, threading, subject, draftId })}
+					title={composeTitle({
+						loadingDraft,
+						loadFailed: !!draftLoad.failure,
+						unsaved: !!unsaved,
+						threading,
+						subject,
+						draftId,
+					})}
 					icon={threading?.inReplyTo ? "reply" : /^fwd?:/i.test(subject) ? "forward" : null}
 					minimized={minimized}
 					modalMode={modalMode}
@@ -831,6 +844,7 @@ export function ComposeForm({
 					onClose={inline ? () => inline.collapse(draftSaves.draftId ?? draftId) : onClose}
 				/>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>
+					<ComposeLastingNotice unsaved={unsaved} loadFailure={draftLoad.failure} onRetry={retryLoad} />
 					{/* Scrolls on its own in a short window, so the editor and Send stay on screen (glass-compose.css). */}
 					<div data-compose-fields="" className="contents">
 						{/* An inline reply shows only its recipients and body, as Zero's; From and Subject stay in the form. */}

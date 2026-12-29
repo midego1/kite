@@ -109,6 +109,7 @@ export function useMessageReply({
 			setError(null);
 			try {
 				const draftId = await createReplyDraft({
+					original: messageMeta,
 					mailboxId,
 					senderAddress,
 					ownAddress,
@@ -137,6 +138,7 @@ export function useMessageReply({
 			bodyHtml,
 			sentAt,
 			replyable,
+			messageMeta,
 			ownAddresses,
 			openDraftComposer,
 			inlineFor,

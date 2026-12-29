@@ -12,7 +12,7 @@ import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/s
 import { getEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { listMessageAttachments } from "@/lib/email/attachments";
-import { loadMessageBody } from "@/lib/email/bodies";
+import { loadBodiesForReader } from "@/lib/email/bodies";
 import { deliverInboundMessage, recoverAgentWork, storedFromRaw } from "@/lib/email/inbound-deliver";
 import { processExternalInbound } from "@/lib/email/inbound-external";
 import { getMailingListHeadersFromRawR2Key, getUnsubscribeUrlFromRawR2Key } from "@/lib/email/unsubscribe";
@@ -199,7 +199,7 @@ export async function getMessageWithBodyForUser(env: CloudflareEnv, user: Sessio
 	if (!row?.mailboxId || isHiddenDraft(row, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, row.mailboxId);
 	if (!access?.canRead) return null;
-	const message = await loadMessageBody(env, row);
+	const [message] = await loadBodiesForReader(env, [row]);
 	const [contactNames, attachments, listHeaders, sendStates, viaById, spoofedMatch] = await Promise.all([
 		getMessageContactNames(env, message.userId, message.fromAddr, message.toAddr),
 		listMessageAttachments(env, messageId),

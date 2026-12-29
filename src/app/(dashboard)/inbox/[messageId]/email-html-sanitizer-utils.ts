@@ -95,8 +95,8 @@ const TAG_ATTRIBUTES: Record<string, Set<string>> = {
 	a: new Set(["href"]),
 	blockquote: new Set(["cite"]),
 	col: new Set(["span", "width"]),
-	// The composer finds the signature block by these markers to swap it.
-	div: new Set(["data-kite-signature", "data-mailflare-signature"]),
+	// The composer finds the signature block by these markers to swap it, and a quote that holds only the text.
+	div: new Set(["data-kite-signature", "data-mailflare-signature", "data-kite-text-only"]),
 	img: new Set(["alt", "height", "src", "width"]),
 	li: new Set(["value"]),
 	ol: new Set(["start", "type"]),

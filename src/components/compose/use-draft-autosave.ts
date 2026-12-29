@@ -22,8 +22,11 @@ type AutosaveSetters = {
 	setStoredAttachments: Dispatch<SetStateAction<ComposeStoredAttachment[]>>;
 	reportError: (toast: { type: "error"; message: string }) => void;
 	/** Why the draft does not hold what the composer shows, on screen until a save works (null). */
-	setUnsaved: (message: string | null) => void;
+	setUnsaved: Dispatch<SetStateAction<UnsavedDraft | null>>;
 };
+
+/** `again`: the same save may work later, so the composer offers to try it. */
+export type UnsavedDraft = { message: string; again: boolean };
 
 /** Composer files the autosave already tried to store on the draft, and those it stored. */
 type DraftUploads = { tried: Set<string>; stored: Set<string> };
@@ -170,11 +173,25 @@ async function saveDraftSnapshot(
 	uploads: DraftUploads,
 	setters: AutosaveSetters,
 ): Promise<string | null> {
+	const failed = () => {
+		if (stale()) return;
+		// A draft that is too large stays so, whatever else goes wrong meanwhile.
+		setters.setUnsaved(
+			(current) =>
+				current ?? {
+					message: t("Your latest changes are not saved. They are only in this window."),
+					again: true,
+				},
+		);
+	};
 	const res = await authFetch(existingId ? `/api/drafts/${existingId}` : "/api/drafts", {
 		method: existingId ? "PATCH" : "POST",
 		waitForAccount: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(next.payload),
+	}).catch((error: unknown) => {
+		failed();
+		throw error;
 	});
 	const data = (await res.json().catch(() => ({}))) as { draft?: { id: string }; error?: string };
 	// The server refuses some saves for good (409, 403): say so, or what is typed next would be lost without a word.
@@ -183,12 +200,14 @@ async function saveDraftSnapshot(
 	}
 	// Every later save fails the same way until the draft is shorter, so this stays while the person types on.
 	if (res.status === 413)
-		setters.setUnsaved(
-			t(
+		setters.setUnsaved({
+			message: t(
 				"This draft is too large to save. Your latest changes are only in this window. Make the message shorter to save it again.",
 			),
-		);
+			again: false,
+		});
 	else if (res.ok) setters.setUnsaved(null);
+	else failed();
 	const savedId = res.ok ? (data.draft?.id ?? null) : null;
 	if (savedId && next.storeAttachments && !stale())
 		await storeDraftAttachments(savedId, next.attachments, uploads, setters);

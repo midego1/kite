@@ -203,6 +203,7 @@ test("only settled mail is kept, without the fields that would be missed, and ne
 		null,
 	);
 	// What would be drawn without its warning, or its Bcc line, is not kept either.
+	assert.equal(keptConversation("m1", answerOf([message("m1", { htmlBodyMissing: "unavailable" })])), null);
 	assert.equal(keptConversation("m1", answerOf([message("m1", { bccAddr: "hidden@example.com" })])), null);
 	const spamSignals = JSON.stringify([{ id: "dmarc_failed", score: 5, reason: "DMARC failed" }]);
 	assert.equal(keptConversation("m1", answerOf([message("m1", { spamSignals })])), null);

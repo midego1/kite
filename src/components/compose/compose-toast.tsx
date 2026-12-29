@@ -56,28 +56,36 @@ export function ComposeToast({ toast }: { toast: ComposeToastState }) {
 	);
 }
 
+type LastingNotice = { message: string; retry?: () => void };
+
 /**
- * What holds until it is over: the draft was not loaded, or is not saved. It stands in the composer, under its header,
- * and not in the corner: there it would cover a phone's header, and its Close button, for as long as it lasts.
+ * What holds until it is over: the draft was not loaded, or is not saved, or quotes a mail without its formatting. It
+ * stands in the composer, under its header, and not in the corner: there it would cover a phone's header, and its Close
+ * button, for as long as it lasts.
  */
-export function ComposeLastingNotice({
-	unsaved,
-	loadFailure,
-	onRetry,
+export function ComposeLastingNotices({
+	notices,
+	onAction,
 }: {
-	/** Why the draft does not hold what the composer shows, until a save works. */
-	unsaved: string | null;
-	loadFailure: string | null;
-	onRetry: () => void;
+	notices: (LastingNotice | null)[];
+	/** Before a Try again: its button may go with the notice, and the focus has to stay in the composer. */
+	onAction: () => void;
 }) {
 	const t = useT();
-	const message = loadFailure ?? unsaved;
-	if (!message) return null;
-	return (
-		<ToastCard
-			toast={{ type: "error", message }}
-			action={loadFailure ? { label: t("Try again"), run: onRetry } : undefined}
-			className="mx-4 my-2 shrink-0"
-		/>
-	);
+	return notices.map((notice, index) => {
+		if (!notice) return null;
+		const { message, retry } = notice;
+		const run = () => {
+			onAction();
+			retry?.();
+		};
+		return (
+			<ToastCard
+				key={index}
+				toast={{ type: "error", message }}
+				action={retry && { label: t("Try again"), run }}
+				className="mx-4 my-2 shrink-0"
+			/>
+		);
+	});
 }

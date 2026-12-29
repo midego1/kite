@@ -1,5 +1,6 @@
 import type { SuggestionCount } from "@/lib/agent/auto-read/suggestion-types";
 import type { SendState } from "@/lib/messages/send-state-utils";
+import type { HtmlBodyMissing } from "@/lib/email/body-types";
 import type { MessageVia } from "@/lib/external-accounts/via-utils";
 
 export type MessageStatus = "received" | "sent" | "draft" | "queued" | "failed" | "archived" | "trash" | "spam";
@@ -28,6 +29,8 @@ export type Message = {
 	snippet: string | null;
 	textBody?: string | null;
 	htmlBody?: string | null;
+	/** `htmlBody` is null because it could not be read, not because the message has none. */
+	htmlBodyMissing?: HtmlBodyMissing;
 	status: MessageStatus | string;
 	read: boolean;
 	starred: boolean;

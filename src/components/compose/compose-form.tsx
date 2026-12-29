@@ -38,7 +38,7 @@ import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { ComposeLastingNotice, ComposeToast, useComposeToast, type ComposeToastState } from "./compose-toast";
+import { ComposeLastingNotices, ComposeToast, useComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
@@ -57,8 +57,10 @@ import {
 import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
 import { buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
-import { useDraftAutosave } from "./use-draft-autosave";
+import { useDraftAutosave, type UnsavedDraft } from "./use-draft-autosave";
 import { useDraftLoad } from "./use-draft-load";
+import { useTextOnlyQuote } from "./use-text-only-quote";
+import { withoutTextOnlyMark } from "./text-only-quote-utils";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
 import type {
@@ -129,7 +131,7 @@ export function ComposeForm({
 	const [minimized, setMinimized] = useState(false);
 	const besideAssistant = useComposerBesideAssistant({ mode, minimized, modalMode }, setMinimized);
 	const [toast, setToast] = useComposeToast();
-	const [unsaved, setUnsaved] = useState<string | null>(null);
+	const [unsaved, setUnsaved] = useState<UnsavedDraft | null>(null);
 	const [loading, setLoading] = useState(false);
 	const draftLoad = useDraftLoad(draftIdToLoad, {
 		apply: applyDraft,
@@ -249,6 +251,13 @@ export function ComposeForm({
 	);
 	const pictures = useComposePictures({ draftId: draftSaves.draftId ?? draftId, files: storedAttachments, html });
 
+	const textOnlyQuote = useTextOnlyQuote({
+		quotedHtml,
+		setQuotedHtml,
+		withoutRemovedFiles: pictures.withoutRemoved,
+		report: setToast,
+	});
+
 	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
 		sending: !!sending,
 		pendingUndo: undoOffered,
@@ -258,12 +267,6 @@ export function ComposeForm({
 
 	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
-
-	function retryLoad() {
-		// The button goes with its message; the focus stays in the composer, where no key is a mail shortcut.
-		formRef.current?.focus();
-		draftLoad.retry();
-	}
 
 	/** Puts the draft this composer was opened for into its fields. */
 	function applyDraft(draft: ComposeDraft) {
@@ -364,7 +367,9 @@ export function ComposeForm({
 		const quoted = quotedHtml && strip(quotedHtml);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
-		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(authored), quoted));
+		const fullHtml = resolveAutoDirections(
+			joinQuotedHtml(linkifyOutgoingHtml(authored), quoted && withoutTextOnlyMark(quoted)),
+		);
 		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
@@ -844,7 +849,18 @@ export function ComposeForm({
 					onClose={inline ? () => inline.collapse(draftSaves.draftId ?? draftId) : onClose}
 				/>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>
-					<ComposeLastingNotice unsaved={unsaved} loadFailure={draftLoad.failure} onRetry={retryLoad} />
+					<ComposeLastingNotices
+						// The focus stays in the composer, where no key is a mail shortcut.
+						onAction={() => formRef.current?.focus()}
+						notices={[
+							draftLoad.failure ? { message: draftLoad.failure, retry: draftLoad.retry } : null,
+							unsaved && {
+								message: unsaved.message,
+								retry: unsaved.again && draftSnapshot ? () => void save(draftSnapshot) : undefined,
+							},
+							textOnlyQuote.message ? { message: textOnlyQuote.message, retry: textOnlyQuote.retry } : null,
+						]}
+					/>
 					{/* Scrolls on its own in a short window, so the editor and Send stay on screen (glass-compose.css). */}
 					<div data-compose-fields="" className="contents">
 						{/* An inline reply shows only its recipients and body, as Zero's; From and Subject stay in the form. */}
@@ -915,7 +931,12 @@ export function ComposeForm({
 							<ComposeToolbarEnd
 								busy={loading || loadingDraft}
 								deleting={deletingDraft}
-								kite={{ editorId: `${mode}-text`, mailboxId: selectedMailbox?.id, composer: kiteComposer }}
+								kite={{
+									editorId: `${mode}-text`,
+									mailboxId: selectedMailbox?.id,
+									composer: kiteComposer,
+									disabled: loadingDraft,
+								}}
 								onDelete={() => void deleteDraftAndClose()}
 							/>
 						}

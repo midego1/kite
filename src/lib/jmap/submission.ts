@@ -1,6 +1,6 @@
 import { and, eq, gte, lt } from "drizzle-orm";
 import { agentDraftMetadata, messages } from "@/db/schema";
-import { loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { listMessageAttachments, loadMessageAttachmentContents } from "@/lib/email/attachments";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { loadMessageBody } from "@/lib/email/bodies";
 import { MissingAttachmentError } from "@/lib/email/missing-attachment";
@@ -100,9 +100,10 @@ async function nextSentId(ctx: JmapContext, draftId: string): Promise<string> {
 	return `${prefix}${Math.max(0, ...tries.map(({ number }) => number)) + 1}`;
 }
 
-/** What a send takes from the draft; the reads before it can take long, and the draft may be edited meanwhile. */
-const sentParts = (draft: DraftRow) =>
-	JSON.stringify([
+/** What a send takes from the draft and which files it has; the reads before it can take long, and the draft may be edited meanwhile. */
+async function sentParts(ctx: JmapContext, draft: DraftRow): Promise<string> {
+	const files = await listMessageAttachments(ctx.env, draft.id);
+	return JSON.stringify([
 		draft.toAddr,
 		draft.ccAddr,
 		draft.bccAddr,
@@ -112,7 +113,9 @@ const sentParts = (draft: DraftRow) =>
 		draft.inReplyTo,
 		draft.references,
 		draft.threadId,
+		files.map(({ id }) => id).toSorted(),
 	]);
+}
 
 /**
  * A draft with all it takes to send it, or an error that `submissionFailure` answers and nothing is sent. The row is
@@ -137,10 +140,11 @@ const KNOWN_ERRORS = [SubmissionRefusedError, StorageOutOfReachError, ObjectUnre
 
 async function readSubmission(ctx: JmapContext, emailId: string, mailboxId: string): Promise<Submission> {
 	const draft = await submittableDraft(ctx, emailId, mailboxId);
+	const before = await sentParts(ctx, draft);
 	const html = await draftHtml(ctx, draft);
 	const attachments = await loadMessageAttachmentContents(ctx.env, draft.id);
 	const messageId = await nextSentId(ctx, draft.id);
-	if (sentParts(await submittableDraft(ctx, emailId, mailboxId)) !== sentParts(draft))
+	if ((await sentParts(ctx, await submittableDraft(ctx, emailId, mailboxId))) !== before)
 		throw refused("The draft was changed while it was being sent, so it was not sent. Send it again.");
 	return { draft, html, attachments, messageId };
 }

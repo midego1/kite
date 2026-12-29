@@ -88,14 +88,14 @@ async function fixture(t, { runtime, ...mime } = {}) {
 		);
 		assert.equal(all("SELECT id FROM outbound_jobs").length, 0);
 	};
-	const route = async (handler, method, body) => {
+	const route = async (handler, method, body, params = {}) => {
 		const response = await handler(
 			new Request(`https://kite.test/api/drafts/${draft.id}`, {
 				method,
 				headers: { "Content-Type": "application/json", Origin: "https://kite.test" },
 				body: body && JSON.stringify(body),
 			}),
-			{ params: Promise.resolve({ id: draft.id }) },
+			{ params: Promise.resolve({ id: draft.id, ...params }) },
 		);
 		return { status: response.status, headers: response.headers, body: await response.json() };
 	};
@@ -143,7 +143,7 @@ function wentOutWhole({ state, all, draft, objects }, answer, { text = OWN_TEXT 
 	assert.equal(mail.text.trim(), text);
 	assert.deepEqual(mail.to, ['"Sam" <sam@example.net>']);
 	assert.equal(mail.attachments.length, 1);
-	assert.equal(mail.attachments[0].content_id, "plan@x");
+	assert.equal(mail.attachments[0].content_id, "<plan@x>");
 	assert.equal(mail.attachments[0].content, PICTURE.toString("base64"));
 	const rows = all("SELECT id, status, html_body AS html FROM messages");
 	assert.deepEqual([rows.length, rows[0].id, rows[0].status], [1, answer.created.s.id, "sent"]);
@@ -231,7 +231,7 @@ test("a store that hangs gives an answer in time, and the late HTML sends nothin
 		return real(() => {}, 0);
 	});
 	const answer = submitWith(kite, hold.env);
-	await hold.asked;
+	await Promise.race([hold.asked, answer]);
 	assert.equal(waits.length, 1);
 	waits[0]();
 	assert.equal((await answer).notCreated.s.type, "serverUnavailable");
@@ -268,7 +268,8 @@ test("an app that asks again while the first request still waits for the storage
 	const kite = await fixture(t);
 	const hold = kite.holdBody();
 	const answers = [submitWith(kite, hold.env), submitWith(kite, hold.env), submitWith(kite, hold.env)];
-	while (hold.reads() < 3) await new Promise((resolve) => setImmediate(resolve));
+	for (let turn = 0; turn < 5000 && hold.reads() < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(hold.reads(), 3, "all three wait for the same HTML");
 	hold.release();
 	const all = await Promise.all(answers);
 	const sent = all.filter((answer) => answer.created.s);
@@ -311,7 +312,7 @@ test("a draft that is deleted while its HTML is on its way is not sent", async (
 	const kite = await fixture(t);
 	const hold = kite.holdBody();
 	const answer = submitWith(kite, hold.env);
-	await hold.asked;
+	await Promise.race([hold.asked, answer]);
 	assert.equal((await kite.route(app.draftRoute, "DELETE")).status, 200);
 	hold.release();
 	assert.ok((await answer).notCreated.s);
@@ -322,7 +323,7 @@ test("a draft that is changed while its HTML is on its way is not sent, and the 
 	const kite = await fixture(t);
 	const hold = kite.holdBody();
 	const answer = submitWith(kite, hold.env);
-	await hold.asked;
+	await Promise.race([hold.asked, answer]);
 	assert.equal((await kite.save({ html: "<p>Better</p>", text: "Better" })).status, 200);
 	hold.release();
 	const { s } = (await answer).notCreated;
@@ -330,6 +331,23 @@ test("a draft that is changed while its HTML is on its way is not sent, and the 
 	kite.nothingSent();
 	assert.deepEqual((await kite.submit()).notCreated, {});
 	assert.deepEqual([kite.state.sent[0].html, kite.state.sent[0].text], ["<p>Better</p>", "Better"]);
+});
+
+test("a picture that is removed while the HTML is on its way stops the send, and the next one goes without it", async (t) => {
+	const kite = await fixture(t);
+	const hold = kite.holdBody();
+	const answer = submitWith(kite, hold.env);
+	await Promise.race([hold.asked, answer]);
+	const [{ id: attachmentId }] = kite.all("SELECT id FROM message_attachments");
+	assert.equal((await kite.route(app.draftFileRoute, "DELETE", undefined, { attachmentId })).status, 200);
+	hold.release();
+	assert.match((await answer).notCreated.s.description, /was changed while/);
+	kite.nothingSent();
+	assert.deepEqual((await kite.submit()).notCreated, {});
+	const [mail] = kite.state.sent;
+	assert.doesNotMatch(mail.html, /cid:/);
+	assert.match(mail.html, /<b>Sam<\/b>/);
+	assert.equal(mail.attachments?.length ?? 0, 0);
 });
 
 test("text that was typed instead of the HTML is what goes out, and an emptied draft does not come back", async (t) => {

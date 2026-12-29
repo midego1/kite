@@ -274,8 +274,20 @@ test("the release workflow leaves checks and merging to a maintainer", () => {
 	assert.doesNotMatch(yaml, /release-hold|RELEASE_HOLD/);
 	assert.doesNotMatch(yaml, /\bactions: write\b/);
 	assert.doesNotMatch(yaml, /\bchecks: read\b/);
-	assert.match(yaml, /approve the waiting runs/i);
+	assert.match(yaml, /approve the waiting runs on the pull request page/i);
+	assert.doesNotMatch(yaml, /waiting runs on the pull request's \*\*Checks\*\* tab/i);
+	assert.match(yaml, /auto-merge/i);
 	assert.match(yaml, /merge the pull request by hand/i);
+});
+
+test("the release guide covers missed, cancelled and failed publish runs and where to approve", () => {
+	const guide = readFileSync(new URL("../docs/releasing.md", import.meta.url), "utf8");
+	assert.match(guide, /did not run, was cancelled or failed/);
+	assert.match(guide, /next merge gets the tag, and that is final/);
+	assert.match(guide, /approve the waiting runs on the pull request page/);
+	assert.match(guide, /auto-merge/);
+	const operations = readFileSync(new URL("../docs/operations.md", import.meta.url), "utf8");
+	assert.match(operations, /did not run, was cancelled or failed/);
 });
 
 test("release publish can be run by hand only for a commit on main", () => {
@@ -290,6 +302,33 @@ test("release publish can be run by hand only for a commit on main", () => {
 	assert.match(yaml, /^  checks: read$/m);
 	assert.match(yaml, /github\.event\.check_run\.app\.slug == 'cloudflare-workers-and-pages'/);
 	assert.match(yaml, /contains\(github\.event\.check_run\.details_url, '\/production\/builds\/'\)/);
+});
+
+test("release publish queues runs so a newer skipped run cannot cancel a real publish", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/release-publish.yml", import.meta.url), "utf8");
+	assert.match(yaml, /^concurrency:\n  group: release-publish\n  cancel-in-progress: false\n  queue: max$/m);
+	assert.doesNotMatch(yaml, /cancel-in-progress: true/);
+});
+
+test("release publish has only the contents and checks permissions it needs", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/release-publish.yml", import.meta.url), "utf8");
+	assert.equal((yaml.match(/^\s*permissions:/gm) ?? []).length, 1);
+	const permissions = /^permissions:\n((?:  \S[^\n]*\n)+)/m
+		.exec(yaml)?.[1]
+		.trim()
+		.split("\n")
+		.map((line) => line.trim())
+		.sort();
+	assert.deepEqual(permissions, ["checks: read", "contents: write"]);
+});
+
+test("release publish runs only for manual runs or successful production Cloudflare check runs on main", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/release-publish.yml", import.meta.url), "utf8");
+	const condition = /^    if: >-\n((?:      [^\n]+\n)+)/m.exec(yaml)?.[1].replace(/\s+/g, " ").trim();
+	assert.equal(
+		condition,
+		"github.ref == 'refs/heads/main' && ( github.event_name == 'workflow_dispatch' || (github.event_name == 'check_run' && github.event.check_run.app.slug == 'cloudflare-workers-and-pages' && startsWith(github.event.check_run.name, 'Workers Builds: ') && github.event.check_run.conclusion == 'success' && contains(github.event.check_run.details_url, '/production/builds/')) )",
+	);
 });
 
 test("the writing guard flags long entries, code in backticks and migration notes, unless the fragment opts out", () => {

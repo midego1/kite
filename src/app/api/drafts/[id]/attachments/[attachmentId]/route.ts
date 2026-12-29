@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
+import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { requireSessionUser } from "@/lib/api/auth";
 import { deleteMessageAttachment, listMessageAttachments } from "@/lib/email/attachments";
+import { loadMessageBodies } from "@/lib/email/bodies";
+import { htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import { withoutRemovedPictures } from "@/lib/email/inline-picture-utils";
 import { userOwnsDraft } from "../../../utils";
 
@@ -21,6 +24,35 @@ async function dropPicturesOf(env: CloudflareEnv, draftId: string, removed: { id
 	const others = (await listMessageAttachments(env, draftId)).filter((file) => file.id !== removed.id);
 	const db = getDb(env);
 	const drafted = eq(messages.id, draftId);
+	const [stored] = await db
+		.select({ html: messages.htmlBody, text: messages.textBody })
+		.from(messages)
+		.where(drafted)
+		.limit(1);
+	if (!stored) return;
+	if (stored.html === null) {
+		// A large imported draft keeps its HTML in the Mail store; the row stays without one, as it was.
+		const [draft] = await loadMessageBodies(
+			env,
+			[{ id: draftId, htmlBody: null, textBody: stored.text }],
+			{ strict: true },
+		);
+		if (!draft.htmlBody) return;
+		const kept = withoutRemovedPictures(draft.htmlBody, removed, others);
+		if (kept === draft.htmlBody) return;
+		await env.BUCKET.put(htmlBodyObjectKey(draftId), kept, {
+			httpMetadata: { contentType: "text/html; charset=utf-8" },
+		});
+		const encoder = new TextEncoder();
+		const bodySize = encoder.encode(draft.textBody ?? "").byteLength + encoder.encode(kept).byteLength;
+		// Only while the row still stands outside the database: a save that came in meanwhile is newer.
+		await db
+			.update(messageBodyKeys)
+			.set({ bodySize })
+			.where(and(eq(messageBodyKeys.id, draftId), isNull(messages.htmlBody)));
+		return;
+	}
+	if (!stored.html) return;
 	// Only over the HTML that was read: a save that comes in meanwhile is newer, so that one is read and cleaned.
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const [draft] = await db.select({ html: messages.htmlBody }).from(messages).where(drafted).limit(1);

@@ -101,7 +101,8 @@ export async function refuseFixedProperties(
 		email = await currentEmail(ctx, row, [...new Set(keys.map(patchedProperty))]);
 	} catch (error) {
 		// Whether the client sent back the body it was given cannot be told now, so it is not told that it changed it.
-		if (!(error instanceof JmapError) || error.type !== "serverUnavailable") throw error;
+		if (!(error instanceof JmapError) || (error.type !== "serverUnavailable" && error.type !== "serverFail"))
+			throw error;
 		return { type: "serverFail", description: error.message };
 	}
 	const bodyValues = email.bodyValues as Record<string, unknown>;

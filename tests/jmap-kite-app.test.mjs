@@ -983,22 +983,31 @@ test("kite:bodyUnavailable says that the text stands in for a body the store ref
 		},
 	};
 	const ids = [bad, good, plain];
-	const ask = async (ctx, properties) => {
-		const { list, notFound } = await call(ctx, "Email/get", { ids, properties, fetchHTMLBodyValues: true });
+	const ask = (ctx, properties) =>
+		call(ctx, "Email/get", { ids, properties, fetchHTMLBodyValues: true });
+	const allowed = async (ctx, properties) => {
+		const { list, notFound } = await ask(ctx, properties);
 		assert.deepEqual([list.map((email) => email.id), notFound], [ids, []]);
 		return list;
 	};
 	const marks = (list) => list.map((email) => email["kite:bodyUnavailable"]);
-	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable", "bodyValues"])), [true, false, false]);
-	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable"])), [true, false, false]);
+	assert.deepEqual(marks(await allowed(app("owner"), ["kite:bodyUnavailable", "bodyValues"])), [true, false, false]);
+	assert.deepEqual(marks(await allowed(app("owner"), ["kite:bodyUnavailable"])), [true, false, false]);
 	for (const [ctx, properties] of [
 		[app("owner"), ["bodyValues"]],
 		[app("owner"), undefined],
 		[key("owner"), ["kite:bodyUnavailable", "bodyValues"]],
-	])
-		assert.deepEqual(marks(await ask(ctx, properties)), [undefined, undefined, undefined]);
+	]) {
+		const refused = await ask(ctx, properties);
+		assert.equal(refused.error?.type, "serverFail", JSON.stringify(refused));
+		assert.ok(!JSON.stringify(refused).includes("A long letter"));
+	}
 	const update = { bad: { "kite:bodyUnavailable": true, "keywords/$seen": true } };
 	assert.ok("bad" in (await call(app("owner"), "Email/set", { update })).updated, "sent back as it was given");
+	const generic = await call(key("owner"), "Email/set", {
+		update: { bad: { bodyValues: { t: { value: "A long letter" } }, "keywords/$seen": true } },
+	});
+	assert.equal(generic.notUpdated?.bad?.type, "serverFail", JSON.stringify(generic));
 	refuses = false;
-	assert.deepEqual(marks(await ask(app("owner"), ["kite:bodyUnavailable"])), [false, false, false]);
+	assert.deepEqual(marks(await allowed(app("owner"), ["kite:bodyUnavailable"])), [false, false, false]);
 });

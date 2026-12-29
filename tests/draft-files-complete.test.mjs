@@ -1050,6 +1050,32 @@ for (const beside of [false, true])
 		});
 	}
 
+for (const reference of UNFOLLOWED)
+	test(`a picture another picture of the same file already names stays after undo: ${reference}`, async (t) => {
+		const { create, upload, stored, htmlOf, save, webSend } = await pictureDrafts(t);
+		const attach = async (name, cid) => ({
+			blobId: await upload(name, "image/png", name),
+			type: "image/png",
+			name,
+			cid,
+			disposition: "inline",
+		});
+		const followed = '<p>Room</p><img src="cid:plan@x">';
+		const written = `${followed}<img src="${reference}">`;
+		const result = await create({
+			htmlBody: [{ partId: "t", type: "text/html" }],
+			bodyValues: { t: { value: written } },
+			attachments: [await attach("p.png", "plan@x")],
+		});
+		const id = stored(result).id;
+
+		await save(id, followed);
+		assert.equal(htmlOf(id), followed);
+		await save(id, written);
+		assert.equal(htmlOf(id), written);
+		assert.equal((await webSend(id, written)).html, written);
+	});
+
 test("a late save after a removal drops the picture once every file left is named", async (t) => {
 	const { create, upload, stored, htmlOf, removeFile, save, webSend, sent } = await pictureDrafts(t);
 	const attach = async (name, cid) => ({ blobId: await upload(name, "image/png", name), type: "image/png", name, cid });
@@ -1160,6 +1186,31 @@ test("a draft that keeps changing keeps the file, so that removing it again can 
 
 	await assert.rejects(removeFile(id, "plan.png"));
 	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>3</p><img src="cid:plan@x">', true]);
+});
+
+test("a removed file takes its picture out of a draft whose text stands in the Mail store", async (t) => {
+	const { database, bucket, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
+	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
+	const key = `bodies/${id}.html`;
+	const row = database.db
+		.prepare("SELECT text_body AS text FROM messages WHERE id = ?")
+		.get(id);
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, id);
+
+	await removeFile(id, "plan.png");
+	assert.equal(await (await bucket.get(key)).text(), kept);
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	assert.equal(after.size, bytes(row.text ?? "").byteLength + bytes(kept).byteLength);
 });
 
 test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {

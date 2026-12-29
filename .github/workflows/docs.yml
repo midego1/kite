@@ -3,7 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Dispatched on release/next by release-pr.yml (docs/releasing.md).
+  # Run by hand from the Actions tab when needed (docs/releasing.md).
   workflow_dispatch:
 permissions:
   contents: read

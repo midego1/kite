@@ -6,7 +6,7 @@ on:
   # Default types only (opened, synchronize, reopened): a labeled run would skip the required
   # checks, which GitHub counts as passing. Labels take effect on the next push or reopen.
   pull_request:
-  # Dispatched on release/next by release-pr.yml, whose GITHUB_TOKEN push starts no run (docs/releasing.md).
+  # Run by hand from the Actions tab when needed (docs/releasing.md).
   workflow_dispatch:
 
 concurrency:
@@ -91,9 +91,9 @@ jobs:
     # Boat runs jobs of a public repo only for its allowed GitHub users and never
     # for bots (it cancels the job), so Boat is used only when the actor is in the
     # list below (the one place to edit; runs-on cannot read env), the run was not
-    # rerun by someone else, and a PR is the actor's own. Bot merges to main
-    # (auto-merge), release/next dispatches and everything else run on
-    # ubuntu-latest, which also keeps main validated when Boat is down.
+    # rerun by someone else, and a PR is the actor's own. Bot merges to main and
+    # everything else runs on ubuntu-latest, which also keeps main validated when
+    # Boat is down.
     # Kill switch: the repository variable BOAT_CI set to off puts every job of this
     # workflow on ubuntu-latest (unset means on). It does not free a job already
     # queued (its runs-on is resolved): set it, cancel the waiting run, then rerun or

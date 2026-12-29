@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.29.1] - 2026-12-29
+
+### Changed
+
+- Kite does not use Next's image endpoint, so the self-hosted build no longer offers it.
+- Resumed downloads of text files are always the plain bytes.
+
 ## [2026.12.29.0] - 2026-12-29
 
 ### Added

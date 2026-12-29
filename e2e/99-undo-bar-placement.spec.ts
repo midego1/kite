@@ -254,6 +254,7 @@ test.describe("the undo-send bar", () => {
 		await settings.asked;
 		await expect(sending.getByRole("button", { name: "Undo" })).toHaveCount(0);
 		settings.release();
+		await page.unroute("**/api/settings/sending");
 		await sending.getByRole("button", { name: "Undo" }).click();
 		await answer.asked;
 		answer.release();

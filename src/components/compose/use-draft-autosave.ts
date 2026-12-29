@@ -21,6 +21,8 @@ type AutosaveSetters = {
 	setAttachments: Dispatch<SetStateAction<ComposeAttachment[]>>;
 	setStoredAttachments: Dispatch<SetStateAction<ComposeStoredAttachment[]>>;
 	reportError: (toast: { type: "error"; message: string }) => void;
+	/** Why the draft does not hold what the composer shows, on screen until a save works (null). */
+	setUnsaved: (message: string | null) => void;
 };
 
 /** Composer files the autosave already tried to store on the draft, and those it stored. */
@@ -179,6 +181,14 @@ async function saveDraftSnapshot(
 	if (res.status === 409 || res.status === 403) {
 		setters.reportError({ type: "error", message: data.error ?? t("Could not save the draft") });
 	}
+	// Every later save fails the same way until the draft is shorter, so this stays while the person types on.
+	if (res.status === 413)
+		setters.setUnsaved(
+			t(
+				"This draft is too large to save. Your latest changes are only in this window. Make the message shorter to save it again.",
+			),
+		);
+	else if (res.ok) setters.setUnsaved(null);
 	const savedId = res.ok ? (data.draft?.id ?? null) : null;
 	if (savedId && next.storeAttachments && !stale())
 		await storeDraftAttachments(savedId, next.attachments, uploads, setters);

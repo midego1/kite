@@ -411,7 +411,7 @@ The same goes for its HTML, which for a large imported draft is a file in the st
 
 - `serverUnavailable`: the storage does not hand over the HTML or a file now (it waits 20 seconds for the HTML). Nothing was sent and the draft stays; submit the same draft again in a moment.
 - `forbidden`, with the reason in `description`: the HTML is gone for good or archived (open the draft in Kite to see its text), the draft or its files were changed while it was being read, or the draft is being sent already or was sent. Two submissions of one draft at the same time send it once.
-- `tooLarge`: the message does not fit in the database.
+- `tooLarge`: the message does not fit in the database. `maxSize` is the limit in octets: 2,000,000 for its text, HTML and headers together, without its files.
 - `serverFail`: the draft could not be read from the database. Nothing was sent.
 
 `Email/query` supports the `header` filter: `["Message-ID", "<id@example.com>"]` matches messages with that value, and `["Message-ID"]` matches any message that has the header. `Message-ID`, `In-Reply-To` and `References` are answered from stored columns; Message-IDs compare with or without angle brackets, and header names are case-insensitive. Any other header name returns an `unsupportedFilter` error rather than silently matching everything.

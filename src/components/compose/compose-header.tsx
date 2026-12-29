@@ -22,15 +22,18 @@ import { t } from "@/lib/i18n/translator";
 /** The composer's title: what it is writing, or that its draft is loading or saved. */
 export function composeTitle({
 	loadingDraft,
+	loadFailed,
 	threading,
 	subject,
 	draftId,
 }: {
 	loadingDraft: boolean;
+	loadFailed: boolean;
 	threading: ComposeThreading | null;
 	subject: string;
 	draftId: string | null;
 }) {
+	if (loadFailed) return t("Failed to load draft");
 	if (loadingDraft) return t("Loading draft");
 	if (threading?.inReplyTo) return t("Reply");
 	if (/^fwd?:/i.test(subject)) return t("Forward");

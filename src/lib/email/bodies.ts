@@ -77,7 +77,11 @@ function isMissingKeyColumn(error: unknown): boolean {
 	return missingColumnFromError(error) === KEY_COLUMN;
 }
 
-/** The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. */
+/**
+ * The rows among `ids` whose HTML body is in the Mail store; none before migration 0074. Whoever stores a body there
+ * leaves a text body in the row, empty when the HTML holds no words. A key beside no text body at all is a draft that
+ * was emptied by a release that left the key behind: its writer removed that HTML, and it must not come back.
+ */
 async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id: string; size: number | null }[]> {
 	const db = getDb(env);
 	try {
@@ -85,7 +89,7 @@ async function offloadedBodies(env: CloudflareEnv, ids: string[]): Promise<{ id:
 			db
 				.select({ id: messageBodyKeys.id, key: keyColumn, size: messageBodyKeys.bodySize })
 				.from(messageBodyKeys)
-				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn))),
+				.where(and(inArray(messageBodyKeys.id, chunk), isNotNull(keyColumn), isNotNull(messageBodyKeys.textBody))),
 		);
 		return rows.filter((row) => isHtmlBodyObjectKey(row.id, row.key));
 	} catch (error) {

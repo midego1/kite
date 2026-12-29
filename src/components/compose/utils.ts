@@ -3,12 +3,16 @@ import type { ComposeAttachment, ComposeDraft, ComposeThreading, DraftResponse }
 import { isolateDirection } from "@/lib/bidi-utils";
 import { formatOneDecimal, t } from "@/lib/i18n/translator";
 
+/** The draft no longer exists, or is not this user's. */
+export class DraftGoneError extends Error {}
+
 export async function fetchDraft(draftId: string): Promise<ComposeDraft> {
 	const res = await authFetch(`/api/drafts/${draftId}`);
 	const json = (await res.json()) as DraftResponse;
 
 	if (!res.ok || !json.draft) {
-		throw new Error(json.error ?? t("Failed to load draft"));
+		const Failure = res.status === 404 ? DraftGoneError : Error;
+		throw new Failure(json.error ?? t("Failed to load draft"));
 	}
 
 	return json.draft;

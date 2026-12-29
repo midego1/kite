@@ -170,11 +170,20 @@ test("a large imported draft opens in the composer with its formatting and keeps
 			route.fulfill({ status: 503, json: { error: unavailable, code: "BODY_UNAVAILABLE" } }),
 		);
 		await page.goto(`/drafts/${draftId}`);
-		await expect(page.getByText(unavailable)).toBeVisible();
-		await page.unroute(`**/api/drafts/${draftId}`);
-		await page.reload();
-		await expect(page.getByLabel("Subject")).toHaveValue(`${token} large draft`);
+		const notLoaded = page.getByRole("alert").filter({ hasText: unavailable });
+		const subject = page.getByLabel("Subject");
 		const editor = page.getByRole("textbox", { name: "Message body" });
+		await expect(notLoaded).toBeVisible();
+		// Longer than a passing notice stays: the message is still there, and nothing can be typed in its place.
+		await page.waitForTimeout(4_000);
+		await expect(notLoaded).toBeVisible();
+		await expect(subject).toBeDisabled();
+		await notLoaded.getByRole("button", { name: "Try again" }).click();
+		await expect(notLoaded).toBeVisible();
+		await page.unroute(`**/api/drafts/${draftId}`);
+		await notLoaded.getByRole("button", { name: "Try again" }).click();
+		await expect(subject).toHaveValue(`${token} large draft`);
+		await expect(notLoaded).toHaveCount(0);
 		await expect(editor.locator("b, strong").filter({ hasText: `Bold words ${token}` })).toBeVisible();
 		expect(saves).toEqual([]);
 
@@ -183,6 +192,23 @@ test("a large imported draft opens in the composer with its formatting and keeps
 		await page.keyboard.type(" and one typed in Kite");
 		await expect.poll(stored, { timeout: 30_000 }).toContain("and one typed in Kite");
 		expect(await stored()).toMatch(new RegExp(`<(b|strong)[^>]*>Bold words ${token}`));
+
+		// A draft over the size a save may have: said for as long as it holds, and gone with the save that works.
+		await page.route(`**/api/drafts/${draftId}`, (route) =>
+			route.request().method() === "PATCH"
+				? route.fulfill({ status: 413, json: { error: "Invalid draft request" } })
+				: route.fallback(),
+		);
+		const tooLarge = page.getByRole("alert").filter({ hasText: "This draft is too large to save" });
+		await page.keyboard.type(", and more");
+		await expect(tooLarge).toBeVisible();
+		await page.waitForTimeout(4_000);
+		await page.keyboard.type(", and yet more");
+		await expect(tooLarge).toBeVisible();
+		await page.unroute(`**/api/drafts/${draftId}`);
+		await page.keyboard.type(", and the last of it");
+		await expect(tooLarge).toHaveCount(0);
+		expect(await stored()).toContain("and the last of it");
 	} finally {
 		if (draftId) await api.delete(`/api/drafts/${draftId}`);
 		await api.dispose();

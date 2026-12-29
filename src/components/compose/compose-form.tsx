@@ -38,7 +38,7 @@ import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { COMPOSE_TOAST_MS, ComposeToast, type ComposeToastState } from "./compose-toast";
+import { ComposeNotices, useComposeToast, type ComposeToastState } from "./compose-toast";
 import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
@@ -58,10 +58,12 @@ import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
 import { buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
 import { useDraftAutosave } from "./use-draft-autosave";
+import { useDraftLoad } from "./use-draft-load";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
 import type {
 	ComposeAttachment,
+	ComposeDraft,
 	ComposeDraftSnapshot,
 	ComposeSendOptions,
 	ComposeStoredAttachment,
@@ -78,7 +80,6 @@ import { responseError } from "./response-error-utils";
 import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
 import { suppressedAddresses, suppressedSendConfirmation, withConfirmed } from "./suppressed-recipients-utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
-import { t as translate } from "@/lib/i18n/translator";
 import { useT } from "@/lib/i18n/use-t";
 
 export function ComposeForm({
@@ -127,9 +128,13 @@ export function ComposeForm({
 	const [modalMode, setModalMode] = useState(false);
 	const [minimized, setMinimized] = useState(false);
 	const besideAssistant = useComposerBesideAssistant({ mode, minimized, modalMode }, setMinimized);
-	const [toast, setToast] = useState<ComposeToastState>(null);
+	const [toast, setToast] = useComposeToast();
+	const [unsaved, setUnsaved] = useState<string | null>(null);
 	const [loading, setLoading] = useState(false);
-	const [loadedDraftId, setLoadedDraftId] = useState<string | null>(null);
+	const draftLoad = useDraftLoad(draftIdToLoad, {
+		apply: applyDraft,
+		gone: (message) => setToast({ type: "error", message }),
+	});
 	// The mailbox a loaded draft was written in, until it has been selected: once, not whenever the user switches From.
 	const [loadedDraftMailboxId, setLoadedDraftMailboxId] = useState<string | null>(null);
 	// The draft counts as loading until its mailbox is selected, so the signature swap never sees the mailbox
@@ -138,7 +143,7 @@ export function ComposeForm({
 		!!loadedDraftMailboxId &&
 		selectedMailbox?.id !== loadedDraftMailboxId &&
 		mailboxes.some((mailbox) => mailbox.id === loadedDraftMailboxId);
-	const loadingDraft = (!!draftIdToLoad && loadedDraftId !== draftIdToLoad) || draftMailboxPending;
+	const loadingDraft = draftLoad.waiting || draftMailboxPending;
 	// Pinned once per loaded draft: let go as soon as its mailbox is selected, so a different From sticks.
 	if (loadedDraftMailboxId && selectedMailbox?.id === loadedDraftMailboxId) setLoadedDraftMailboxId(null);
 	const formRef = useDraftBodyFocus(draftIdToLoad, loadingDraft);
@@ -238,7 +243,7 @@ export function ComposeForm({
 	);
 	const { draftSaves, storedUploads, cancelPendingSave, flush, save } = useDraftAutosave(
 		draftSnapshot,
-		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast },
+		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast, setUnsaved },
 		// Preparing or showing an assistant draft's send review: a save now would void the review.
 		{ paused: agentRevision !== null && (loading || agentReview !== null) },
 	);
@@ -254,61 +259,36 @@ export function ComposeForm({
 	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
 
-	useEffect(() => {
-		if (!toast) return;
-		const timer = setTimeout(() => setToast(null), COMPOSE_TOAST_MS);
-		return () => clearTimeout(timer);
-	}, [toast]);
-
-	useEffect(() => {
-		if (!draftIdToLoad) return;
-
-		let cancelled = false;
-		fetchDraft(draftIdToLoad)
-			.then((draft) => {
-				if (cancelled) return;
-
-				draftSaves.reset(draft.id);
-				setDraftId(draft.id);
-				setAgentRevision(draft.agent?.revision ?? null);
-				setScheduledAt(draft.agent?.scheduledAt ? new Date(draft.agent.scheduledAt) : null);
-				setTo(headerToRecipients(draft.toAddr));
-				const draftCc = headerToRecipients(draft.ccAddr);
-				const draftBcc = headerToRecipients(draft.bccAddr);
-				setCc(draftCc);
-				setBcc(draftBcc);
-				setShowCc(draftCc.length > 0);
-				setShowBcc(draftBcc.length > 0);
-				setThreading(
-					draft.inReplyTo || draft.threadId
-						? {
-								inReplyTo: draft.inReplyTo ?? null,
-								references: draft.references ?? null,
-								threadId: draft.threadId ?? null,
-							}
-						: null,
-				);
-				setSubject(draft.subject ?? "");
-				const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
-				setHtml(stored.body);
-				setQuotedHtml(stored.quoted);
-				setStoredAttachments(draft.attachments ?? []);
-				setLoadedDraftMailboxId(draft.mailboxId);
-				setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				const message = err instanceof Error ? err.message : translate("Failed to load draft");
-				setToast({ type: "error", message });
-			})
-			.finally(() => {
-				if (!cancelled) setLoadedDraftId(draftIdToLoad);
-			});
-
-		return () => {
-			cancelled = true;
-		};
-	}, [draftIdToLoad, draftSaves]);
+	/** Puts the draft this composer was opened for into its fields. */
+	function applyDraft(draft: ComposeDraft) {
+		draftSaves.reset(draft.id);
+		setDraftId(draft.id);
+		setAgentRevision(draft.agent?.revision ?? null);
+		setScheduledAt(draft.agent?.scheduledAt ? new Date(draft.agent.scheduledAt) : null);
+		setTo(headerToRecipients(draft.toAddr));
+		const draftCc = headerToRecipients(draft.ccAddr);
+		const draftBcc = headerToRecipients(draft.bccAddr);
+		setCc(draftCc);
+		setBcc(draftBcc);
+		setShowCc(draftCc.length > 0);
+		setShowBcc(draftBcc.length > 0);
+		setThreading(
+			draft.inReplyTo || draft.threadId
+				? {
+						inReplyTo: draft.inReplyTo ?? null,
+						references: draft.references ?? null,
+						threadId: draft.threadId ?? null,
+					}
+				: null,
+		);
+		setSubject(draft.subject ?? "");
+		const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
+		setHtml(stored.body);
+		setQuotedHtml(stored.quoted);
+		setStoredAttachments(draft.attachments ?? []);
+		setLoadedDraftMailboxId(draft.mailboxId);
+		setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
+	}
 
 	useEffect(() => {
 		if (!loadedDraftMailboxId) return;
@@ -553,6 +533,7 @@ export function ComposeForm({
 
 	function resetComposer() {
 		setProblem(null);
+		setUnsaved(null);
 		cancelPendingSave();
 		draftSaves.reset(null);
 		setDraftId(null);
@@ -798,7 +779,7 @@ export function ComposeForm({
 			{mode === "popup" && modalMode && !minimized && !sentInline && (
 				<div className="fixed inset-0 z-40 bg-neutral-950/65" aria-hidden="true" />
 			)}
-			<ComposeToast toast={toast} />
+			<ComposeNotices toast={toast} unsaved={unsaved} load={draftLoad} />
 			<form
 				onSubmit={onSubmit}
 				ref={formRef}
@@ -834,7 +815,7 @@ export function ComposeForm({
 				)}
 				<ComposeHeader
 					mode={mode}
-					title={composeTitle({ loadingDraft, threading, subject, draftId })}
+					title={composeTitle({ loadingDraft, loadFailed: !!draftLoad.failure, threading, subject, draftId })}
 					icon={threading?.inReplyTo ? "reply" : /^fwd?:/i.test(subject) ? "forward" : null}
 					minimized={minimized}
 					modalMode={modalMode}

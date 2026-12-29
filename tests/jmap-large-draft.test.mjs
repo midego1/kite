@@ -374,6 +374,55 @@ test("text that was typed instead of the HTML is what goes out, and an emptied d
 	assert.deepEqual([kite.state.sent[0].html, kite.state.sent[0].text], [undefined, "Only this."]);
 });
 
+/** What a save with an empty body left before releases cleared the key: no body in the row, and the old HTML still named. */
+function emptiedBefore({ database, draft }) {
+	database.db.prepare("UPDATE messages SET html_body = NULL, text_body = NULL WHERE id = ?").run(draft.id);
+}
+
+test("a draft that was emptied before this release opens empty and goes out empty", async (t) => {
+	const kite = await fixture(t);
+	emptiedBefore(kite);
+	const [row] = kite.all("SELECT html_body_key AS key FROM messages");
+	assert.ok(row.key && kite.objects.has(row.key), "the old HTML is still there");
+	const opened = await kite.route(app.draftOpenRoute, "GET");
+	assert.deepEqual([opened.status, opened.body.draft.htmlBody, opened.body.draft.textBody], [200, null, null]);
+	const { list } = await kite.jmap("Email/get", { ids: [kite.draft.id], fetchAllBodyValues: true });
+	assert.doesNotMatch(JSON.stringify(list), /the plan<|One more line/);
+
+	assert.deepEqual((await kite.submit()).notCreated, {});
+	assert.equal(kite.state.sent.length, 1);
+	assert.doesNotMatch(JSON.stringify(kite.state.sent[0]), /One more line|example\.org\/plan/);
+	assert.equal(kite.state.sent[0].html, undefined);
+});
+
+test("a draft that was emptied before this release opens while the storage is away", async (t) => {
+	const kite = await fixture(t);
+	emptiedBefore(kite);
+	kite.setOutage("network");
+	assert.equal((await kite.route(app.draftOpenRoute, "GET")).status, 200);
+});
+
+test("a large draft of pictures alone, without a word of text, keeps its HTML", async (t) => {
+	const html = `<p><img src="cid:plan@x"></p>${"<p><br></p>".repeat(2_000)}`;
+	const kite = await fixture(t, { html, text: null });
+	assert.ok(kite.draft.key);
+	assert.equal(kite.draft.text_body?.trim(), "", "an empty text body, never none");
+	assert.match((await kite.route(app.draftOpenRoute, "GET")).body.draft.htmlBody, /cid:plan@x/);
+	assert.deepEqual((await kite.submit()).notCreated, {});
+	assert.match(kite.state.sent[0].html, /cid:plan@x/);
+});
+
+test("a message the database cannot hold is tooLarge, with the size that fits", async (t) => {
+	const kite = await fixture(t);
+	kite.database.db.exec(
+		"CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'string or blob too big: SQLITE_TOOBIG'); END",
+	);
+	const { s } = (await kite.submit()).notCreated;
+	assert.deepEqual([s.type, s.maxSize], ["tooLarge", 2_000_000]);
+	assert.match(s.description, /was not sent/);
+	kite.nothingSent();
+});
+
 test("a draft without a text part goes out with the text Kite derived from its HTML, as from the composer", async (t) => {
 	const kite = await fixture(t, { text: null });
 	assert.match(kite.draft.text_body, /^\s*Dear \W*Sam\W*, see/);

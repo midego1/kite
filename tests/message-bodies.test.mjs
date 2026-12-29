@@ -17,7 +17,7 @@ await build({
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { getDb } from "./src/db/index.ts";
-			export { loadMessageBodies, canOffloadHtmlBodies, MessageBodyUnavailableError } from "./src/lib/email/bodies.ts";
+			export { loadMessageBodies, canOffloadHtmlBodies, MessageBodyUnavailableError, offloadedMessageIds } from "./src/lib/email/bodies.ts";
 			export { derivedTextBody } from "./src/lib/email/bodies-utils.ts";
 			export { importMessagesToMailbox } from "./src/lib/import/service.ts";
 			export { deleteMessageWithObjects } from "./src/lib/email/message-cleanup.ts";
@@ -507,6 +507,18 @@ test("the import offloads large HTML to the Mail store and keeps small HTML in t
 	assert.equal(reader.body.htmlBody, bucket.objects.get(htmlOnly.html_body_key));
 	assert.ok(reader.body.htmlBody.includes("Revenue grew in every region"));
 	assert.equal(reader.body.textBody, null);
+});
+
+test("a received mail of pictures alone, large enough for the Mail store, stays readable everywhere", async (t) => {
+	const { env, bucket, database } = await fixture(t, { offloaded: false });
+	const html = `<p><img src="${IMAGE}"></p>${"<p></p>".repeat(3_000)}`;
+	await importMessages(env, [{ id: "pictures", html }]);
+	const row = stored(database, "pictures");
+	assert.deepEqual([row.html_body, row.text_body.trim()], [null, ""]);
+	assert.ok(bucket.objects.has(row.html_body_key));
+	const reader = await m.getMessageWithBodyForUser(env, user, row.id);
+	assert.ok(reader.body.htmlBody.includes(IMAGE));
+	assert.deepEqual(await m.offloadedMessageIds(env, [row.id]), [row.id]);
 });
 
 test("before migration 0074 the import keeps the HTML in the row and readers keep working", async (t) => {

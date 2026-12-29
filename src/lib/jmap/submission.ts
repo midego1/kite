@@ -12,6 +12,7 @@ import {
 	StorageOutOfReachError,
 } from "@/lib/storage/out-of-reach";
 import { withinTime } from "@/lib/storage/time-limit-utils";
+import { LIMITS } from "./constants";
 import { isRowTooBig } from "./draft-fields";
 import type { JmapContext, JmapSetError } from "./types";
 
@@ -157,7 +158,7 @@ async function readSubmission(ctx: JmapContext, emailId: string, mailboxId: stri
  * `serverUnavailable` (RFC 8620 §3.6.2: trying again later may work), for this submission only: as an error of the
  * method it would hide what the same call did send, and an app that repeats the call would send that twice.
  */
-export function submissionFailure(error: unknown): JmapSetError & { invalidRecipients?: string[] } {
+export function submissionFailure(error: unknown): JmapSetError & { invalidRecipients?: string[]; maxSize?: number } {
 	if (error instanceof SubmissionRefusedError) return error.setError;
 	// RFC 8621 §7.5: recipients the server will not send to; here, addresses on the bounce and complaint list.
 	if (error instanceof SuppressedRecipientError)
@@ -171,7 +172,12 @@ export function submissionFailure(error: unknown): JmapSetError & { invalidRecip
 			description: "The message was not sent: the mail storage cannot be reached right now. Try again in a moment.",
 		};
 	if (isRowTooBig(error))
-		return { type: "tooLarge", description: "The message was not sent: it is larger than the database can hold" };
+		return {
+			type: "tooLarge",
+			// RFC 8621 §7.5 requires it with this error.
+			maxSize: LIMITS.maxSizeStoredMessage,
+			description: "The message was not sent: it is larger than the database can hold",
+		};
 	// Another submission of this draft stored its message first (`nextSentId`).
 	if (/UNIQUE constraint failed: messages\.id/i.test(`${error} ${(error as Error | null)?.cause ?? ""}`))
 		return { type: "forbidden", description: ALREADY_SENT };

@@ -76,6 +76,7 @@ async function autosaveUploads(t, failure) {
 		setAttachments: (update) => (files = update(files)),
 		setStoredAttachments: (update) => (stored = update(stored)),
 		reportError: (error) => errors.push(error),
+		setUnsaved: () => {},
 	};
 	function Harness({ snapshot }) {
 		autosave = useDraftAutosave(snapshot, setters);
@@ -122,3 +123,60 @@ for (const status of [400, 413]) {
 		assert.equal(result.storedUploads.size, 0);
 	});
 }
+
+test("a draft too large to save says so until a save works, whatever else goes wrong meanwhile", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const reactRoot = createRoot(document.createElement("div"));
+	const fetchBefore = globalThis.fetch;
+	t.after(async () => {
+		await act(async () => reactRoot.unmount());
+		globalThis.fetch = fetchBefore;
+	});
+	let answer = () => Response.json({ draft: { id: "draft_1" } });
+	globalThis.fetch = async () => answer();
+	const tooLarge = () => Response.json({ error: "Invalid draft request" }, { status: 413 });
+	let unsaved = null;
+	const errors = [];
+	const setters = {
+		setDraftId: () => {},
+		setAttachments: () => {},
+		setStoredAttachments: () => {},
+		reportError: (error) => errors.push(error),
+		setUnsaved: (message) => (unsaved = message),
+	};
+	let autosave;
+	function Harness({ snapshot }) {
+		autosave = useDraftAutosave(snapshot, setters);
+		return null;
+	}
+	async function type(html) {
+		await act(async () => {
+			const snapshot = { payload: { html }, attachments: [], storeAttachments: false };
+			reactRoot.render(createElement(Harness, { snapshot }));
+		});
+		await act(async () => {
+			t.mock.timers.tick(900);
+			await autosave.draftSaves.idle();
+		});
+	}
+	await type("short");
+	assert.equal(unsaved, null);
+
+	answer = tooLarge;
+	await type("long");
+	assert.match(unsaved, /too large to save.*only in this window/);
+	await type("longer");
+	assert.match(unsaved, /too large to save/);
+	// Another failure stores nothing either, so the message stays.
+	answer = () => Response.json({ error: "Try later" }, { status: 503 });
+	await type("longer still");
+	answer = () => Promise.reject(new TypeError("Failed to fetch"));
+	await type("and longer");
+	assert.match(unsaved, /too large to save/);
+
+	// Back to what was stored before: that too is saved, and only that ends the message.
+	answer = () => Response.json({ draft: { id: "draft_1" } });
+	await type("short");
+	assert.equal(unsaved, null);
+	assert.deepEqual(errors, []);
+});

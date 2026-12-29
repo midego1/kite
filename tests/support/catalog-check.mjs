@@ -54,7 +54,7 @@ export function checkCatalog({ text, keys, language, community, describeMessage 
 	for (const [key, translation] of Object.entries(catalog)) {
 		if (!used.has(key)) {
 			const meant = forms.get(formOf(key));
-			if (meant === undefined) unused.push(key);
+			if (meant === undefined || Object.hasOwn(catalog, meant)) unused.push(key);
 			else failures.push(`key differs only in form, rename ${JSON.stringify(key)} to ${JSON.stringify(meant)}`);
 		}
 		if (typeof translation !== "string") failures.push(`not a text: ${key}`);

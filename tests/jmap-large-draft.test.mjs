@@ -361,7 +361,7 @@ test("text that was typed instead of the HTML is what goes out, and an emptied d
 
 test("a draft without a text part goes out with the text Kite derived from its HTML, as from the composer", async (t) => {
 	const kite = await fixture(t, { text: null });
-	assert.ok(kite.draft.text_body.includes("Dear Sam"));
+	assert.match(kite.draft.text_body, /^\s*Dear \W*Sam\W*, see/);
 	wentOutWhole(kite, await kite.submit(), { text: kite.draft.text_body.trim() });
 });
 

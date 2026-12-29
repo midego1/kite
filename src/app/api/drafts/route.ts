@@ -15,6 +15,7 @@ import { withoutNewUnansweredPictures } from "@/lib/email/inline-picture-utils";
 import type { AttachmentMetadata } from "@/lib/email/attachment-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
+import { loadDraftBodies } from "./bodies";
 import { getDraftSender, readDraftPayload } from "./utils";
 
 export async function GET(request: Request) {
@@ -42,7 +43,8 @@ export async function GET(request: Request) {
 			.limit(100),
 	);
 
-	return NextResponse.json({ drafts: rows });
+	const drafts = await loadDraftBodies(env, rows);
+	return drafts instanceof Response ? drafts : NextResponse.json({ drafts });
 }
 
 /** The id of the message a new draft forwards, when the user may read it; another user's draft is not found. */

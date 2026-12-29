@@ -259,3 +259,12 @@ export function recordOffloadedHtmlBody(db: AppDatabase, messageId: string, offl
 		.set({ htmlBodyKey: offload.key, bodySize: offload.bodySize })
 		.where(eq(messageBodyKeys.id, messageId));
 }
+
+/**
+ * The statement for a save that rewrites a message's bodies, to run in one batch with it (only once
+ * `canOffloadHtmlBodies`): what the Mail store holds is an older version from then on, and must not come back when the
+ * new one has no HTML. The object goes with the message (`deleteMessageWithObjects`).
+ */
+export function forgetOffloadedHtmlBody(db: AppDatabase, messageId: string) {
+	return db.update(messageBodyKeys).set({ htmlBodyKey: null, bodySize: null }).where(eq(messageBodyKeys.id, messageId));
+}

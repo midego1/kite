@@ -294,9 +294,9 @@ because it may keep what it gets:
   `bodyStructure`, `bodyValues`, `textBody` or `htmlBody` (or for no properties by name) of such a mail. Ask again with a
   growing delay. Everything else, `size` included, is answered as always. It ends when the outage ends.
 - **JMAP `EmailSubmission/set`** answers `serverUnavailable` for that submission in `notCreated`, and nothing is sent.
-- **`GET /api/drafts`** and **`GET /api/drafts/{id}`** (the web composer) answer 503 `BODY_UNAVAILABLE` with
-  `Retry-After`. The second does so too for one body that the storage refuses but may still come, because a save of the
-  opened text would replace the HTML; the list marks such a draft with `bodyUnavailable`.
+- **`GET /api/drafts/{id}`** (the web composer) answers 503 `BODY_UNAVAILABLE` with `Retry-After`, also for one body that
+  the storage refuses but may still come, because a save of the opened text would replace the HTML. The list,
+  `GET /api/drafts`, never reads HTML from the storage: such a draft has `htmlBody` null there.
 - **JMAP `Email/set`** that sends a body property along with a change answers `serverFail` for that mail, because Kite
   cannot see whether it is the same body.
 

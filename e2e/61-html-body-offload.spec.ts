@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { STORAGE_STATE } from "./support/constants";
+import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
 import { apiContext, uniqueToken, waitForMessage } from "./support/helpers";
 import { startFakeImap } from "../tests/support/fake-imap.mjs";
 
@@ -103,6 +103,88 @@ test("a large imported HTML message is shown, threaded and found like any other"
 		expect(found.messages.map((message) => message.subject)).toEqual([`${htmlOnly} large newsletter`]);
 		expect(found.messages[0].snippet).toContain(`Hello from ${htmlOnly}`);
 	} finally {
+		await api.dispose();
+		await fake.close();
+	}
+});
+
+/** A draft as another mail app writes one, too large for its HTML to stay in D1. */
+function largeDraft(token: string) {
+	return [
+		`From: Support <${SUPPORT_ADDRESS}>`,
+		"To: Sam <sam@example.org>",
+		`Subject: ${token} large draft`,
+		`Message-ID: <${token}@example.org>`,
+		"Date: Tue, 27 Oct 2026 10:00:00 +0000",
+		"MIME-Version: 1.0",
+		"Content-Type: text/html; charset=utf-8",
+		"",
+		`<p><b>Bold words ${token}</b></p><p>${"One more line of the plan. ".repeat(900)}</p><p>Last line</p>`,
+		"",
+	].join("\r\n");
+}
+
+test("a large imported draft opens in the composer with its formatting and keeps it when saved", async ({ page }) => {
+	test.setTimeout(120_000);
+	const token = uniqueToken("offloaddraft");
+	const fake = await startFakeImap({ authPlain: true, folders: { INBOX: [largeDraft(token)] } });
+	const api = await apiContext(STORAGE_STATE);
+	let draftId: string | undefined;
+	const stored = async () =>
+		((await (await api.get(`/api/drafts/${draftId}`)).json()) as { draft: { htmlBody: string | null } }).draft.htmlBody;
+	try {
+		const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+			mailboxes: { id: string; localPart: string; hostname: string }[];
+		};
+		const support = mailboxes.find((mailbox) => `${mailbox.localPart}@${mailbox.hostname}` === SUPPORT_ADDRESS);
+		const imported = await api.post("/api/import/imap", {
+			data: {
+				host: fake.host,
+				port: fake.port,
+				secure: false,
+				username: "user@example.test",
+				password: "app-password",
+				mailboxId: support?.id,
+				folder: "INBOX",
+				destination: "system:drafts",
+				limit: 10,
+			},
+		});
+		expect(imported.status(), await imported.text()).toBe(200);
+		const { drafts } = (await (await api.get("/api/drafts")).json()) as {
+			drafts: { id: string; subject: string | null; htmlBody: string | null }[];
+		};
+		const draft = drafts.find(({ subject }) => subject === `${token} large draft`);
+		expect(draft, "the draft was imported").toBeDefined();
+		expect(draft?.htmlBody, "its HTML is outside the database").toBeNull();
+		draftId = draft?.id;
+
+		// While its HTML cannot be read the composer says so, and nothing is saved over the draft.
+		const saves: string[] = [];
+		page.on("request", (request) => {
+			if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/drafts/${draftId}`)
+				saves.push(request.url());
+		});
+		const unavailable = "The mail storage cannot be reached right now. Try again in a moment.";
+		await page.route(`**/api/drafts/${draftId}`, (route) =>
+			route.fulfill({ status: 503, json: { error: unavailable, code: "BODY_UNAVAILABLE" } }),
+		);
+		await page.goto(`/drafts/${draftId}`);
+		await expect(page.getByText(unavailable)).toBeVisible();
+		await page.unroute(`**/api/drafts/${draftId}`);
+		await page.reload();
+		await expect(page.getByLabel("Subject")).toHaveValue(`${token} large draft`);
+		const editor = page.getByRole("textbox", { name: "Message body" });
+		await expect(editor.locator("b, strong").filter({ hasText: `Bold words ${token}` })).toBeVisible();
+		expect(saves).toEqual([]);
+
+		await editor.getByText("Last line").click();
+		await page.keyboard.press("End");
+		await page.keyboard.type(" and one typed in Kite");
+		await expect.poll(stored, { timeout: 30_000 }).toContain("and one typed in Kite");
+		expect(await stored()).toMatch(new RegExp(`<(b|strong)[^>]*>Bold words ${token}`));
+	} finally {
+		if (draftId) await api.delete(`/api/drafts/${draftId}`);
 		await api.dispose();
 		await fake.close();
 	}

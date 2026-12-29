@@ -50,7 +50,6 @@ await build({
 			export { POST as bulkRoute } from "./src/app/api/messages/bulk/route.ts";
 			export { POST as emptyRoute } from "./src/app/api/messages/empty/route.ts";
 			export { importMessagesToMailbox } from "./src/lib/import/service.ts";
-			export { GET as draftListRoute } from "./src/app/api/drafts/route.ts";
 			export { DELETE as draftFileRoute } from "./src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts";
 			export { DELETE as draftRoute, GET as draftOpenRoute, PATCH as draftSaveRoute } from "./src/app/api/drafts/[id]/route.ts";
 			export { GET as apiMessagesRoute } from "./src/app/api/v1/messages/route.ts";

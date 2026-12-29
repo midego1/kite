@@ -8,7 +8,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { buildSnippet } from "@/lib/email/parse";
 import type { DraftRouteParams } from "./types";
 import { selectDraftWithBody } from "./utils";
-import { loadDraftBodies } from "../bodies";
+import { loadDraftBody } from "../bodies";
 import { canOffloadHtmlBodies, forgetOffloadedHtmlBody } from "@/lib/email/bodies";
 import { draftSendableFields, getDraftSender, readDraftPayload, userOwnsDraft } from "../utils";
 import { listMessageAttachments } from "@/lib/email/attachments";
@@ -29,14 +29,14 @@ export async function GET(request: Request, { params }: DraftRouteParams) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
 	}
 	// The composer saves over what it opens, so it never gets the text of a formatted draft whose HTML may still come.
-	const draft = await loadDraftBodies(env, [stored], { whole: true });
+	const draft = await loadDraftBody(env, stored);
 	if (draft instanceof Response) return draft;
 
 	const attachments = await listMessageAttachments(env, id);
 	const [agent] = await db.select().from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, id)).limit(1);
 	return NextResponse.json({
 		draft: {
-			...draft[0],
+			...draft,
 			attachments,
 			agent: agent
 				? { revision: agent.revision, origin: agent.origin, scheduledAt: agent.scheduledAt?.toISOString() ?? null }

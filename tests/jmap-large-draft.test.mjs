@@ -350,6 +350,21 @@ test("a picture that is removed while the HTML is on its way stops the send, and
 	assert.equal(mail.attachments?.length ?? 0, 0);
 });
 
+test("a save that takes only the HTML away while the submission waits stops it", async (t) => {
+	const kite = await fixture(t);
+	const hold = kite.holdBody();
+	const answer = submitWith(kite, hold.env);
+	await Promise.race([hold.asked, answer]);
+	const [before] = kite.all("SELECT * FROM messages");
+	const kept = { to: before.to_addr, subject: before.subject, text: before.text_body };
+	assert.equal((await kite.save({ ...kept, html: "" })).status, 200);
+	hold.release();
+	assert.match((await answer).notCreated.s.description, /was changed while/);
+	kite.nothingSent();
+	assert.deepEqual((await kite.submit()).notCreated, {});
+	assert.deepEqual([kite.state.sent[0].html, kite.state.sent[0].text.trim()], [undefined, OWN_TEXT]);
+});
+
 test("text that was typed instead of the HTML is what goes out, and an emptied draft does not come back", async (t) => {
 	const kite = await fixture(t);
 	assert.equal((await kite.save({ html: "", text: "Only this." })).status, 200);
@@ -383,19 +398,13 @@ test("Kite's composer opens the draft with its markup, or says that it cannot, s
 	const kite = await fixture(t);
 	const opened = await kite.route(app.draftOpenRoute, "GET");
 	assert.equal(opened.body.draft.htmlBody.trim(), HTML);
-	const list = await kite.route(app.draftListRoute, "GET");
-	assert.equal(list.body.drafts[0].htmlBody.trim(), HTML);
 
 	kite.setOutage("network");
-	for (const handler of [app.draftOpenRoute, app.draftListRoute]) {
-		const away = await kite.route(handler, "GET");
-		assert.deepEqual([away.status, away.body.code], [503, "BODY_UNAVAILABLE"]);
-		assert.ok(Number(away.headers.get("retry-after")) > 0);
-	}
+	const away = await kite.route(app.draftOpenRoute, "GET");
+	assert.deepEqual([away.status, away.body.code], [503, "BODY_UNAVAILABLE"]);
+	assert.ok(Number(away.headers.get("retry-after")) > 0);
 	kite.setOutage(null);
 	kite.state.fault = (method, path) =>
 		method === "GET" && path === `/mail/${kite.draft.key}` ? { status: 403, code: "AccessDenied" } : null;
 	assert.equal((await kite.route(app.draftOpenRoute, "GET")).status, 503);
-	const marked = await kite.route(app.draftListRoute, "GET");
-	assert.deepEqual([marked.status, marked.body.drafts[0].bodyUnavailable], [200, true]);
 });

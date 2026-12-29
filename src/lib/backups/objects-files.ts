@@ -2,7 +2,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import { contentMd5, forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
+import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
 import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
 import {
 	acceptCopy,
@@ -86,8 +86,7 @@ async function copyFrom(
 	const settled =
 		head && (await settleExisting(source, key, { store: target, head }, copyKey, ledger, recorded, firstCopy));
 	if (settled) return settled;
-	const expectedMd5 = contentMd5(source.head) ?? undefined;
-	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey, { expectedMd5 });
+	const size = await copyVerified({ ...source, head: forBackup(source.head) }, target, key, copyKey);
 	return size === null ? null : { size };
 }
 

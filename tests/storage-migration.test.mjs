@@ -6,7 +6,7 @@ import { APP_ORIGIN as ORIGIN, loadStorageServices } from "./support/storage-ser
 const { lib, fake, fixture, addStore } = await loadStorageServices(
 	"kite-storage-migration-",
 	["kite-target", "kite-other"],
-	{ router: "src/lib/storage/router.ts" },
+	{ router: "src/lib/storage/router.ts", index: "src/lib/storage/index.ts" },
 );
 const { migration, stores, routeSwitch } = lib;
 const { clearStorageConfigCache } = lib.config;
@@ -283,17 +283,13 @@ test("a Drive file whose source ETag is a multipart one (every Drive upload) sti
 	assert.equal(db.db.prepare("SELECT store_id FROM drive_items WHERE id = 'drv_a'").get().store_id, "sto_target");
 });
 
-test("a source object's SSE-KMS/SSE-C ETag (a real, non-multipart 32-hex value that is not the content MD5) fails the copy's verification safely instead of corrupting anything", async (t) => {
+test("a source object's opaque 32-hex ETag that is not the content MD5 still copies when the bytes match", async (t) => {
 	const { env, db, queue } = await fixture(t);
 	await addStore(env, "sto_other", "kite-other");
 	await addStore(env, "sto_target", "kite-target");
 	const rawKey = "inbound/m2.eml";
-	const content = "bytes that came from an SSE-KMS or SSE-C encrypted source object";
-	// AWS documents SSE-KMS and SSE-C ETags as not being the object's content MD5, but on real AWS they are
-	// still exactly 32 hex characters, the same shape a real content MD5 has (round-5 review, L3b): there is no
-	// way to tell them apart from the shape alone, so `looksLikeContentMd5Etag` still treats this one as
-	// comparable. It still fails safe: the mismatch it finds below rejects the copy instead of trusting it, so
-	// nothing is ever corrupted, at the cost of retrying (and logging an error) every sweep without succeeding.
+	const content = "bytes whose source store gives an opaque 32-hex ETag";
+	// Like SSE-KMS/SSE-C ETags without an encryption header: 32 hex characters that are not a hash of the content.
 	const sseEtag = "0123456789abcdef0123456789abcdef";
 	assert.notEqual(sseEtag, createHash("md5").update(content).digest("hex"), "must not coincide with the real MD5");
 	fake.buckets.get("kite-other").objects.set(rawKey, {
@@ -317,17 +313,54 @@ test("a source object's SSE-KMS/SSE-C ETag (a real, non-multipart 32-hex value t
 	await drain(env, queue);
 	const done = job(env, id);
 	assert.equal(done.status, "completed");
-	assert.equal(done.errors, 2, "rejected once in the copy pass and once in verify, never silently trusted");
-	assert.match(done.last_error, /ETag does not match/);
-	// Left in place rather than deleted (round-8 review, `m2`): a second mover could already have found this
-	// exact same-size copy, recorded it and deleted its own source by the time this call gets here, which
-	// would make deleting it here the one and only copy gone.
-	assert.equal(fake.buckets.get("kite-target").objects.has(rawKey), true, "the rejected copy is left for cleanup");
+	assert.equal(done.errors, 0, done.last_error);
+	assert.equal(targetText(rawKey), content);
 	assert.equal(
 		Buffer.from(fake.buckets.get("kite-other").objects.get(rawKey).bytes).toString("utf8"),
 		content,
-		"the source is never touched by a failed copy",
+		"the source is left untouched",
 	);
+});
+
+test("copyObject works with a store whose 32-hex ETags are not the content MD5, in each direction", async (t) => {
+	const { env } = await fixture(t);
+	await addStore(env, "sto_other", "kite-other");
+	const opaque = (bytes) => md5(`opaque etag ${Buffer.from(bytes).toString("utf8")}`);
+	fake.state.etagOf = (bucket, _key, bytes) => (bucket === "kite-other" ? opaque(bytes) : md5(bytes));
+	t.after(() => (fake.state.etagOf = null));
+	const storage = await lib.index.getStorage(env);
+	const defaultStore = storage.store("default");
+	const otherStore = storage.store("sto_other");
+	assert.ok(defaultStore && otherStore);
+	const content = "bytes that move between stores";
+	const putInOther = (key) =>
+		fake.buckets.get("kite-other").objects.set(key, {
+			bytes: Buffer.from(content),
+			meta: { custom: {} },
+			etag: opaque(Buffer.from(content)),
+			lastModified: new Date(),
+		});
+
+	// Default store to the opaque-ETag store.
+	const toOther = "inbound/from-default.eml";
+	await env.BUCKET.put(toOther, content);
+	const defaultHead = await defaultStore.bucket.head(toOther);
+	assert.equal(await lib.migration.copyObject(defaultStore, defaultHead, otherStore, toOther), content.length);
+	assert.equal(asText(fake.buckets.get("kite-other").objects.get(toOther)), content);
+
+	// Opaque-ETag store to the default store.
+	const fromOther = "inbound/from-other.eml";
+	putInOther(fromOther);
+	const otherHead = await otherStore.bucket.head(fromOther);
+	assert.equal(await lib.migration.copyObject(otherStore, otherHead, defaultStore, fromOther), content.length);
+	assert.equal(await (await env.BUCKET.get(fromOther)).text(), content);
+
+	// A rewrite within the opaque-ETag store, over the same key.
+	const rewrite = "inbound/rewrite.eml";
+	putInOther(rewrite);
+	const rewriteHead = await otherStore.bucket.head(rewrite);
+	assert.equal(await lib.migration.copyObject(otherStore, rewriteHead, otherStore, rewrite), content.length);
+	assert.equal(asText(fake.buckets.get("kite-other").objects.get(rewrite)), content);
 });
 
 test("a cancelled migration stops after the current batch", async (t) => {

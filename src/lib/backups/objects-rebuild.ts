@@ -93,7 +93,7 @@ export async function mergeStep(
 				JSON.stringify(run),
 			);
 			if (!saved) throw new Error("The copy changed while its list was being made again");
-			run.oddSizes = oddSizes;
+			run.oddSizes = { ...oddSizes };
 		}
 		const { unread, ...kept } = left;
 		const written: BackupObjectsManifestPart = { ...kept, objects: [...kept.objects, ...(unread as never[])] };

@@ -110,7 +110,13 @@ type Trust = "sure" | "unchecked" | "refused";
  * it, so nothing is written (synced mail is never in that store, so it does not wait for it). An older store that is out of reach does not stop a restore: the file goes to the
  * current one, which overwrites nothing, and an install that lost a store for good can still get its mail back.
  */
-async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trust: Trust): Promise<Outcome> {
+async function restoreFile(
+	env: CloudflareEnv,
+	prefix: string,
+	key: string,
+	trust: Trust,
+	listedSize?: number,
+): Promise<Outcome> {
 	const storage = await getStorage(env);
 	const target = storage.storeForKey(key);
 	const away = objectClassOf(key) === "mail" && isActiveStoreAway(storage.config, "mail");
@@ -120,16 +126,14 @@ async function restoreFile(env: CloudflareEnv, prefix: string, key: string, trus
 	const outcome = await foundOrGone(env, copyKey, async (): Promise<Outcome | null> => {
 		const source = await findObject(env, copyKey);
 		if (!source) return null;
+		if (listedSize !== undefined && source.head.size !== listedSize) return "failed";
 		const stated = statedMd5(source.head);
 		const own = contentMd5(source.head);
-		if (stated && own && stated !== own) return "failed";
-		const sure = trust === "sure" || (await isProven(source, copyKey));
+		const disagree = !!stated && !!own && stated !== own;
+		const sure = trust === "sure" && !disagree ? true : await isProven(source, copyKey);
 		if (!sure && trust === "refused") return "failed";
 		const mail = { ...source, head: forMail(source.head) };
-		const size = await copyVerified(mail, target, copyKey, key, {
-			removeUnread: true,
-			expectedMd5: stated ?? own ?? undefined,
-		});
+		const size = await copyVerified(mail, target, copyKey, key, { removeUnread: true });
 		if (size === null) return null;
 		return sure ? "restored" : "unproven";
 	});
@@ -182,7 +186,8 @@ async function restorePart(
 		// In a list that is half made again an older part may name what a newer one says failed.
 		return unsettled || unchecked.has(key) ? "unchecked" : "sure";
 	};
-	for (const { key } of part.objects) await count(key, () => restoreFile(env, prefix, key, trustListed(key)));
+	for (const { key, size } of part.objects)
+		await count(key, () => restoreFile(env, prefix, key, trustListed(key), size));
 	// Before refused copies were remembered, a file that failed may have left one behind.
 	const suspect = new Set(exact ? [] : part.failed);
 	const trustLeft = (key: string): Trust =>

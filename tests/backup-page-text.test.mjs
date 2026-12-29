@@ -144,11 +144,14 @@ test("copies that were not checked, changed since or found again are said, each 
 	assert.equal(lines({ ...kept, objectsFailed: 1 }).length, 3);
 	const files = { copy: [{ id: "0", why: "unverified", name: "plan.pdf" }], restore: [] };
 	const warning = lib.restoreWarning(backup({ ...kept, objectsFailed: 1 }), files);
-	assert.match(warning, /^1 mail file was found .* A restore does not use it\.\n• plan\.pdf$/);
+	assert.match(
+		warning,
+		/^1 mail file was found .* A restore does not use it\. Make a new backup to get a copy Kite can check\.\n• plan\.pdf$/,
+	);
 	assert.match(lines({ objectsSearchUnfinished: true })[1], /^warning: .* could not finish making it again/);
 	assert.match(
 		lib.restoreWarning(backup(unchecked), null),
-		/^3 mail files .* says how many it put back without a check/,
+		/^3 mail files .* says how many it put back without a check\. Make a new backup to get a copy Kite can check\.$/,
 	);
 });
 
@@ -183,7 +186,7 @@ test("the last restore says what did not come back", () => {
 		tone: "neutral",
 	});
 	assert.deepEqual(line({ restored: 5, unchecked: 2, present: 35 }), {
-		text: "Last restore of mail files: 5 restored (2 of them without a check of the content), 35 already there",
+		text: "Last restore of mail files: 5 restored (2 of them without a check), 35 already there. Kite could not compare the files restored without a check with the original, so they may not be right. Make a new backup to get a copy Kite can check.",
 		tone: "warning",
 	});
 	assert.deepEqual(line({ restored: 1, present: 38, absent: 1 }), {

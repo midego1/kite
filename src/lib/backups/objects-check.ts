@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
-import { withinTime } from "@/lib/storage/time-limit-utils";
+import { digestOf } from "@/lib/storage/copy-digest";
 import type { ObjectStore } from "@/lib/storage/types";
+
+export { digestOf };
 
 /** Whether a copy in a backup holds the bytes of the mail file it is named after, by its content alone. */
 
@@ -46,49 +47,6 @@ export function forMail(head: R2Object): R2Object {
 	return describedAs(head, metadata);
 }
 
-/** How long a read may stand still before the file counts as not read. */
-const STALLED_MS = 30_000;
-
-type Digest = { md5: string; sha256: string };
-
-/**
- * What an object holds; null when it could not be read to its end, whatever the reason. With a `head`, also when it
- * has another size by now.
- */
-export async function digestOf(
-	{ store, head }: { store: ObjectStore; head?: R2Object },
-	key: string,
-): Promise<Digest | null> {
-	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-	let asked: ReturnType<typeof store.bucket.get> | undefined;
-	try {
-		const object = await withinTime(STALLED_MS, () => (asked = store.bucket.get(key)));
-		if (!object?.body) return null;
-		reader = (object.body as ReadableStream<Uint8Array>).getReader();
-		const open = reader;
-		const md5 = createHash("md5");
-		const sha256 = createHash("sha256");
-		let read = 0;
-		for (;;) {
-			const { done, value } = await withinTime(STALLED_MS, () => open.read());
-			if (done) break;
-			read += value.byteLength;
-			md5.update(value);
-			sha256.update(value);
-		}
-		// A connection that breaks off can look like the end of the file.
-		if (read !== object.size || (head && object.size !== head.size)) return null;
-		return { md5: md5.digest("hex"), sha256: sha256.digest("hex") };
-	} catch {
-		return null;
-	} finally {
-		// Not awaited: a read that stands still may never let go.
-		if (reader) reader.cancel().catch(() => undefined);
-		// It may still come after its time, and would keep its connection open.
-		else asked?.then((late) => late?.body?.cancel()).catch(() => undefined);
-	}
-}
-
 /** Whether the copy holds what its source said of its content. No is "not known", never "wrong". */
 export async function isProven(copy: FoundObject, copyKey: string): Promise<boolean> {
 	const stated = statedMd5(copy.head);
@@ -103,10 +61,11 @@ function sameByEtag(one: R2Object, other: R2Object): boolean {
 
 /**
  * `same`: the bytes of the original. `changed`: what the original held when it was copied, and it holds something else
- * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unknown`: anything else, also when
- * both were read and differ: without a checksum on the copy nobody can tell which of the two is right.
+ * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unread`: the copy was read and the
+ * original could not be, so nothing shows the copy is wrong. `unknown`: anything else, also when both were read and
+ * differ: without a checksum on the copy nobody can tell which of the two is right.
  */
-export type Verdict = "same" | "changed" | "bad" | "unknown";
+export type Verdict = "same" | "changed" | "bad" | "unread" | "unknown";
 
 /**
  * Compares a copy with its original, by content. It reads both, unless their stores tell a checksum of each. `recorded`
@@ -130,8 +89,9 @@ export async function judgeCopy(
 		if (proven) return "changed";
 		if (refused || source.head.size === recorded) return "bad";
 	}
-	const original = held && (sameSize || stated) ? await digestOf(source, key) : null;
-	if (!original) return proven ? "same" : "unknown";
+	const attempted = !!held && (sameSize || !!stated);
+	const original = attempted ? await digestOf(source, key) : null;
+	if (!original) return proven ? "same" : attempted ? "unread" : "unknown";
 	if (original.sha256 === held!.sha256) return "same";
 	if (proven) return "changed";
 	return refused || original.md5 === stated ? "bad" : "unknown";

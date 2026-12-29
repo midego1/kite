@@ -140,15 +140,18 @@ export function restoreLine(backup: BackupItem): BackupLine | null {
 	const result = parseObjectsRestore(backup.objectsRestore);
 	if (!result || backup.objectsStatus === "restoring") return null;
 	const { restored, present, failed, unchecked = 0, unreachable = 0, absent = 0, interrupted } = result;
-	const without = unchecked ? ` (${unchecked.toLocaleString()} of them without a check of the content)` : "";
+	const without = unchecked ? ` (${t("{count} of them without a check", { count: unchecked })})` : "";
 	const parts = [`${restored.toLocaleString()} restored${without}`, `${present.toLocaleString()} already there`];
 	if (failed) parts.push(`${failed.toLocaleString()} could not be restored`);
 	if (unreachable) parts.push(`${unreachable.toLocaleString()} not restored because the file storage was out of reach`);
 	if (absent) parts.push(`${absent.toLocaleString()} not in this backup and not in storage`);
 	const again = unreachable ? ". Restore them again once the storage is back" : "";
+	const note = unchecked
+		? `. ${t("Kite could not compare the files restored without a check with the original, so they may not be right.")} ${t("Make a new backup to get a copy Kite can check.")}`
+		: "";
 	const incomplete = failed > 0 || unreachable > 0 || !!interrupted;
 	return {
-		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}`,
+		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}${note}`,
 		tone: incomplete ? "error" : absent || unchecked ? "warning" : "neutral",
 	};
 }
@@ -187,14 +190,14 @@ export function restoreWarning(backup: BackupItem, files: BackupMissingFiles | n
 		);
 	if (backup.objectsKept)
 		parts.push(
-			`${keptText(backup.objectsKept)} A restore does not use ${backup.objectsKept === 1 ? "it" : "them"}.${examples(
+			`${keptText(backup.objectsKept)} A restore does not use ${backup.objectsKept === 1 ? "it" : "them"}. ${t("Make a new backup to get a copy Kite can check.")}${examples(
 				named.filter((file) => file.why === "unverified"),
 				backup.objectsKept,
 			)}`,
 		);
 	if (backup.objectsUnchecked)
 		parts.push(
-			`${uncheckedText(backup.objectsUnchecked)} A restore uses ${backup.objectsUnchecked === 1 ? "it" : "them"} and says how many it put back without a check.`,
+			`${uncheckedText(backup.objectsUnchecked)} A restore uses ${backup.objectsUnchecked === 1 ? "it" : "them"} and says how many it put back without a check. ${t("Make a new backup to get a copy Kite can check.")}`,
 		);
 	if (missing)
 		parts.push(

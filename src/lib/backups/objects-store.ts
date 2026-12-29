@@ -5,11 +5,12 @@ import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow } from "@/lib/db/pending-columns";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import { digestOf } from "@/lib/storage/copy-digest";
 import { copyObject, CopyMismatchError, locationAwareSources } from "@/lib/storage/migration";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
-import { digestOf, type FoundObject } from "./objects-check";
+import type { FoundObject } from "./objects-check";
 import { readRestoreJob } from "./restore-job-store";
 import { isActiveRestore } from "./restore-job-utils";
 import type {
@@ -157,15 +158,15 @@ export async function copyVerified(
 	target: ObjectStore,
 	key: string,
 	targetKey: string,
-	{ removeUnread = false, expectedMd5 }: { removeUnread?: boolean; expectedMd5?: string } = {},
+	{ removeUnread = false }: { removeUnread?: boolean } = {},
 ): Promise<number | null> {
 	try {
-		return await copyObject(store, head, target, key, targetKey, { expectedMd5 });
+		return await copyObject(store, head, target, key, targetKey);
 	} catch (error) {
 		if (!(error instanceof CopyMismatchError)) throw error;
 		const original = await digestOf({ store, head }, key);
 		const copy = original && (await digestOf({ store: target }, targetKey));
-		if (copy && (expectedMd5 ? copy.md5 === expectedMd5 : copy.sha256 === original.sha256)) return head.size;
+		if (copy && copy.sha256 === original.sha256) return head.size;
 		if (!copy && !removeUnread) throw new RefusedCopyError(false);
 		throw new RefusedCopyError(await removeRefused(target, targetKey, error.etag), copy ? error.etag : undefined);
 	}

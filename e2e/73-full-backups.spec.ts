@@ -168,7 +168,7 @@ test("copies that were found again, or that nobody could check, are said on the 
 			text: "2 mail files in this backup could not be compared with the original yet or differ from it",
 			badge: "completed",
 			retry: true,
-			warning: "says how many it put back without a check",
+			warning: "says how many it put back without a check. Make a new backup to get a copy Kite can check.",
 		},
 		{
 			checks: { kept: 3 },
@@ -176,7 +176,8 @@ test("copies that were found again, or that nobody could check, are said on the 
 			text: "They stay with the backup and are not used for a restore. For a complete backup, make a new one.",
 			badge: "incomplete",
 			retry: true,
-			warning: "3 mail files were found in this backup, but Kite cannot tell whether they are right.",
+			warning:
+				"3 mail files were found in this backup, but Kite cannot tell whether they are right. Make a new backup to get a copy Kite can check.",
 		},
 		{
 			checks: { searchUnfinished: true as const },

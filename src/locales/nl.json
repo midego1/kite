@@ -1042,5 +1042,13 @@
 	"A message sent here just now still goes out unless you go back in time to undo it.": "Een bericht dat je hier zojuist hebt verzonden, gaat nog steeds weg, tenzij je op tijd teruggaat om het ongedaan te maken.",
 	"Nothing was saved or sent: you are signed out.": "Er is niets opgeslagen of verzonden: je bent afgemeld.",
 	"Nothing was saved or sent: another account is signed in now.": "Er is niets opgeslagen of verzonden: er is nu een ander account aangemeld.",
-	"Continue": "Doorgaan"
+	"Continue": "Doorgaan",
+	"{count} of them without a check": "{count} daarvan zonder controle",
+	"Kite could not compare the files restored without a check with the original, so they may not be right.": "Kite kon de bestanden die zonder controle zijn hersteld niet met het origineel vergelijken, dus ze zijn mogelijk niet juist.",
+	"Make a new backup to get a copy Kite can check.": "Maak een nieuwe back-up om een kopie te krijgen die Kite kan controleren.",
+	"A copy was found in this backup, but Kite cannot tell whether it is right. Make a new backup to get a copy Kite can check.": "Er is een kopie in deze back-up gevonden, maar Kite kan niet vaststellen of die juist is. Maak een nieuwe back-up om een kopie te krijgen die Kite kan controleren.",
+	"The file storage could not be reached": "De bestandsopslag was niet bereikbaar",
+	"Could not be read or copied": "Kon niet worden gelezen of gekopieerd",
+	"Not in storage": "Niet in de opslag",
+	"Not found: gone, or out of reach at the time": "Niet gevonden: weg, of destijds niet bereikbaar"
 }

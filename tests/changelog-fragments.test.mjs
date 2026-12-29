@@ -266,6 +266,32 @@ test("the release workflow only pushes release/next and never main", () => {
 	assert.doesNotMatch(publish, /\bnpm (ci|install)\b|\bnode (scripts|--)|setup-node|node_modules/);
 });
 
+test("the release workflow leaves checks and merging to a maintainer", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/release-pr.yml", import.meta.url), "utf8");
+	assert.doesNotMatch(yaml, /gh workflow run/);
+	assert.doesNotMatch(yaml, /gh pr merge/);
+	assert.doesNotMatch(yaml, /--auto\b/);
+	assert.doesNotMatch(yaml, /release-hold|RELEASE_HOLD/);
+	assert.doesNotMatch(yaml, /\bactions: write\b/);
+	assert.doesNotMatch(yaml, /\bchecks: read\b/);
+	assert.match(yaml, /approve the waiting runs/i);
+	assert.match(yaml, /merge the pull request by hand/i);
+});
+
+test("release publish can be run by hand only for a commit on main", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/release-publish.yml", import.meta.url), "utf8");
+	assert.match(yaml, /^  workflow_dispatch:$/m);
+	assert.match(yaml, /^      sha:$/m);
+	assert.match(yaml, /^        required: true$/m);
+	assert.match(yaml, /github\.ref == 'refs\/heads\/main'/);
+	assert.match(yaml, /^          ref: main$/m);
+	assert.match(yaml, /--sha "\$INPUT_SHA"/);
+	assert.match(yaml, /--event "\$GITHUB_EVENT_PATH"/);
+	assert.match(yaml, /^  checks: read$/m);
+	assert.match(yaml, /github\.event\.check_run\.app\.slug == 'cloudflare-workers-and-pages'/);
+	assert.match(yaml, /contains\(github\.event\.check_run\.details_url, '\/production\/builds\/'\)/);
+});
+
 test("the writing guard flags long entries, code in backticks and migration notes, unless the fragment opts out", () => {
 	const fragment = (text, name = "style.md") => ({ name, text });
 	assert.deepEqual(styleProblems([fixed, added]), []);

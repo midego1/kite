@@ -13,7 +13,7 @@ export class CopyMismatchError extends Error {
 export type Digest = { md5: string; sha256: string };
 
 /** How long a read may stand still before the file counts as not read. */
-export const STALLED_MS = 30_000;
+const STALLED_MS = 30_000;
 
 /** Passes a readable stream through while hashing its bytes as MD5 and SHA-256. */
 export function digestBody(body: ReadableStream<Uint8Array>): {

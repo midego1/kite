@@ -1,8 +1,6 @@
 import { digestOf } from "@/lib/storage/copy-digest";
 import type { ObjectStore } from "@/lib/storage/types";
 
-export { digestOf };
-
 /** Whether a copy in a backup holds the bytes of the mail file it is named after, by its content alone. */
 
 export type FoundObject = { store: ObjectStore; head: R2Object };

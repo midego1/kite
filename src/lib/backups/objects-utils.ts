@@ -12,6 +12,7 @@ import type {
 	BackupObjectsRun,
 	CopyTotals,
 	MissingFile,
+	PartNames,
 	RefusedCopies,
 } from "./objects-types";
 
@@ -24,13 +25,17 @@ const BACKUP_OBJECT_SOURCES: BackupObjectSource[] = ["messages", "attachments", 
  */
 export const OBJECTS_BATCH_SIZE = 20;
 export const OBJECTS_BATCH_BYTES = 128 * 1024 * 1024;
-/** Keys R2 deletes in one call. */
-export const OBJECTS_DELETE_BATCH = 1000;
 /** How long a delivery holds a step; a message that finds the step held is delivered again after it. */
 export const OBJECTS_LEASE_MS = 10 * 60 * 1000;
 /** Like an export, a copy or restore whose heartbeat is older than this was interrupted. */
 const STALE_OBJECTS_AFTER_MS = 30 * 60 * 1000;
 export const STALE_OBJECTS_ERROR = "Copying the mail files was interrupted before it finished";
+/**
+ * How often a step may be taken over from a delivery that stopped. Each time only one file or part of the list is
+ * done (`atOnce`), so a step that comes further moves on, and one that ends every worker is given up.
+ */
+export const MAX_TAKEOVERS = 3;
+export const STUCK_OBJECTS_ERROR = "Copying the mail files stopped several times at the same place";
 
 /**
  * How long a copy waits before it tries the files again that it could not copy, once per entry. Each wait is well
@@ -62,11 +67,15 @@ export function backupObjectsPrefix(backupId: string, now: Date): string {
 	return `${BACKUP_OBJECTS_PREFIX}/${now.toISOString().slice(0, 10)}-${backupId}/`;
 }
 
-/** Only a prefix this module made: never `backups/objects/` itself or anything outside one backup's folder. */
-const PREFIX_PATTERN = /^backups\/objects\/\d{4}-\d{2}-\d{2}-bak_[A-Za-z0-9_-]+\/$/;
+/**
+ * The two folders a backup may have: its mail files and its exports (`backupExportFolder`). Never `backups/objects/`
+ * itself or anything outside the folder of one backup, hence the slash at the end.
+ */
+const FOLDER_PATTERN = /^backups\/(?:objects\/\d{4}-\d{2}-\d{2}-|database\/)(bak_[A-Za-z0-9_-]+)\/$/;
 
-function isBackupObjectsPrefix(prefix: string): boolean {
-	return PREFIX_PATTERN.test(prefix);
+/** The backup whose folder this is; null for anything else, which is never deleted. */
+export function backupIdOfFolder(prefix: string): string | null {
+	return FOLDER_PATTERN.exec(prefix)?.[1] ?? null;
 }
 
 /** Where the copy of a mail object lives: under the backup's prefix, by its own key. */
@@ -78,8 +87,29 @@ export function backupObjectsManifestKey(prefix: string): string {
 	return `${prefix}manifest.json`;
 }
 
-export function backupObjectsManifestPartKey(prefix: string, part: number): string {
-	return `${prefix}manifest/${String(part).padStart(6, "0")}.json`;
+export function backupObjectsManifestPartKey(prefix: string, part: number, names?: PartNames): string {
+	const name = names?.[part];
+	return `${prefix}manifest/${String(part).padStart(6, "0")}${name ? `-${name}` : ""}.json`;
+}
+
+/** The highest part that a delivery which lost its step may still write. */
+function contestedBy(run: BackupObjectsCopyRun): number | undefined {
+	return run.leaseUntil ? Math.max(run.contested ?? 0, run.part) : run.contested;
+}
+
+/** The run of a delivery that stopped, or may not have, for whoever goes on with it. */
+export function leftBehind<T extends BackupObjectsRun>(run: T): T {
+	return run.run === "copy" ? { ...run, contested: contestedBy(run) } : run;
+}
+
+/** How often the step the run is at was taken over. */
+export function takeovers(run: BackupObjectsRun): number {
+	return run.takenOver?.step === run.step ? run.takenOver.times : 0;
+}
+
+/** How many files, parts or pages a step may do: one at a time after it was taken over. */
+export function atOnce(run: BackupObjectsRun, usual: number): number {
+	return takeovers(run) ? Math.min(usual, 1) : usual;
 }
 
 /** A copy from the start; `fresh` for the first one of a backup, whose folder is still empty. */
@@ -110,6 +140,8 @@ export function moveCopyRun(run: BackupObjectsCopyRun, step: number): BackupObje
 		...run,
 		step,
 		leaseUntil: undefined,
+		claim: undefined,
+		takenOver: undefined,
 		waits: undefined,
 		exactAt: mark(run.exactAt),
 		freshAt: mark(run.freshAt),
@@ -228,6 +260,8 @@ export function startRebuild(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
 		// What was refused lies in the folder still, whatever the list says.
 		refused: run.refused,
 		refusedFrom: run.refusedFrom,
+		contested: run.contested,
+		partNames: run.partNames,
 		part: run.part,
 		rebuild: {
 			parts: run.part - 1,
@@ -308,7 +342,7 @@ export function copyMark(run: BackupObjectsRun | null): BackupObjectsMark {
 }
 
 function copyRunMark(run: BackupObjectsCopyRun): BackupObjectsMark {
-	const { rebuild, refused, refusedFrom, recovered, search, searchUnfinished } = run;
+	const { rebuild, refused, refusedFrom, recovered, search, searchUnfinished, partNames } = run;
 	const { unreachable = 0, unchecked, changed, kept, sample = [] } = rebuild?.before ?? run;
 	const exact = isExactCopy(run) && (rebuild?.exact ?? true);
 	return {
@@ -317,7 +351,8 @@ function copyRunMark(run: BackupObjectsCopyRun): BackupObjectsMark {
 		unreachable,
 		sample,
 		refused,
-		...{ refusedFrom, unchecked, changed, kept, recovered, searchUnfinished },
+		...{ refusedFrom, unchecked, changed, kept, recovered, searchUnfinished, partNames },
+		contested: contestedBy(run),
 		...(searchUnfinished && search ? { search } : {}),
 	};
 }
@@ -562,6 +597,6 @@ export function isBackupObjectsMessage(payload: unknown): payload is BackupObjec
 	const message = payload as { kind?: unknown; backupId?: unknown; prefix?: unknown; step?: unknown };
 	if (typeof message.kind !== "string" || !KINDS.has(message.kind)) return false;
 	if (message.kind === "backup.objects.delete")
-		return typeof message.prefix === "string" && isBackupObjectsPrefix(message.prefix);
+		return typeof message.prefix === "string" && backupIdOfFolder(message.prefix) !== null;
 	return typeof message.backupId === "string" && Number.isInteger(message.step);
 }

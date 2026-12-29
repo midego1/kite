@@ -3,6 +3,8 @@ import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { selectRow } from "@/lib/db/pending-columns";
+import { newId } from "@/lib/ids";
+import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import type { Digest } from "@/lib/storage/copy-digest";
@@ -15,22 +17,33 @@ import { readRestoreJob } from "./restore-job-store";
 import { isActiveRestore } from "./restore-job-utils";
 import type {
 	BackupObjectsCopyMessage,
+	BackupObjectsCopyRun,
 	BackupObjectsManifest,
 	BackupObjectsManifestPart,
 	BackupObjectsMessage,
 	BackupObjectsRestoreMessage,
 	BackupObjectsRun,
+	PartNames,
 } from "./objects-types";
 import {
 	backupObjectsManifestKey,
 	backupObjectsManifestPartKey,
+	endSearch,
+	isTryingAgain,
+	leftBehind,
+	MAX_TAKEOVERS,
 	OBJECTS_LEASE_MS,
 	objectsStepAction,
 	parseBackupObjectsManifestPart,
 	parseObjectsRun,
+	restoreResult,
+	STUCK_OBJECTS_ERROR,
+	takeovers,
 } from "./objects-utils";
 
 /** What copying, restoring and deleting a full backup's mail files share: the row's steps, the stores, the manifest. */
+
+const log = createLogger("backups");
 
 /** Offloaded HTML bodies (`src/lib/email/bodies.ts`) exist from migration 0074. */
 export const BODY_KEY_COLUMN = "html_body_key";
@@ -64,9 +77,42 @@ export async function loadBackup(env: CloudflareEnv, backupId: string) {
 export type Backup = NonNullable<Awaited<ReturnType<typeof loadBackup>>>;
 
 /**
+ * Ends a copy or restore whose deliveries stopped, as long as the row is what it was when it was read. A copy has
+ * failed (its database backup stays usable, and Retry resumes it from its saved position); a restore goes back to
+ * completed with what it did so far, so it can be started again. A copy that only tried some files again did look at
+ * every file, so it is completed without them.
+ */
+export async function endInterruptedRun(
+	env: CloudflareEnv,
+	backup: Pick<Backup, "id" | "objectsStatus" | "objectsCursor">,
+	now: Date,
+	error: string,
+): Promise<number> {
+	const run = parseObjectsRun(backup.objectsCursor);
+	const result = run?.run === "restore" ? restoreResult(run, now, true) : null;
+	const failed = backup.objectsStatus === "copying" && !isTryingAgain(backup);
+	const cursor = backup.objectsCursor;
+	const ended = run?.run === "copy" && run.search ? endSearch(run) : null;
+	return changed(
+		env,
+		`UPDATE backups SET objects_status = ?, error = coalesce(?, error), objects_restore = coalesce(?, objects_restore),
+		 objects_updated_at = ?, objects_cursor = ? WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
+		failed ? "failed" : "completed",
+		failed ? error : null,
+		result ? JSON.stringify(result) : null,
+		seconds(now.getTime()),
+		ended ? JSON.stringify(ended) : cursor,
+		backup.id,
+		backup.objectsStatus,
+		cursor ?? "",
+	);
+}
+
+/**
  * Takes the step for this delivery by writing its lease over the exact state it read, so two deliveries of one
  * step never run together. A delivery that finds the step held comes back once the lease runs out (the holder may
- * have died); one for a step already done is dropped.
+ * have died); one for a step already done is dropped. A step whose lease ran out is taken over, `MAX_TAKEOVERS` times:
+ * every claim renews the heartbeat, so the check for silent copies never ends one that stops each worker.
  */
 export async function claimStep<T extends BackupObjectsRun>(
 	env: CloudflareEnv,
@@ -83,7 +129,19 @@ export async function claimStep<T extends BackupObjectsRun>(
 		await enqueue(env, message, Math.max(30, seconds(run!.leaseUntil! - now) + 5));
 		return null;
 	}
-	const claimed = { ...run!, leaseUntil: now + OBJECTS_LEASE_MS } as T;
+	// Every delivery that gets anywhere frees the step when it saves, so this one stopped, or is very slow.
+	const abandoned = !!run!.leaseUntil;
+	const times = takeovers(run!) + 1;
+	if (abandoned && times > MAX_TAKEOVERS) {
+		const ended = await endInterruptedRun(env, backup, new Date(now), STUCK_OBJECTS_ERROR);
+		if (ended) log.error("backup.objects_step_stuck", { backupId: backup.id, run: expected.run, step: message.step });
+		return null;
+	}
+	const claimed = {
+		...(abandoned ? { ...leftBehind(run!), takenOver: { step: message.step, times } } : run!),
+		leaseUntil: now + OBJECTS_LEASE_MS,
+		claim: newId().slice(0, 8),
+	} as T;
 	const taken = await changed(
 		env,
 		"UPDATE backups SET objects_cursor = ?, objects_updated_at = ? WHERE id = ? AND objects_status = ? AND objects_cursor = ?",
@@ -197,6 +255,49 @@ export async function putManifestFile(
 	}
 }
 
+/** Another delivery took the step over, or the backup is gone: nothing this one does may count any more. */
+export class ClaimLostError extends Error {}
+
+/** Throws unless the step is still this delivery's. */
+export async function assertClaim(env: CloudflareEnv, backupId: string, run: BackupObjectsCopyRun): Promise<void> {
+	const row = await env.DB.prepare(
+		"SELECT 1 AS held FROM backups WHERE id = ? AND objects_status = 'copying' AND objects_cursor = ?",
+	)
+		.bind(backupId, JSON.stringify(run))
+		.first();
+	if (!row) throw new ClaimLostError("Another delivery took the copy over");
+}
+
+/** A delivery's hold on a step of a copy; `ledger` is where it notes the name of a part it writes. */
+export type HeldCopy = {
+	backupId: string;
+	prefix: string;
+	run: BackupObjectsCopyRun;
+	ledger: { partNames?: PartNames };
+};
+
+/**
+ * Writes one part of the list. A delivery that lost its step finds that out first; one that loses it between that
+ * look and the write could still put its older version over a newer one. So once a step was taken over, the parts that
+ * delivery may write (`contested`) get a new name with each version, which only the row of whoever holds the step
+ * comes to know. The version under the plain name is for an older release, which knows of no other.
+ */
+export async function putManifestPart(
+	env: CloudflareEnv,
+	{ backupId, prefix, run, ledger }: HeldCopy,
+	part: number,
+	value: BackupObjectsManifestPart,
+	options?: { neverWritten?: boolean },
+): Promise<void> {
+	await assertClaim(env, backupId, run);
+	if (part <= (run.contested ?? 0)) {
+		const names = { ...ledger.partNames, [part]: run.claim! };
+		await putManifestFile(env, backupObjectsManifestPartKey(prefix, part, names), value, options);
+		ledger.partNames = names;
+	}
+	await putManifestFile(env, backupObjectsManifestPartKey(prefix, part), value, options);
+}
+
 /** A file of the manifest that is certainly gone or cannot be understood, so that reading it again helps nothing. */
 export class ManifestDamagedError extends Error {}
 
@@ -244,8 +345,14 @@ export async function assertNoDatabaseRestore(env: CloudflareEnv): Promise<void>
 
 export type ReadManifestPart = ReturnType<typeof parseBackupObjectsManifestPart>;
 
-export async function readManifestPart(env: CloudflareEnv, prefix: string, part: number): Promise<ReadManifestPart> {
-	const value = await readJson(env, backupObjectsManifestPartKey(prefix, part));
+/** `names` are those the row of the backup knows (`BackupObjectsMark["partNames"]`). */
+export async function readManifestPart(
+	env: CloudflareEnv,
+	prefix: string,
+	part: number,
+	names: PartNames | undefined,
+): Promise<ReadManifestPart> {
+	const value = await readJson(env, backupObjectsManifestPartKey(prefix, part, names));
 	try {
 		return parseBackupObjectsManifestPart(value);
 	} catch (error) {

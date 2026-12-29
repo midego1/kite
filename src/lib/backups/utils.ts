@@ -35,13 +35,15 @@ export const MAX_BACKUP_WAITS = 2;
 
 /**
  * What a delivery may do with a backup: export it, wait for the delivery that holds it since `since`, or nothing. A
- * failed one is tried again, which is how the queue retries. One with a file was exported, whatever its status says.
+ * failed one is tried again, which is how the queue retries. One with a file was `exported`, whatever its status says:
+ * a second delivery of an older release puts "running" or "failed" over a finished backup.
  */
 export function backupRunAction(
 	backup: { status: string; r2Key: string | null; since: number | null },
 	now: number,
-): "run" | "leased" | "done" {
-	if (backup.status === "completed" || backup.r2Key) return "done";
+): "run" | "leased" | "exported" | "done" {
+	if (backup.status === "completed") return "done";
+	if (backup.r2Key) return "exported";
 	return backup.status === "running" && backup.since !== null && now - backup.since < BACKUP_LEASE_MS
 		? "leased"
 		: "run";

@@ -3,7 +3,7 @@ import { getStorage } from "@/lib/storage";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
 import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
-import type { BackupObjectsManifestPart, RefusedCopies } from "./objects-types";
+import type { BackupObjectsManifestPart, PartNames, RefusedCopies } from "./objects-types";
 import {
 	acceptCopy,
 	backupObjectCopyKey,
@@ -25,6 +25,8 @@ export type Ledger = {
 	refusedFrom?: Record<string, string>;
 	/** While a list is made again: `BackupObjectsCopyRun["oddSizes"]`. */
 	oddSizes?: Record<string, number | null>;
+	/** The parts this step wrote under another name than their own, next to those from before. */
+	partNames?: PartNames;
 };
 
 /** More copies of another size than this are left as they are, not checked. */
@@ -144,16 +146,20 @@ function record(part: Required<BackupObjectsManifestPart>, key: string, held: He
 /**
  * Copies one batch. A copy that is already there and has the bytes of its original is not made again, a key named
  * twice is copied once, and an object that cannot be read, reached or written is recorded as failed while the rest of
- * the batch goes on. `rest` are the keys left when the batch reached its size. `found` are files of which only a copy
- * is known, that no list names: one that cannot be shown to be right is recorded as `kept`. `sizes` are those the list
- * gives files it already names.
+ * the batch goes on. `rest` are the keys left when the batch reached its size, or did the `most` files it may. `found`
+ * are files of which only a copy is known, that no list names: one that cannot be shown to be right is recorded as
+ * `kept`. `sizes` are those the list gives files it already names.
  */
 export async function copyBatch(
 	env: CloudflareEnv,
 	prefix: string,
 	items: { id: string; key: string }[],
 	ledger: Ledger,
-	{ found = new Set(), sizes }: { found?: ReadonlySet<string>; sizes?: ReadonlyMap<string, number> } = {},
+	{
+		found = new Set(),
+		sizes,
+		most,
+	}: { found?: ReadonlySet<string>; sizes?: ReadonlyMap<string, number>; most?: number } = {},
 ) {
 	const part = {
 		objects: [],
@@ -167,7 +173,7 @@ export async function copyBatch(
 	const seen = new Set<string>();
 	let bytes = 0;
 	let handled = 0;
-	for (const { key } of items) {
+	for (const { key } of items.slice(0, most)) {
 		if (bytes >= OBJECTS_BATCH_BYTES) break;
 		handled++;
 		if (seen.has(key)) continue;

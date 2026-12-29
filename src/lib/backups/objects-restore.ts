@@ -8,6 +8,7 @@ import type { ObjectStore } from "@/lib/storage/types";
 import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
 import {
 	addToSample,
+	atOnce,
 	backupObjectCopyKey,
 	copyMark,
 	isRefusedCopy,
@@ -176,8 +177,11 @@ async function restorePart(
 	prefix: string,
 	part: ReadManifestPart,
 ): Promise<BackupObjectsRestoreRun> {
-	const unread = part.unread.length;
-	const tally = { restored: 0, unproven: 0, wrongSize: 0, present: 0, failed: unread, unreachable: 0, absent: 0 };
+	const from = run.within?.part === run.part ? run.within.done : 0;
+	// What names no file that can be put back, counted once.
+	const unusable = part.unread.length + (part.kept ?? []).filter((key) => !isRestorableKey(key)).length;
+	const failed = from ? 0 : unusable;
+	const tally = { restored: 0, unproven: 0, wrongSize: 0, present: 0, failed, unreachable: 0, absent: 0 };
 	const lost: MissingFile[] = [];
 	const count = async (key: string, look: () => Promise<Outcome>, whenFailed: MissingFile["why"] = "failed") => {
 		let outcome: Outcome;
@@ -199,20 +203,23 @@ async function restorePart(
 		// In a list that is half made again an older part may name what a newer one says failed.
 		return unsettled || unchecked.has(key) ? "unchecked" : "sure";
 	};
-	for (const { key, size } of part.objects)
-		await count(key, () => restoreFile(env, prefix, key, trustListed(key), size));
+	const files: Parameters<typeof count>[] = part.objects.map(({ key, size }) => [
+		key,
+		() => restoreFile(env, prefix, key, trustListed(key), size),
+	]);
 	// Before refused copies were remembered, a file that failed may have left one behind.
 	const suspect = new Set(exact ? [] : part.failed);
 	const trustLeft = (key: string): Trust =>
 		suspect.has(key) || isRefusedCopy(refused, key, false) ? "refused" : "unchecked";
 	for (const key of new Set([...part.failed, ...part.missing]))
-		await count(key, () => lookForFile(env, prefix, key, trustLeft(key)));
-	for (const key of part.kept ?? []) {
-		if (isRestorableKey(key)) await count(key, () => restoreFile(env, prefix, key, "refused"), "unverified");
-		else tally.failed += 1;
-	}
+		files.push([key, () => lookForFile(env, prefix, key, trustLeft(key))]);
+	for (const key of (part.kept ?? []).filter(isRestorableKey))
+		files.push([key, () => restoreFile(env, prefix, key, "refused"), "unverified"]);
+	const done = Math.min(files.length, from + atOnce(run, files.length));
+	for (const file of files.slice(from, done)) await count(...file);
 	return {
 		...run,
+		within: done < files.length ? { part: run.part, done } : undefined,
 		restored: run.restored + tally.restored + tally.unproven,
 		unchecked: (run.unchecked ?? 0) + tally.unproven || undefined,
 		present: run.present + tally.present,
@@ -259,7 +266,10 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 	try {
 		// A restore an older release started has not recorded them.
 		parts ??= (await readManifest(env, prefix))?.parts ?? 0;
-		if (run.part <= parts) next = await restorePart(env, run, prefix, await readManifestPart(env, prefix, run.part));
+		if (run.part <= parts) {
+			const part = await readManifestPart(env, prefix, run.part, run.copy?.partNames);
+			next = await restorePart(env, run, prefix, part);
+		}
 	} catch (error) {
 		log.warn("backup.manifest_part_unreadable", { prefix, part: run.part, error });
 		if (!(error instanceof ManifestDamagedError || error instanceof ObjectRefusedError)) {
@@ -267,9 +277,9 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 			const unreachable = (run.unreachable ?? 0) + notReached(run);
 			return { next: { ...run, unreachable }, done: true, interrupted: true };
 		}
-		next = { ...run, damaged: (run.damaged ?? 0) + 1 };
+		next = { ...run, within: undefined, damaged: (run.damaged ?? 0) + 1 };
 	}
-	next = { ...next, part: run.part + 1 };
+	if (!next.within) next = { ...next, part: run.part + 1 };
 	const done = next.part > (parts ?? 0);
 	const lost = done && next.damaged ? Math.max(1, notReached(next)) : 0;
 	next.failed += lost;
@@ -293,7 +303,8 @@ async function saveRestore(
 	progress: RestoreProgress,
 ) {
 	const { done, interrupted, delaySeconds } = progress;
-	const next = { ...progress.next, leaseUntil: undefined, step: run.step + 1 };
+	const free = { leaseUntil: undefined, claim: undefined, takenOver: undefined };
+	const next = { ...progress.next, ...free, step: run.step + 1 };
 	// A list with a damaged part is not complete any more, and Retry makes it again. Counted once.
 	const lost = next.copy?.unsettled || next.copy?.listDamaged ? 0 : (progress.lost ?? 0);
 	if (lost) next.copy = { ...next.copy, listDamaged: true };

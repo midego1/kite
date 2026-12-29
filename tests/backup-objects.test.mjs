@@ -69,6 +69,14 @@ test("prefixes, copy keys and manifest parts are dated and stay under backups/",
 	const deletes = (prefixToDelete) =>
 		lib.isBackupObjectsMessage({ kind: "backup.objects.delete", prefix: prefixToDelete });
 	assert.equal(deletes(prefix), true);
+	assert.equal(deletes("backups/database/bak_1/"), true, "the exports of one backup");
+	for (const other of [
+		"backups/database/",
+		"backups/database/bak_1",
+		"backups/database/bak_1/x/",
+		"backups/database/other/",
+	])
+		assert.equal(deletes(other), false, other);
 	for (const other of ["backups/objects/", "backups/objects/2026-10-29-bak_1", "backups/objects/x-bak_1/", "backups/"])
 		assert.equal(deletes(other), false, other);
 	assert.equal(lib.backupObjectCopyKey(prefix, "inbound/1-a.eml"), `${prefix}files/inbound/1-a.eml`);
@@ -110,6 +118,8 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 		exactAt: 2,
 		freshAt: undefined,
 		waits: undefined,
+		claim: undefined,
+		takenOver: undefined,
 		step: 2,
 		source: "messages",
 		after: "m50",
@@ -571,7 +581,10 @@ test("an interrupted copy is failed and resumable, an interrupted restore keeps 
 
 	assert.equal(await lib.deleteExpiredBackups(env), 1);
 	assert.equal(backupRow(db, "bak_copy"), undefined);
-	assert.deepEqual(queue, [{ kind: "backup.objects.delete", prefix: "backups/objects/2026-09-01-bak_copy/" }]);
+	assert.deepEqual(queue, [
+		{ kind: "backup.objects.delete", prefix: "backups/database/bak_copy/" },
+		{ kind: "backup.objects.delete", prefix: "backups/objects/2026-09-01-bak_copy/" },
+	]);
 });
 
 test("a full backup whose runner died before the copy started gets its copy from the five-minute check", async (t) => {

@@ -1,20 +1,15 @@
-import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { selectRows } from "@/lib/db/pending-columns";
 import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
+import { removeBackup } from "./backup-delete";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseRecords } from "./export";
-import {
-	markBackupObjectsCopyFailed,
-	markBackupObjectsNotStarted,
-	queueBackupObjectsDelete,
-	startBackupObjectsCopy,
-} from "./objects";
+import { markBackupObjectsCopyFailed, markBackupObjectsNotStarted, startBackupObjectsCopy } from "./objects";
 import { planRetention } from "./retention-utils";
-import { claimBackupRun, completeBackupRun, discardExport, failBackupRun } from "./run-claim";
+import { claimBackupRun, completeBackupRun, completeExportedBackup, discardExport, failBackupRun } from "./run-claim";
 import { createScheduledBackupIfDue, getBackupSettings } from "./service";
 import { BACKUP_PREFIX, createBackupFilename } from "./utils";
 
@@ -27,6 +22,7 @@ const log = createLogger("backups");
 export async function runDatabaseBackup(env: CloudflareEnv, backupId: string, waits = 0): Promise<void> {
 	const run = await claimBackupRun(env, backupId, waits);
 	if (!run) return;
+	if (run === "exported") return finishExportedBackup(env, backupId);
 	let includeObjects = false;
 	let r2Key: string;
 	let completed: boolean;
@@ -48,6 +44,16 @@ export async function runDatabaseBackup(env: CloudflareEnv, backupId: string, wa
 	}
 	if (completed) await afterBackup(env, backupId, includeObjects, run.startedAt);
 	else await discardExport(env, run, r2Key);
+}
+
+/**
+ * For a backup that has its file and is not called completed. It never exports: what is not certain stays as it is, and
+ * the queue tries a storage that did not answer again.
+ */
+async function finishExportedBackup(env: CloudflareEnv, backupId: string): Promise<void> {
+	const includeObjects = (await getBackupSettings(env))?.includeObjects === true;
+	const startedAt = await completeExportedBackup(env, backupId, includeObjects);
+	if (startedAt) await afterBackup(env, backupId, includeObjects, startedAt);
 }
 
 /**
@@ -91,10 +97,6 @@ export async function deleteExpiredBackups(env: CloudflareEnv): Promise<number> 
 	const db = getDb(env);
 	const rows = await selectRows(db, backups);
 	const { expired } = planRetention(rows, settings, new Date());
-	for (const backup of rows.filter((row) => expired.includes(row.id))) {
-		if (backup.r2Key) await env.BUCKET.delete(backup.r2Key);
-		await db.delete(backups).where(eq(backups.id, backup.id));
-		await queueBackupObjectsDelete(env, backup.objectsPrefix);
-	}
+	for (const backup of rows.filter((row) => expired.includes(row.id))) await removeBackup(env, backup);
 	return expired.length;
 }

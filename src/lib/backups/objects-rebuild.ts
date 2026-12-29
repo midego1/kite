@@ -1,14 +1,15 @@
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import type { BackupObjectsCopyRun, BackupObjectsManifestPart } from "./objects-types";
 import type { Ledger } from "./objects-files";
-import { addPart, backupObjectsManifestPartKey, filesOf, filterPart, moveCopyRun, startAgain } from "./objects-utils";
+import { addPart, atOnce, filesOf, filterPart, moveCopyRun, startAgain } from "./objects-utils";
 import {
 	beforeBodyColumn,
 	BODY_KEY_COLUMN,
 	changed,
 	ManifestDamagedError,
-	putManifestFile,
+	putManifestPart,
 	readManifestPart,
+	type HeldCopy,
 	type ReadManifestPart,
 } from "./objects-store";
 
@@ -62,17 +63,17 @@ async function onlyHere(env: CloudflareEnv, part: ReadManifestPart): Promise<Rea
  */
 export async function mergeStep(
 	env: CloudflareEnv,
-	backupId: string,
-	run: BackupObjectsCopyRun,
-	prefix: string,
-	{ oddSizes }: Ledger,
+	held: HeldCopy & { ledger: Ledger },
 ): Promise<{ next: BackupObjectsCopyRun; done: boolean }> {
+	const { run, prefix } = held;
+	const { oddSizes } = held.ledger;
 	const { parts, tries, exact } = run.rebuild!;
+	const most = atOnce(run, MERGE_PARTS_PER_MESSAGE);
 	let next = run;
 	let number = run.rebuild!.part;
 	let inexact = false;
-	for (let reads = 0; number <= parts && reads < MERGE_PARTS_PER_MESSAGE; reads++, number++) {
-		const part = await readManifestPart(env, prefix, number).catch((error: unknown) => {
+	for (let reads = 0; number <= parts && reads < most; reads++, number++) {
+		const part = await readManifestPart(env, prefix, number, run.partNames).catch((error: unknown) => {
 			if (error instanceof ManifestDamagedError) return null;
 			throw error;
 		});
@@ -89,7 +90,7 @@ export async function mergeStep(
 				env,
 				"UPDATE backups SET objects_cursor = ? WHERE id = ? AND objects_status = 'copying' AND objects_cursor = ?",
 				JSON.stringify({ ...run, oddSizes }),
-				backupId,
+				held.backupId,
 				JSON.stringify(run),
 			);
 			if (!saved) throw new Error("The copy changed while its list was being made again");
@@ -97,7 +98,7 @@ export async function mergeStep(
 		}
 		const { unread, ...kept } = left;
 		const written: BackupObjectsManifestPart = { ...kept, objects: [...kept.objects, ...(unread as never[])] };
-		await putManifestFile(env, backupObjectsManifestPartKey(prefix, number), written);
+		await putManifestPart(env, held, number, written);
 		next = addPart(next, kept, exact);
 		next = { ...next, failed: next.failed + unread.length };
 		inexact ||= !exact && kept.missing.length > 0;

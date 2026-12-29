@@ -1,10 +1,9 @@
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import { createLogger } from "@/lib/logger.mjs";
-import { getStorage } from "@/lib/storage";
-import { isActiveStoreAway } from "@/lib/storage/config-utils";
-import type { BackupObjectsDeleteMessage, BackupObjectsEstimate, BackupObjectsMessage } from "./objects-types";
-import { backupObjectsPrefix, estimateBackupObjectBytes, initialCopyRun, OBJECTS_DELETE_BATCH } from "./objects-utils";
+import type { BackupObjectsEstimate, BackupObjectsMessage } from "./objects-types";
+import { backupObjectsPrefix, estimateBackupObjectBytes, initialCopyRun } from "./objects-utils";
+import { processFolderDelete } from "./backup-delete";
 import { processCopy } from "./objects-copy";
 import { processRestore } from "./objects-restore";
 import { beforeBodyColumn, BODY_KEY_COLUMN, changed, enqueue, seconds } from "./objects-store";
@@ -144,41 +143,8 @@ export async function startPendingBackupObjectsCopies(env: CloudflareEnv, now: D
 	return started;
 }
 
-/** While the Backups store is out of reach a delete looks again every hour, for a week at most. */
-const DELETE_WAIT_SECONDS = 60 * 60;
-const MAX_DELETE_WAITS = 7 * 24;
-
-/**
- * Deletes a backup's object copies a thousand at a time from every store the Backups class may hold them in (the
- * active one, the previous one while a move is pending, and the default), re-queueing itself until none is left. An
- * active store that is out of reach would be left out silently, so the message comes back later instead.
- */
-async function processDelete(env: CloudflareEnv, message: BackupObjectsDeleteMessage): Promise<void> {
-	const storage = await getStorage(env);
-	const waits = message.tries ?? 0;
-	if (isActiveStoreAway(storage.config, "backups")) {
-		if (waits < MAX_DELETE_WAITS) await enqueue(env, { ...message, tries: waits + 1 }, DELETE_WAIT_SECONDS);
-		else log.error("backup.objects_delete_given_up", { prefix: message.prefix });
-		return;
-	}
-	let more = false;
-	for (const store of storage.deleteTargets("backups")) {
-		if (!store.bucket.list) continue;
-		const listed = await store.bucket.list({ prefix: message.prefix, limit: OBJECTS_DELETE_BATCH });
-		const keys = listed.objects.map((object) => object.key);
-		if (keys.length) await store.bucket.delete(keys);
-		more ||= listed.truncated;
-	}
-	if (more) await enqueue(env, message);
-}
-
-/** Queues the removal of a deleted backup's object copies; the backup row itself is already gone. */
-export async function queueBackupObjectsDelete(env: CloudflareEnv, prefix: string | null): Promise<void> {
-	if (prefix) await enqueue(env, { kind: "backup.objects.delete", prefix });
-}
-
 export async function processBackupObjectsMessage(env: CloudflareEnv, message: BackupObjectsMessage): Promise<void> {
 	if (message.kind === "backup.objects.copy") await processCopy(env, message);
 	else if (message.kind === "backup.objects.restore") await processRestore(env, message);
-	else await processDelete(env, message);
+	else await processFolderDelete(env, message);
 }

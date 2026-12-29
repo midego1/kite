@@ -9,13 +9,13 @@ import type { BackupObjectsCopyRun, BackupObjectsSearch } from "./objects-types"
 import {
 	addPart,
 	AGAIN_PARTS_PER_MESSAGE,
+	atOnce,
 	backupObjectCopyKey,
-	backupObjectsManifestPartKey,
 	isRestorableKey,
 	moveCopyRun,
 	OBJECTS_BATCH_SIZE,
 } from "./objects-utils";
-import { putManifestFile, readManifestPart } from "./objects-store";
+import { putManifestPart, readManifestPart, type HeldCopy } from "./objects-store";
 
 const log = createLogger("backups");
 
@@ -38,7 +38,7 @@ export class EmptyPagesError extends Error {
 }
 
 /** The next page that has files, or the last one. A store may answer an empty page before the end. */
-async function nextPage(bucket: KiteBucket, prefix: string, after: string | undefined, cursor?: string) {
+export async function nextPage(bucket: KiteBucket, prefix: string, after?: string, cursor?: string) {
 	let page = await bucket.list!({
 		prefix,
 		limit: LISTED_AT_ONCE,
@@ -55,17 +55,19 @@ async function nextPage(bucket: KiteBucket, prefix: string, after: string | unde
 /** Collects files that have a copy in the folder and are not named by the database. */
 async function listStep(
 	env: CloudflareEnv,
-	search: BackupObjectsSearch,
+	run: BackupObjectsCopyRun,
 	stores: string[],
 	prefix: string,
 ): Promise<BackupObjectsSearch> {
 	const storage = await getStorage(env);
+	const search = run.search!;
+	const most = atOnce(run, LISTS_PER_MESSAGE);
 	const folder = backupObjectCopyKey(prefix, "");
 	const keys = [...search.keys];
 	const left = [...stores];
 	let { after, cursor } = search;
 	try {
-		for (let lists = 0; left.length && keys.length < KEYS_AT_ONCE && lists < LISTS_PER_MESSAGE; lists++) {
+		for (let lists = 0; left.length && keys.length < KEYS_AT_ONCE && lists < most; lists++) {
 			const store = storage.store(left[0]!);
 			if (!store?.bucket.list) throw new StorageOutOfReachError();
 			const page = await nextPage(store.bucket, folder, after, cursor);
@@ -85,16 +87,14 @@ async function listStep(
 }
 
 /** Leaves out the files that a part names. A part that cannot be read stops the search: it might name them all. */
-async function lookupStep(
-	env: CloudflareEnv,
-	search: BackupObjectsSearch,
-	parts: number,
-	prefix: string,
-): Promise<BackupObjectsSearch> {
+async function lookupStep(env: CloudflareEnv, run: BackupObjectsCopyRun, prefix: string): Promise<BackupObjectsSearch> {
+	const search = run.search!;
+	const parts = run.part - 1;
+	const most = atOnce(run, AGAIN_PARTS_PER_MESSAGE);
 	const keys = new Set(search.keys);
 	let part = search.part!;
-	for (let reads = 0; part <= parts && keys.size && reads < AGAIN_PARTS_PER_MESSAGE; reads++, part++) {
-		const read = await readManifestPart(env, prefix, part);
+	for (let reads = 0; part <= parts && keys.size && reads < most; reads++, part++) {
+		const read = await readManifestPart(env, prefix, part, run.partNames);
 		const named = [...read.objects, ...read.unread].map(keyOf);
 		for (const key of [...named, ...read.missing, ...read.failed, ...(read.kept ?? [])]) keys.delete(key as string);
 	}
@@ -102,17 +102,16 @@ async function lookupStep(
 }
 
 /** Checks some of the copies nothing names, and names them in a part of their own. */
-async function settleStep(
-	env: CloudflareEnv,
-	run: BackupObjectsCopyRun,
-	prefix: string,
-	ledger: Ledger,
-): Promise<BackupObjectsCopyRun> {
+async function settleStep(env: CloudflareEnv, held: HeldCopy & { ledger: Ledger }): Promise<BackupObjectsCopyRun> {
+	const { run, prefix, ledger } = held;
 	const search = run.search!;
 	const batch = search.keys.slice(0, OBJECTS_BATCH_SIZE);
 	const items = batch.map((key) => ({ id: key, key }));
-	const { part, handled } = await copyBatch(env, prefix, items, ledger, { found: new Set(batch) });
-	await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part);
+	const { part, handled } = await copyBatch(env, prefix, items, ledger, {
+		found: new Set(batch),
+		most: atOnce(run, batch.length),
+	});
+	await putManifestPart(env, held, run.part, part);
 	const keys = search.keys.filter((key) => !handled.has(key));
 	const next = addPart(run, part);
 	// These counted as failed while nothing named them; what cannot be used still does, now by name.
@@ -133,19 +132,18 @@ async function settleStep(
  */
 export async function searchStep(
 	env: CloudflareEnv,
-	run: BackupObjectsCopyRun,
-	prefix: string,
-	ledger: Ledger,
+	held: HeldCopy & { ledger: Ledger },
 ): Promise<{ next: BackupObjectsCopyRun; done: boolean }> {
+	const { run, prefix } = held;
 	const { config, readChain } = await getStorage(env);
 	if (config.unread || unusableTargets(config, "backups").length) throw new StorageOutOfReachError();
 	const search = run.search!;
 	const stores = search.stores ?? readChain("backups").map((store) => store.id);
 	const parts = run.part - 1;
 	let next: BackupObjectsCopyRun;
-	if (search.part === undefined) next = { ...run, search: await listStep(env, search, stores, prefix) };
-	else if (search.part <= parts) next = { ...run, search: await lookupStep(env, search, parts, prefix) };
-	else next = await settleStep(env, run, prefix, ledger);
+	if (search.part === undefined) next = { ...run, search: await listStep(env, run, stores, prefix) };
+	else if (search.part <= parts) next = { ...run, search: await lookupStep(env, run, prefix) };
+	else next = await settleStep(env, held);
 	next = moveCopyRun(next, run.step + 1);
 	const { stores: left, keys } = next.search!;
 	if (left?.length || keys.length) return { next, done: false };

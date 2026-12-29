@@ -12,8 +12,8 @@ import type {
 import {
 	advanceCopyRun,
 	AGAIN_PARTS_PER_MESSAGE,
+	atOnce,
 	backupObjectsManifestKey,
-	backupObjectsManifestPartKey,
 	backupObjectsPrefix,
 	COPY_LIST_ERROR,
 	COPY_STEP_ERROR,
@@ -29,6 +29,7 @@ import {
 	isListUnfinished,
 	isTryingAgain,
 	joinParts,
+	leftBehind,
 	lostFiles,
 	manifestParts,
 	MAX_COPY_WAITS,
@@ -43,22 +44,27 @@ import {
 	startRebuild,
 } from "./objects-utils";
 import {
+	assertClaim,
 	assertNoDatabaseRestore,
 	beforeBodyColumn,
 	BODY_KEY_COLUMN,
 	changed,
 	claimStep,
+	ClaimLostError,
 	enqueue,
 	loadBackup,
 	ManifestDamagedError,
 	ManifestWriteError,
 	putManifestFile,
+	putManifestPart,
 	readManifest,
 	readManifestPart,
 	seconds,
 	type Backup,
+	type HeldCopy,
 } from "./objects-store";
 import { copyBatch, type Ledger } from "./objects-files";
+import { queueLateFilesDelete } from "./backup-delete";
 import { mergeStep } from "./objects-rebuild";
 import { EmptyPagesError, searchStep } from "./objects-search";
 
@@ -89,21 +95,20 @@ async function readPage(
 	return { items: results, exhausted: results.length < OBJECTS_BATCH_SIZE };
 }
 
+/** The step this delivery holds, with what it finds out about the copies. */
+type Held = HeldCopy & { ledger: Ledger };
+
 type Progress = { next: BackupObjectsCopyRun; done: boolean; delaySeconds?: number; error?: string };
 
 /** One batch of the walk through the database. */
-async function walkStep(
-	env: CloudflareEnv,
-	run: BackupObjectsCopyRun,
-	prefix: string,
-	ledger: Ledger,
-	fresh: boolean,
-): Promise<Progress> {
+async function walkStep(env: CloudflareEnv, held: Held, fresh: boolean): Promise<Progress> {
+	const { run, prefix, ledger } = held;
 	if (run.rebuild) ledger.oddSizes ??= {};
 	const page = await readPage(env, run);
-	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger);
-	if (namesFiles(part))
-		await putManifestFile(env, backupObjectsManifestPartKey(prefix, run.part), part, { neverWritten: fresh });
+	const { part, lastId, rest } = await copyBatch(env, prefix, page.items, ledger, {
+		most: atOnce(run, page.items.length),
+	});
+	if (namesFiles(part)) await putManifestPart(env, held, run.part, part, { neverWritten: fresh });
 	const { next, done } = advanceCopyRun(run, { lastId, exhausted: page.exhausted && !rest.length, part });
 	if (!done || !run.rebuild) return { next, done };
 	return { next: { ...next, rebuild: { ...run.rebuild, walked: true } }, done: false };
@@ -115,20 +120,17 @@ async function walkStep(
  * backup keeps its files in it. When the manifest turns out to be damaged, it is made again (`startRebuild`), once
  * for each time it was asked to try.
  */
-async function againStep(
-	env: CloudflareEnv,
-	run: BackupObjectsCopyRun,
-	prefix: string,
-	ledger: Ledger,
-): Promise<Progress> {
+async function againStep(env: CloudflareEnv, held: Held): Promise<Progress> {
+	const { run, prefix, ledger } = held;
+	const most = atOnce(run, AGAIN_PARTS_PER_MESSAGE);
 	let again = run.again!;
 	const parts = run.part - 1;
 	const rebuild = (): Progress => {
 		log.warn("backup.manifest_damaged", { prefix, part: again.part });
 		return { next: moveCopyRun(startRebuild(run), run.step + 1), done: false };
 	};
-	for (let reads = 0; again.part <= parts && reads < AGAIN_PARTS_PER_MESSAGE; reads++) {
-		const read = await readManifestPart(env, prefix, again.part).catch((error: unknown) => {
+	for (let reads = 0; again.part <= parts && reads < most; reads++) {
+		const read = await readManifestPart(env, prefix, again.part, run.partNames).catch((error: unknown) => {
 			if (error instanceof ManifestDamagedError) return null;
 			throw error;
 		});
@@ -157,13 +159,14 @@ async function againStep(
 		} = await copyBatch(env, prefix, items, ledger, {
 			found: new Set(kept),
 			sizes: new Map(part.objects.map(({ key, size }) => [key, size])),
+			most: atOnce(run, items.length),
 		});
 		const next = joinParts(
 			filterPart(part, (key) => !handled.has(key)),
 			copied,
 		);
 		const written = { ...next, objects: [...next.objects, ...(unread as typeof next.objects)] };
-		await putManifestFile(env, backupObjectsManifestPartKey(prefix, again.part), written);
+		await putManifestPart(env, held, again.part, written);
 		again = rest.length ? { ...again, looked: [...looked, ...handled] } : countAgainPart(again, next);
 		break;
 	}
@@ -180,15 +183,9 @@ function afterPass({ next, done }: Progress): Progress {
 	return { next: { ...next, again }, done: false, delaySeconds: COPY_AGAIN_DELAYS_SECONDS[again.tries - 1] };
 }
 
-async function searchNextStep(
-	env: CloudflareEnv,
-	backup: Backup,
-	run: BackupObjectsCopyRun,
-	ledger: Ledger,
-	prefix: string,
-): Promise<Progress> {
-	const searched = await searchStep(env, run, prefix, ledger);
-	if (searched.done) await writeManifest(env, backup, searched.next, false);
+async function searchNextStep(env: CloudflareEnv, backup: Backup, held: Held): Promise<Progress> {
+	const searched = await searchStep(env, held);
+	if (searched.done) await writeManifest(env, backup, held, searched.next, false);
 	return afterPass(searched);
 }
 
@@ -198,42 +195,43 @@ async function nextStep(
 	run: BackupObjectsCopyRun,
 	ledger: Ledger,
 ): Promise<Progress> {
-	const prefix = backup.objectsPrefix!;
+	const held: Held = { backupId: backup.id, prefix: backup.objectsPrefix!, run, ledger };
 	// Every step of a first copy so far ran once and wrote what it did, this one included.
 	const fresh = run.freshAt === run.step && !parseObjectsRun(backup.objectsCursor)?.leaseUntil;
 	if (run.searchUnfinished && !run.again && !run.rebuild?.walked)
 		return { next: moveCopyRun(run, run.step + 1), done: true };
-	if (run.search && !run.searchUnfinished) return searchNextStep(env, backup, run, ledger, prefix);
+	if (run.search && !run.searchUnfinished) return searchNextStep(env, backup, held);
 	if (run.again || run.rebuild?.walked) {
 		// Its place would be taken by the default store, which may hold an older version of a part.
 		if (isActiveStoreAway((await getStorage(env)).config, "backups")) throw new StorageOutOfReachError();
 	}
 	const progress = await (run.again
-		? againStep(env, run, prefix, ledger)
+		? againStep(env, held)
 		: run.rebuild?.walked
-			? mergeStep(env, backup.id, run, prefix, ledger)
-			: walkStep(env, run, prefix, ledger, fresh));
+			? mergeStep(env, held)
+			: walkStep(env, held, fresh));
 	// The list is made again and usable; `again` stays, for an older release that knows of no search.
 	const after =
 		progress.next.search && !progress.next.searchUnfinished ? { ...progress, done: false } : afterPass(progress);
 	// Also before a wait, so a copy that never gets to try again can still be restored from.
-	if (progress.done) await writeManifest(env, backup, after.next, fresh && !run.again);
+	if (progress.done) await writeManifest(env, backup, held, after.next, fresh && !run.again);
 	return after;
 }
 
 /**
  * A step that cannot read or write what it needs is tried again after a while, a few times: a storage that refuses
- * every write must not keep the copy going for ever.
+ * every write must not keep the copy going for ever. Null when the step is another delivery's by now.
  */
 async function nextStepOrWait(
 	env: CloudflareEnv,
 	backup: Backup,
 	run: BackupObjectsCopyRun,
 	ledger: Ledger,
-): Promise<Progress> {
+): Promise<Progress | null> {
 	try {
 		return await nextStep(env, backup, run, ledger);
 	} catch (error) {
+		if (error instanceof ClaimLostError) return null;
 		const waits = run.waits ?? 0;
 		log.warn("backup.objects_step_failed", { backupId: backup.id, waits, error });
 		const current =
@@ -261,12 +259,15 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	if (!run) return false;
 	// A copy of the sizes: they are added to, and `run` must stay as it was read for `saveCopy` to find it.
 	const oddSizes = run.oddSizes && { ...run.oddSizes };
-	const ledger: Ledger = { refused: run.refused, refusedFrom: run.refusedFrom, oddSizes };
-	const { next: after, done, delaySeconds, error } = await nextStepOrWait(env, backup, run, ledger);
+	const { refused, refusedFrom, partNames } = run;
+	const ledger: Ledger = { refused, refusedFrom, oddSizes, partNames };
+	const progress = await nextStepOrWait(env, backup, run, ledger);
+	if (!progress) return loseStep(env, backup);
+	const { next: after, done, delaySeconds, error } = progress;
 	const next = { ...after, ...ledger };
 	const status = error ? "failed" : done ? "completed" : "copying";
 	const saved = await saveCopy(env, backup, JSON.stringify(run), next, status, { error });
-	if (!saved) return false;
+	if (!saved) return loseStep(env, backup);
 	if (!done) await enqueue(env, { kind: "backup.objects.copy", backupId: backup.id, step: next.step }, delaySeconds);
 	else if (error) log.error("backup.objects_given_up", { backupId: backup.id });
 	else if (next.missing || next.failed)
@@ -280,9 +281,17 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	return done;
 }
 
+/** What a delivery leaves that finds its step taken over: nothing but files a deleted backup would not have any more. */
+async function loseStep(env: CloudflareEnv, backup: Backup): Promise<false> {
+	log.warn("backup.objects_step_lost", { backupId: backup.id });
+	await queueLateFilesDelete(env, backup);
+	return false;
+}
+
 async function writeManifest(
 	env: CloudflareEnv,
 	backup: Backup,
+	held: Held,
 	run: BackupObjectsCopyRun,
 	neverWritten: boolean,
 ): Promise<void> {
@@ -300,7 +309,8 @@ async function writeManifest(
 		unreachable: run.unreachable ?? 0,
 		...(isExactCopy(run) ? { exact: true as const } : {}),
 	};
-	await putManifestFile(env, backupObjectsManifestKey(backup.objectsPrefix!), manifest, { neverWritten });
+	await assertClaim(env, backup.id, held.run);
+	await putManifestFile(env, backupObjectsManifestKey(held.prefix), manifest, { neverWritten });
 }
 
 /**
@@ -351,7 +361,7 @@ async function retryRun(env: CloudflareEnv, backup: Backup): Promise<BackupObjec
 	const step = (run?.step ?? 0) + 1;
 	// A failed delivery of an earlier try may have written its part, so this is no first copy any more.
 	if (backup.objectsStatus === "failed")
-		return run?.run === "copy" ? { ...moveCopyRun(run, step), freshAt: undefined } : initialCopyRun(step);
+		return run?.run === "copy" ? { ...moveCopyRun(leftBehind(run), step), freshAt: undefined } : initialCopyRun(step);
 	const marks = copyMark(run);
 	if (backup.objectsStatus !== "completed" || !hasOpenFiles(backup, marks)) return null;
 	const { exact = false, unsettled: _unsettled, listDamaged, ...mark } = marks;
@@ -402,7 +412,7 @@ export async function stopTryingAgain(env: CloudflareEnv, backupId: string): Pro
 	if (!backup || !isTryingAgain(backup)) return;
 	const run = parseObjectsRun(backup.objectsCursor) as BackupObjectsCopyRun;
 	if (run.leaseUntil && run.leaseUntil > Date.now()) return;
-	const stopped = { ...moveCopyRun(run, run.step + 1), again: undefined };
+	const stopped = { ...moveCopyRun(leftBehind(run), run.step + 1), again: undefined };
 	const next = run.search ? endSearch(stopped) : stopped;
 	await saveCopy(env, backup, backup.objectsCursor ?? "", next, "completed");
 }

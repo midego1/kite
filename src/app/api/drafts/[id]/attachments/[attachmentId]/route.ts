@@ -1,16 +1,31 @@
 import { NextResponse } from "next/server";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { deleteMessageAttachment, listMessageAttachments } from "@/lib/email/attachments";
+import { loadMessageBodies } from "@/lib/email/bodies";
+import { derivedTextBody, htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import { withoutRemovedPictures } from "@/lib/email/inline-picture-utils";
 import { userOwnsDraft } from "../../../utils";
 
 type DraftAttachmentRouteParams = {
 	params: Promise<{ id: string; attachmentId: string }>;
 };
+
+/** The row columns to update after a picture is taken out of an offloaded body. */
+function offloadedUpdate(kept: string, ownText: string | null, storedText: string | null) {
+	const encoder = new TextEncoder();
+	const derivedText = derivedTextBody(kept);
+	// A second try after the row was updated and the object write failed still sees the derived text in the row.
+	const derived = ownText === null || storedText === derivedText;
+	const textBody = derived ? derivedText : (ownText ?? storedText ?? "");
+	const bodySize = (derived ? 0 : encoder.encode(textBody).byteLength) + encoder.encode(kept).byteLength;
+	return derived
+		? sql`${sql.identifier("text_body")} = ${textBody}, ${sql.identifier("body_size")} = ${bodySize}`
+		: sql`${sql.identifier("body_size")} = ${bodySize}`;
+}
 
 /**
  * Takes the pictures of a file that is going, or gone, out of the stored HTML. The composer does so too and saves, but
@@ -21,6 +36,52 @@ async function dropPicturesOf(env: CloudflareEnv, draftId: string, removed: { id
 	const others = (await listMessageAttachments(env, draftId)).filter((file) => file.id !== removed.id);
 	const db = getDb(env);
 	const drafted = eq(messages.id, draftId);
+	const [stored] = await db
+		.select({ html: messages.htmlBody, text: messages.textBody })
+		.from(messages)
+		.where(drafted)
+		.limit(1);
+	if (!stored) return;
+	if (stored.html === null) {
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			const [current] = await db
+				.select({ text: messages.textBody })
+				.from(messages)
+				.where(and(drafted, eq(messages.status, "draft"), isNull(messages.htmlBody)))
+				.limit(1);
+			if (!current) return;
+			// A large imported draft keeps its HTML in the Mail store; the row stays without one, as it was.
+			const [draft] = await loadMessageBodies(env, [{ id: draftId, htmlBody: null, textBody: current.text }], {
+				strict: true,
+			});
+			if (!draft.htmlBody) return;
+			const kept = withoutRemovedPictures(draft.htmlBody, removed, others);
+			// Only while the row still stands outside the database with the text that was read: a save that came in
+			// meanwhile is newer. The row update comes first so a failed update leaves the stored HTML as it was for a
+			// second try.
+			const changed = await db.run(sql`
+				update ${messages}
+				set ${offloadedUpdate(kept, draft.textBody, current.text)}
+				where ${and(
+					eq(messages.id, draftId),
+					isNull(messages.htmlBody),
+					eq(messages.status, "draft"),
+					sql`${messages.textBody} is ${current.text}`,
+				)}
+				returning ${sql.identifier("id")}
+			`);
+			if (!changed.results.length) continue;
+			// Not every store has a conditional put (S3Bucket has no `onlyIf`), so the object write stays unconditional;
+			// the row update above still applies only while the row is offloaded.
+			if (kept !== draft.htmlBody)
+				await env.BUCKET.put(htmlBodyObjectKey(draftId), kept, {
+					httpMetadata: { contentType: "text/html; charset=utf-8" },
+				});
+			return;
+		}
+		throw new Error("The draft kept changing while a picture was taken out of it");
+	}
+	if (!stored.html) return;
 	// Only over the HTML that was read: a save that comes in meanwhile is newer, so that one is read and cleaned.
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const [draft] = await db.select({ html: messages.htmlBody }).from(messages).where(drafted).limit(1);

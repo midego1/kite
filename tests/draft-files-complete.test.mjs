@@ -34,6 +34,7 @@ await build({
 			export { foundOrGone } from "./src/lib/storage/out-of-reach.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
+			export { derivedTextBody } from "./src/lib/email/bodies-utils.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "draft-files-entry.ts",
@@ -1050,6 +1051,32 @@ for (const beside of [false, true])
 		});
 	}
 
+for (const reference of UNFOLLOWED)
+	test(`a picture another picture of the same file already names stays after undo: ${reference}`, async (t) => {
+		const { create, upload, stored, htmlOf, save, webSend } = await pictureDrafts(t);
+		const attach = async (name, cid) => ({
+			blobId: await upload(name, "image/png", name),
+			type: "image/png",
+			name,
+			cid,
+			disposition: "inline",
+		});
+		const followed = '<p>Room</p><img src="cid:plan@x">';
+		const written = `${followed}<img src="${reference}">`;
+		const result = await create({
+			htmlBody: [{ partId: "t", type: "text/html" }],
+			bodyValues: { t: { value: written } },
+			attachments: [await attach("p.png", "plan@x")],
+		});
+		const id = stored(result).id;
+
+		await save(id, followed);
+		assert.equal(htmlOf(id), followed);
+		await save(id, written);
+		assert.equal(htmlOf(id), written);
+		assert.equal((await webSend(id, written)).html, written);
+	});
+
 test("a late save after a removal drops the picture once every file left is named", async (t) => {
 	const { create, upload, stored, htmlOf, removeFile, save, webSend, sent } = await pictureDrafts(t);
 	const attach = async (name, cid) => ({ blobId: await upload(name, "image/png", name), type: "image/png", name, cid });
@@ -1160,6 +1187,293 @@ test("a draft that keeps changing keeps the file, so that removing it again can 
 
 	await assert.rejects(removeFile(id, "plan.png"));
 	assert.deepEqual([htmlOf(id), "plan.png" in files(id)], ['<p>3</p><img src="cid:plan@x">', true]);
+});
+
+test("a removed file takes its picture out of a draft whose text stands in the Mail store", async (t) => {
+	const { database, bucket, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
+	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
+	const key = `bodies/${id}.html`;
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ?, text_body = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, app.derivedTextBody(written), id);
+
+	await removeFile(id, "plan.png");
+	assert.equal(await (await bucket.get(key)).text(), kept);
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	// The derived text follows the HTML it was made from, and the size counts the HTML alone.
+	assert.deepEqual([after.text, after.size], [app.derivedTextBody(kept), bytes(kept).byteLength]);
+});
+
+test("a removed file leaves an offloaded draft's own text alone, and its size counts both bodies", async (t) => {
+	const { database, bucket, create, upload, stored, files, removeFile } = await pictureDrafts(t);
+	const written = '<p>Plan</p><img src="cid:plan@x">';
+	const kept = "<p>Plan</p>";
+	const result = await create({
+		textBody: [{ partId: "plain", type: "text/plain" }],
+		htmlBody: [{ partId: "html", type: "text/html" }],
+		bodyValues: { plain: { value: "Plan text" }, html: { value: written } },
+		attachments: [
+			{
+				blobId: await upload("png", "image/png", "plan.png"),
+				type: "image/png",
+				name: "plan.png",
+				cid: "plan@x",
+			},
+		],
+	});
+	const { id } = stored(result);
+	const key = `bodies/${id}.html`;
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = 9 WHERE id = ?")
+		.run(key, id);
+
+	await removeFile(id, "plan.png");
+	assert.equal(await (await bucket.get(key)).text(), kept);
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	assert.deepEqual([after.text, after.size], ["Plan text", bytes("Plan text").byteLength + bytes(kept).byteLength]);
+});
+
+test("a removal whose row update fails repairs the row on the second try", async (t) => {
+	const { database, env, bucket, original, files, removeFile } = await pictureDrafts(t);
+	const id = await original();
+	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
+	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
+	const key = `bodies/${id}.html`;
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ?, text_body = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, app.derivedTextBody(written), id);
+	const prepare = env.DB.prepare.bind(env.DB);
+	let failed = false;
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!failed && /update "messages"\s+set\s+"text_body" = \?, "body_size" = \?/.test(statement)) {
+			failed = true;
+			throw new Error("D1_ERROR: secret detail");
+		}
+		return prepare(statement);
+	});
+
+	await assert.rejects(removeFile(id, "plan.png"));
+	assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, written, true]);
+	const row = database.db.prepare("SELECT body_size AS size, text_body AS text FROM messages WHERE id = ?").get(id);
+	assert.deepEqual([row.text, row.size], [app.derivedTextBody(written), bytes(written).byteLength]);
+
+	await removeFile(id, "plan.png");
+	const after = database.db
+		.prepare(
+			"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+		)
+		.get(id);
+	assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+	assert.deepEqual([after.text, after.size], [app.derivedTextBody(kept), bytes(kept).byteLength]);
+});
+
+/** A draft whose HTML stands in the Mail store, with its derived text or the person's own text. */
+async function offloadedDraft(t, ownText = null) {
+	const base = await pictureDrafts(t);
+	const { database, bucket, create, upload, stored, original } = base;
+	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
+	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
+	let id;
+	if (ownText === null) id = await original();
+	else {
+		const result = await create({
+			textBody: [{ partId: "plain", type: "text/plain" }],
+			htmlBody: [{ partId: "html", type: "text/html" }],
+			bodyValues: { plain: { value: ownText }, html: { value: written } },
+			attachments: [
+				{
+					blobId: await upload("png", "image/png", "plan.png"),
+					type: "image/png",
+					name: "plan.png",
+					cid: "plan@x",
+				},
+			],
+		});
+		id = stored(result).id;
+	}
+	const key = `bodies/${id}.html`;
+	const text = ownText ?? app.derivedTextBody(written);
+	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+	database.db
+		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ?, text_body = ? WHERE id = ?")
+		.run(key, bytes(written).byteLength, text, id);
+	return { ...base, id, key, written, kept };
+}
+
+test("a draft deleted while its offloaded picture is taken out leaves no object behind", async (t) => {
+	const { id, key, bucket, database, env, files, request } = await offloadedDraft(t);
+	const attachmentId = files(id)["plan.png"].id;
+	const get = bucket.get.bind(bucket);
+	let deleted = false;
+	t.mock.method(env.BUCKET, "get", async (objectKey, ...rest) => {
+		const object = await get(objectKey, ...rest);
+		if (!deleted && objectKey === key) {
+			deleted = true;
+			const text = await object.text();
+			database.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+			await bucket.delete(key);
+			return { text: async () => text };
+		}
+		return object;
+	});
+
+	const answer = await request(
+		app.draftFileRoute,
+		"DELETE",
+		id,
+		undefined,
+		`/api/drafts/${id}/attachments/${attachmentId}`,
+		{
+			id,
+			attachmentId,
+		},
+	);
+	assert.deepEqual([deleted, answer.status, await bucket.get(key)], [true, 404, null]);
+});
+
+test("a save without HTML while an offloaded picture is taken out keeps the newer text", async (t) => {
+	const { id, key, bucket, database, env, files, removeFile } = await offloadedDraft(t);
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saved = false;
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!saved && /update "messages"\s+set\s+"text_body" = \?, "body_size" = \?/.test(statement)) {
+			saved = true;
+			database.db.prepare("UPDATE messages SET text_body = ? WHERE id = ?").run("NEWER TEXT", id);
+		}
+		return prepare(statement);
+	});
+
+	await removeFile(id, "plan.png");
+	assert.equal(saved, true);
+	assert.equal(await (await bucket.get(key)).text(), '<p>Plan</p><img src="cid:orphan@gone">');
+	const after = database.db.prepare("SELECT body_size AS size, text_body AS text FROM messages WHERE id = ?").get(id);
+	assert.deepEqual(
+		[after.text, after.size, "plan.png" in files(id)],
+		["NEWER TEXT", bytes("NEWER TEXT").byteLength + bytes('<p>Plan</p><img src="cid:orphan@gone">').byteLength, false],
+	);
+});
+
+test("a save with HTML while an offloaded picture is taken out leaves the row and object alone", async (t) => {
+	const { id, key, bucket, database, env, removeFile, written } = await offloadedDraft(t);
+	const savedHtml = "<p>Saved</p>";
+	const prepare = env.DB.prepare.bind(env.DB);
+	let saved = false;
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!saved && /update "messages"\s+set\s+"text_body" = \?, "body_size" = \?/.test(statement)) {
+			saved = true;
+			database.db
+				.prepare("UPDATE messages SET html_body = ?, text_body = ? WHERE id = ?")
+				.run(savedHtml, "Saved text", id);
+		}
+		return prepare(statement);
+	});
+
+	await removeFile(id, "plan.png");
+	assert.equal(saved, true);
+	const after = database.db.prepare("SELECT html_body AS html, text_body AS text FROM messages WHERE id = ?").get(id);
+	assert.deepEqual([after.html, after.text, await (await bucket.get(key)).text()], [savedHtml, "Saved text", written]);
+});
+
+test("an object write failure while taking out an offloaded picture is repaired by removing the file again", async (t) => {
+	await t.test("with derived text", async (t) => {
+		const { id, key, bucket, database, env, files, removeFile, kept, written } = await offloadedDraft(t);
+		const put = bucket.put.bind(bucket);
+		let failed = false;
+		t.mock.method(env.BUCKET, "put", async (objectKey, ...rest) => {
+			if (!failed && objectKey === key) {
+				failed = true;
+				throw new Error("storage is down");
+			}
+			return put(objectKey, ...rest);
+		});
+
+		await assert.rejects(removeFile(id, "plan.png"));
+		assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, written, true]);
+
+		await removeFile(id, "plan.png");
+		const after = database.db
+			.prepare(
+				"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+			)
+			.get(id);
+		assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+		assert.deepEqual(
+			[await (await bucket.get(key)).text(), after.text, after.size],
+			[kept, app.derivedTextBody(kept), bytes(kept).byteLength],
+		);
+	});
+	await t.test("with own text left out of the update", async (t) => {
+		const { id, key, bucket, database, env, files, removeFile, kept, written } = await offloadedDraft(
+			t,
+			"Old own text",
+		);
+		database.db.exec(
+			"CREATE TRIGGER no_own_text_write BEFORE UPDATE OF text_body ON messages BEGIN SELECT RAISE(ABORT, 'text_body written'); END",
+		);
+		const put = bucket.put.bind(bucket);
+		let failed = false;
+		t.mock.method(env.BUCKET, "put", async (objectKey, ...rest) => {
+			if (!failed && objectKey === key) {
+				failed = true;
+				throw new Error("storage is down");
+			}
+			return put(objectKey, ...rest);
+		});
+
+		await assert.rejects(removeFile(id, "plan.png"));
+		assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, written, true]);
+
+		await removeFile(id, "plan.png");
+		const after = database.db
+			.prepare(
+				"SELECT html_body AS html, html_body_key AS key, body_size AS size, text_body AS text FROM messages WHERE id = ?",
+			)
+			.get(id);
+		assert.deepEqual([after.html, after.key, "plan.png" in files(id)], [null, key, false]);
+		assert.deepEqual(
+			[await (await bucket.get(key)).text(), after.text, after.size],
+			[kept, "Old own text", bytes("Old own text").byteLength + bytes(kept).byteLength],
+		);
+	});
+});
+
+test("a draft sent while its offloaded picture is taken out keeps its text and stored text", async (t) => {
+	const { id, key, bucket, database, env, removeFile, written } = await offloadedDraft(t);
+	const initial = database.db.prepare("SELECT body_size AS size, text_body AS text FROM messages WHERE id = ?").get(id);
+	const prepare = env.DB.prepare.bind(env.DB);
+	let sent = false;
+	t.mock.method(env.DB, "prepare", (statement) => {
+		if (!sent && /update "messages"\s+set\s+"text_body" = \?, "body_size" = \?/.test(statement)) {
+			sent = true;
+			database.db.prepare("UPDATE messages SET status = 'sent' WHERE id = ?").run(id);
+		}
+		return prepare(statement);
+	});
+
+	await removeFile(id, "plan.png");
+	assert.equal(sent, true);
+	const after = database.db
+		.prepare("SELECT status, body_size AS size, text_body AS text FROM messages WHERE id = ?")
+		.get(id);
+	assert.deepEqual(
+		[after.status, after.text, after.size, await (await bucket.get(key)).text()],
+		["sent", initial.text, initial.size, written],
+	);
 });
 
 test("a send that cannot read the stored text answers as out of reach and sends nothing", async (t) => {

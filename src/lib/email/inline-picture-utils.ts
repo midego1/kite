@@ -96,23 +96,45 @@ export function hasUnnamedFile(html: string, files: Pick<AttachmentContent, "con
 	return named.size < files.length;
 }
 
+/** A file's Content-ID or file name in the loose spelling a new reference may use for it. */
+function looseFileNames(files: Pick<AttachmentContent, "contentId" | "filename">[]): Set<string> {
+	const names = new Set<string>();
+	for (const file of files) {
+		const id = fileContentId(file);
+		if (id) names.add(looseId(id));
+		const filename = file.filename.trim();
+		if (filename) names.add(filename.toLowerCase());
+	}
+	return names;
+}
+
+/** One reading of a reference, without angle brackets or letter case. */
+function looseId(value: string): string {
+	return value.trim().replace(/^<|>$/g, "").trim().toLowerCase();
+}
+
 /**
  * The HTML without the pictures that are new with it and have no file: `stored`, the draft as it is stored, did not name
  * them and no file of the message answers them. Such a picture was removed from the message meanwhile, or never had a
  * file, and would arrive broken. A reference the stored draft already holds stays, however it is spelled: a mail app may
- * name a file in ways Kite cannot follow, and a broken picture is less bad than a lost one.
+ * name a file in ways Kite cannot follow, and a broken picture is less bad than a lost one. A file also answers a new
+ * reference by its Content-ID without angle brackets or letter case, or by its file name.
  */
 export function withoutNewUnansweredPictures(
 	html: string,
 	stored: string | null,
-	files: Pick<AttachmentContent, "contentId">[],
+	files: Pick<AttachmentContent, "contentId" | "filename">[],
 ): string {
 	const held = new Set(imagesOf(stored ?? "").flatMap(({ src }) => (src ? cidUrlIds(src.value) : [])));
 	const known = new Set(files.map(fileContentId));
+	const loose = looseFileNames(files);
 	// Compared by every reading of the address, so that the same one encoded anew is still held.
 	return withoutImages(
 		html,
-		(value) => !cidUrlIds(value).some((id) => held.has(id)) && referencedId(value, known) === undefined,
+		(value) =>
+			!cidUrlIds(value).some((id) => held.has(id)) &&
+			referencedId(value, known) === undefined &&
+			!cidUrlIds(value).some((id) => loose.has(looseId(id))),
 	);
 }
 

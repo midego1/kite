@@ -6,7 +6,7 @@ import { answeringOutOfReach } from "@/lib/storage/out-of-reach";
 import { getDriveItem, getDriveRole } from "./access";
 import { readableAttachment } from "./attachments";
 import { browserSigner, readDriveFile } from "./objects";
-import { driveContentHeaders, driveEtag, requestedRange } from "./range-utils";
+import { DRIVE_RANGED_CACHE_CONTROL, driveContentHeaders, driveEtag, requestedRange } from "./range-utils";
 import type { DriveRow } from "./types";
 
 const notStored = () =>
@@ -43,6 +43,7 @@ export async function streamDriveFile(
 		headers.set("Content-Length", String(item.size));
 		return new Response(body, { headers });
 	}
+	headers.set("Cache-Control", DRIVE_RANGED_CACHE_CONTROL);
 	headers.set("Content-Range", `bytes ${range.start}-${range.end}/${item.size}`);
 	headers.set("Content-Length", String(range.end - range.start + 1));
 	return new Response(body, { status: 206, headers });

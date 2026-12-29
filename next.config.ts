@@ -27,6 +27,8 @@ async function buildVersionEnv(phase: string): Promise<Partial<BuildVersionEnv>>
 const nextConfig = (env: Partial<BuildVersionEnv>): NextConfig => ({
 	env,
 	distDir: process.env.KITE_RUNTIME === "node" ? ".next-node" : undefined,
+	// Kite draws every picture with a plain <img> or CSS, so Next's image endpoint has nothing to serve.
+	images: { unoptimized: true },
 	turbopack: {
 		root: import.meta.dirname,
 		resolveAlias:

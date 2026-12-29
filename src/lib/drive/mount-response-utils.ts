@@ -1,4 +1,4 @@
-import { driveContentHeaders } from "./range-utils";
+import { DRIVE_RANGED_CACHE_CONTROL, driveContentHeaders } from "./range-utils";
 import { timedBody } from "./webdav-client";
 
 /**
@@ -21,6 +21,7 @@ export function proxiedFile(upstream: Response, name: string, download: boolean,
 	}
 	const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
 	const headers = driveContentHeaders({ id: "webdav", name, contentType, size: 0, updatedAt: new Date(0) }, !download);
+	if (upstream.status === 206) headers.set("Cache-Control", DRIVE_RANGED_CACHE_CONTROL);
 	const etag = upstream.headers.get("etag");
 	if (etag) headers.set("ETag", etag);
 	else headers.delete("ETag");

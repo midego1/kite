@@ -983,8 +983,7 @@ test("kite:bodyUnavailable says that the text stands in for a body the store ref
 		},
 	};
 	const ids = [bad, good, plain];
-	const ask = (ctx, properties) =>
-		call(ctx, "Email/get", { ids, properties, fetchHTMLBodyValues: true });
+	const ask = (ctx, properties) => call(ctx, "Email/get", { ids, properties, fetchHTMLBodyValues: true });
 	const allowed = async (ctx, properties) => {
 		const { list, notFound } = await ask(ctx, properties);
 		assert.deepEqual([list.map((email) => email.id), notFound], [ids, []]);

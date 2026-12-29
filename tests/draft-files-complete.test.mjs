@@ -1194,9 +1194,7 @@ test("a removed file takes its picture out of a draft whose text stands in the M
 	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
 	const kept = '<p>Plan</p><img src="cid:orphan@gone">';
 	const key = `bodies/${id}.html`;
-	const row = database.db
-		.prepare("SELECT text_body AS text FROM messages WHERE id = ?")
-		.get(id);
+	const row = database.db.prepare("SELECT text_body AS text FROM messages WHERE id = ?").get(id);
 	await bucket.put(key, written, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
 	database.db
 		.prepare("UPDATE messages SET html_body = NULL, html_body_key = ?, body_size = ? WHERE id = ?")

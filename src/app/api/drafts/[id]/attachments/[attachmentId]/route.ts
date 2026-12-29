@@ -32,11 +32,9 @@ async function dropPicturesOf(env: CloudflareEnv, draftId: string, removed: { id
 	if (!stored) return;
 	if (stored.html === null) {
 		// A large imported draft keeps its HTML in the Mail store; the row stays without one, as it was.
-		const [draft] = await loadMessageBodies(
-			env,
-			[{ id: draftId, htmlBody: null, textBody: stored.text }],
-			{ strict: true },
-		);
+		const [draft] = await loadMessageBodies(env, [{ id: draftId, htmlBody: null, textBody: stored.text }], {
+			strict: true,
+		});
 		if (!draft.htmlBody) return;
 		const kept = withoutRemovedPictures(draft.htmlBody, removed, others);
 		if (kept === draft.htmlBody) return;

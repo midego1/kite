@@ -186,10 +186,10 @@ for (const runtime of RUNTIMES) {
 			const { result: written } = await jmap(kite, "Email/set", {
 				update: { far: { "keywords/$seen": true, bodyValues: { t: { value: TEXT } } } },
 			});
-			assert.deepEqual([written.notUpdated.far.type, written.notUpdated.far.description], [
-				"serverFail",
-				"A message body could not be read from the mail storage. Try again later.",
-			]);
+			assert.deepEqual(
+				[written.notUpdated.far.type, written.notUpdated.far.description],
+				["serverFail", "A message body could not be read from the mail storage. Try again later."],
+			);
 			const { result: read } = await jmap(kite, "Email/set", { update: { far: { "keywords/$seen": true } } });
 			assert.ok("far" in read.updated, JSON.stringify(read));
 

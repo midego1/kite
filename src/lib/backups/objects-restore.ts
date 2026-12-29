@@ -318,7 +318,7 @@ async function saveRestore(
 		env,
 		`UPDATE backups SET objects_cursor = ?, objects_status = ?, objects_restore = coalesce(?, objects_restore),
 		 objects_count = ?, objects_missing = ?, objects_failed = ?,
-		 objects_updated_at = ? WHERE id = ? AND objects_cursor = ?`,
+		 objects_updated_at = ? WHERE id = ? AND objects_status = 'restoring' AND objects_cursor = ?`,
 		JSON.stringify(next),
 		done ? "completed" : "restoring",
 		done ? JSON.stringify(result) : null,

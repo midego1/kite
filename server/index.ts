@@ -37,7 +37,7 @@ import { processStorageQueueMessage } from "@/lib/storage/cold";
 import { processAppendSent } from "@/lib/external-accounts/submit";
 import { isAppendSentMessage } from "@/lib/external-accounts/submit-utils";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
-import { holdDataDirectory } from "./runtime/data-lock";
+import { whenAlone } from "./runtime/data-lock";
 import { createNodeRuntime } from "./runtime/env";
 import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { resumeInterruptedBackups } from "./runtime/interrupted-backups";
@@ -77,7 +77,7 @@ async function main() {
 	const trustProxy = isTrustProxyEnabled(process.env.TRUST_PROXY);
 
 	// Before the queue is read and the schedule runs, so nothing in this process can be making a backup yet.
-	if (holdDataDirectory(runtime.dataDir)) resumeInterruptedBackups(runtime.database.db, runtime.outboundQueue.name);
+	whenAlone(runtime.dataDir, () => resumeInterruptedBackups(runtime.database.db, runtime.outboundQueue.name));
 
 	runtime.inboundQueue.setConsumer(async (body, delivery) => {
 		if (isInboundQueueMessage(body)) await runInboundQueueMessage(env, body, delivery);

@@ -257,6 +257,25 @@ for (const [runtime, open] of [
 		assert.equal((await kite.restoresAll(id)).restored, MAILS);
 	});
 
+	test(`a late step of a restore that was given up does not start it again (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open);
+		const id = await kite.backUp();
+		await kite.files.delete(await kite.keys("inbound/"));
+		let slow;
+		kite.on.put = (key) => key === mailKey(0) && new Promise((resolve) => (slow = resolve));
+		await lib.startBackupObjectsRestore(kite.env, id);
+		const [{ body }] = kite.queue.splice(0);
+		const late = kite.handle(body);
+		await kite.until(() => slow);
+		kite.wait(31 * MINUTE);
+		await lib.failStaleBackups(kite.env);
+		const ended = await kite.row(id);
+		assert.deepEqual([ended.objects_status, JSON.parse(ended.objects_restore).interrupted], ["completed", true]);
+		slow();
+		await late;
+		assert.deepEqual([await kite.row(id), kite.queue], [ended, []]);
+	});
+
 	test(`a restore that moves on counts each file once (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open);
 		const id = await kite.backUp();
@@ -485,6 +504,21 @@ for (const [runtime, open] of [
 			});
 	});
 
+	test(`a backup with its file is completed also when the check fails it meanwhile (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 1 });
+		const id = await kite.backUp({ copied: false });
+		kite.queue.splice(0);
+		await kite.run("UPDATE backups SET status = 'running', objects_status = NULL WHERE id = ?", id);
+		kite.wait(31 * MINUTE);
+		kite.on.head = async () => {
+			kite.on.head = undefined;
+			await lib.failStaleBackups(kite.env);
+		};
+		await kite.deliver({ kind: "backup.run", backupId: id });
+		await kite.work();
+		await kite.whole(id);
+	});
+
 	test(`a failed backup stays as it is when its file is not surely good (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open, { mails: 1 });
 		const cases = {
@@ -651,10 +685,11 @@ test("an export that stops the process each time is given up", LIMIT, async (t) 
 	kite.stop();
 	assert.equal(kite.start(), 0);
 	assert.deepEqual(kite.messages(), []);
-	assert.equal((await kite.row(id)).status, "running");
-	kite.wait(31 * MINUTE);
-	assert.equal(await lib.failStaleBackups(kite.env), 1);
-	assert.equal((await kite.row(id)).status, "failed");
+	const given = await kite.row(id);
+	assert.deepEqual([given.status, given.error], ["failed", "Backup was interrupted before it finished"]);
+	kite.stop();
+	assert.equal(kite.start(), 0, "nor does one more restart begin again");
+	assert.deepEqual([await kite.row(id), kite.messages(), hold.count], [given, [], 3]);
 });
 
 test("a restart leaves alone what it cannot or need not start again", LIMIT, async (t) => {
@@ -685,24 +720,34 @@ test("a restart leaves alone what it cannot or need not start again", LIMIT, asy
 	assert.equal((await kite.row("bak_new")).status, "running");
 });
 
-test("only the process that has the data directory to itself may start exports again", LIMIT, async (t) => {
+test("exports start again only while no other process uses the data directory", LIMIT, async (t) => {
 	const home = mkdtempSync(join(scratch, "home-"));
+	// A process as `whenAlone` leaves it: here one that was not alone when it started.
 	const script = `
 		const Database = require("better-sqlite3");
 		const lock = new Database(process.argv[1]);
-		lock.exec("BEGIN EXCLUSIVE");
+		lock.exec("BEGIN; SELECT count(*) FROM sqlite_master");
 		console.log("held");
 		setInterval(() => lock.open, 1000);
 	`;
-	const other = spawn(process.execPath, ["-e", script, join(home, "process.lock")], { stdio: ["ignore", "pipe", 2] });
-	t.after(() => other.kill("SIGKILL"));
-	await new Promise((resolve) => other.stdout.once("data", resolve));
-	assert.equal(lib.holdDataDirectory(home), false);
-	const ended = new Promise((resolve) => other.once("exit", resolve));
-	// Killed without a chance to let go, as a container is.
-	other.kill("SIGKILL");
-	await ended;
-	assert.equal(lib.holdDataDirectory(home), true);
-	assert.equal(lib.holdDataDirectory(home), false, "it is held for as long as the process lives");
-	assert.equal(lib.holdDataDirectory(join(home, "not-there")), false);
+	const start = async () => {
+		const other = spawn(process.execPath, ["-e", script, join(home, "process.lock")], { stdio: ["ignore", "pipe", 2] });
+		t.after(() => other.kill("SIGKILL"));
+		await new Promise((resolve) => other.stdout.once("data", resolve));
+		// Killed without a chance to let go, as a container is.
+		return () =>
+			new Promise((resolve) => {
+				other.once("exit", resolve);
+				other.kill("SIGKILL");
+			});
+	};
+	let ran = 0;
+	const alone = (path = home) => lib.whenAlone(path, () => ran++);
+	const kill = await start();
+	assert.deepEqual([alone(), ran], [false, 0]);
+	await kill();
+	assert.deepEqual([alone(), ran], [false, 0], "the one that was not alone at its start counts as well");
+	const fresh = mkdtempSync(join(scratch, "home-"));
+	assert.deepEqual([alone(fresh), alone(fresh), ran], [true, false, 1]);
+	assert.deepEqual([alone(join(home, "not-there")), ran], [false, 1]);
 });

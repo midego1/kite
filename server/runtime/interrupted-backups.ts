@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { backupRunMessage } from "@/lib/backups/queue-utils";
-import { isStaleBackup, MAX_BACKUP_WAITS } from "@/lib/backups/utils";
+import { isStaleBackup, MAX_BACKUP_WAITS, STALE_BACKUP_ERROR } from "@/lib/backups/utils";
 import { createLogger } from "../../src/lib/logger.mjs";
 
 const logger = createLogger("backups");
@@ -12,11 +12,11 @@ const date = (seconds: number | null) => (seconds === null ? null : new Date(sec
 
 /**
  * Starts the exports again that the last stop of this process cut off, instead of waiting until their claim runs out
- * (`claimBackupRun`). Only for a process that is certain to be the only one (`holdDataDirectory`), before it reads the
+ * (`claimBackupRun`). Only for a process that is certain to be the only one (`whenAlone`), before it reads the
  * queue: then whoever made such a backup is gone. Each gets one queue message that is due now, also a scheduled one,
  * which had none. The start time stays, so the next claim is a later one than the last. A restart counts as one of the
  * times the backup may be tried again, so one that ends the process each time does not keep Kite from starting: after
- * that nothing works on it any more and the check fails it. Never throws.
+ * that it is failed. Never throws.
  */
 export function resumeInterruptedBackups(db: Database.Database, queue: string, now = new Date()): number {
 	try {
@@ -50,6 +50,12 @@ function resume(db: Database.Database, queue: string, backup: RunningRow, now: D
 	const waits = Math.max(0, ...messages.map((message) => message.waits ?? 0));
 	for (const message of messages) db.prepare("DELETE FROM node_queue_messages WHERE id = ?").run(message.id);
 	if (waits >= MAX_BACKUP_WAITS) {
+		// At once: the count goes with the message, so the next restart would begin again from nothing.
+		db.prepare("UPDATE backups SET status = 'failed', error = ?, completed_at = ? WHERE id = ?").run(
+			STALE_BACKUP_ERROR,
+			Math.floor(now.getTime() / 1000),
+			backup.id,
+		);
 		logger.warn("backup.resume_given_up", { backupId: backup.id });
 		return false;
 	}

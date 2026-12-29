@@ -31,7 +31,7 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export { InProcessQueue } from "./server/runtime/queue.ts";
-			export { holdDataDirectory } from "./server/runtime/data-lock.ts";
+			export { whenAlone } from "./server/runtime/data-lock.ts";
 			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";

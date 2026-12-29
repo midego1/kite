@@ -123,10 +123,9 @@ export async function completeExportedBackup(
 		env,
 		`UPDATE backups SET status = 'completed', completed_at = coalesce(completed_at, ?), error = NULL
 		 ${includeObjects ? ", objects_status = coalesce(objects_status, 'pending')" : ""}
-		 WHERE id = ? AND status = ? AND status IN ('running', 'failed') AND r2_key = ? AND size = ?`,
+		 WHERE id = ? AND status IN ('running', 'failed') AND r2_key = ? AND size = ?`,
 		seconds(Date.now()),
 		backupId,
-		row.status,
 		key,
 		row.size,
 	);

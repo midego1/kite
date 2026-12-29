@@ -1247,7 +1247,7 @@ test("a removed file leaves an offloaded draft's own text alone, and its size co
 	assert.deepEqual([after.text, after.size], ["Plan text", bytes("Plan text").byteLength + bytes(kept).byteLength]);
 });
 
-test("a removal whose row update fails after the store write repairs the row on the second try", async (t) => {
+test("a removal whose row update fails repairs the row on the second try", async (t) => {
 	const { database, env, bucket, original, files, removeFile } = await pictureDrafts(t);
 	const id = await original();
 	const written = '<p>Plan</p><img src="cid:plan@x"><img src="cid:orphan@gone">';
@@ -1260,7 +1260,7 @@ test("a removal whose row update fails after the store write repairs the row on 
 	const prepare = env.DB.prepare.bind(env.DB);
 	let failed = false;
 	t.mock.method(env.DB, "prepare", (statement) => {
-		if (!failed && /^update "messages" set "body_size"/.test(statement)) {
+		if (!failed && /update "messages"\s+set\s+"text_body" = \?, "body_size" = \?/.test(statement)) {
 			failed = true;
 			throw new Error("D1_ERROR: secret detail");
 		}
@@ -1268,9 +1268,9 @@ test("a removal whose row update fails after the store write repairs the row on 
 	});
 
 	await assert.rejects(removeFile(id, "plan.png"));
-	assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, kept, true]);
-	const row = database.db.prepare("SELECT body_size AS size FROM messages WHERE id = ?").get(id);
-	assert.equal(row.size, bytes(written).byteLength);
+	assert.deepEqual([failed, await (await bucket.get(key)).text(), "plan.png" in files(id)], [true, written, true]);
+	const row = database.db.prepare("SELECT body_size AS size, text_body AS text FROM messages WHERE id = ?").get(id);
+	assert.deepEqual([row.text, row.size], [app.derivedTextBody(written), bytes(written).byteLength]);
 
 	await removeFile(id, "plan.png");
 	const after = database.db

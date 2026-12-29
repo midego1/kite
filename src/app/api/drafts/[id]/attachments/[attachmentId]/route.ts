@@ -3,7 +3,6 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
-import { messageBodyKeys } from "@/db/schema/message-bodies";
 import { requireSessionUser } from "@/lib/api/auth";
 import { deleteMessageAttachment, listMessageAttachments } from "@/lib/email/attachments";
 import { loadMessageBodies } from "@/lib/email/bodies";
@@ -37,23 +36,25 @@ async function dropPicturesOf(env: CloudflareEnv, draftId: string, removed: { id
 		});
 		if (!draft.htmlBody) return;
 		const kept = withoutRemovedPictures(draft.htmlBody, removed, others);
+		const encoder = new TextEncoder();
+		const derivedText = derivedTextBody(kept);
+		// A second try after the row was updated and the object write failed still sees the derived text in the row.
+		const derived = draft.textBody === null || stored.text === derivedText;
+		const textBody = derived ? derivedText : (draft.textBody ?? stored.text ?? "");
+		const bodySize = (derived ? 0 : encoder.encode(textBody).byteLength) + encoder.encode(kept).byteLength;
+		// Only while the row still stands outside the database: a save that came in meanwhile is newer. The row
+		// update comes first so a failed update leaves the stored HTML as it was for a second try.
+		await db.run(sql`
+			update ${messages}
+			set ${sql.identifier("text_body")} = ${textBody}, ${sql.identifier("body_size")} = ${bodySize}
+			where ${and(eq(messages.id, draftId), isNull(messages.htmlBody))}
+		`);
 		// Not every store has a conditional put (S3Bucket has no `onlyIf`), so the object write stays unconditional;
-		// the row updates below still apply only while the row is offloaded.
+		// the row update above still applies only while the row is offloaded.
 		if (kept !== draft.htmlBody)
 			await env.BUCKET.put(htmlBodyObjectKey(draftId), kept, {
 				httpMetadata: { contentType: "text/html; charset=utf-8" },
 			});
-		const encoder = new TextEncoder();
-		const bodySize = encoder.encode(draft.textBody ?? "").byteLength + encoder.encode(kept).byteLength;
-		// Only while the row still stands outside the database: a save that came in meanwhile is newer. A second try
-		// after the put went through still repairs the row, which the first try may not have reached.
-		const stillOffloaded = and(eq(messageBodyKeys.id, draftId), isNull(messages.htmlBody));
-		if (draft.textBody === null)
-			await db
-				.update(messages)
-				.set({ textBody: derivedTextBody(kept) })
-				.where(stillOffloaded);
-		await db.update(messageBodyKeys).set({ bodySize }).where(stillOffloaded);
 		return;
 	}
 	if (!stored.html) return;

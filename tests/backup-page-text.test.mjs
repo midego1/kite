@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -193,6 +193,19 @@ test("the last restore says what did not come back", () => {
 		text: "Last restore of mail files: 38 restored, 0 already there, 2 could not be restored. The copy of 1 file has another size than this backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has what is missing.",
 		tone: "error",
 	});
+	assert.equal(
+		line({ restored: 37, present: 0, failed: 1, wrongSize: 1, unchecked: 2, unreachable: 1 }).text,
+		"Last restore of mail files: 37 restored (2 of them without a check), 0 already there, 1 could not be restored, 1 not restored because the file storage was out of reach. Restore them again once the storage is back. The copy of 1 file has another size than this backup noted, so it was cut off or changed and Kite did not put it back. Restore the mail files of another backup that has what is missing. Kite could not compare the files restored without a check with the original, so they may not be right. A new backup can give a copy Kite can check, but not with every file storage.",
+		"one full stop between the sentences, also when a file was refused and others have no check",
+	);
+	for (const language of ["nl", "ar"]) {
+		const catalog = JSON.parse(readFileSync(join(root, `src/locales/${language}.json`), "utf8"));
+		const said = Object.entries(catalog).filter(([key]) =>
+			/^(\{count, plural, one \{The copy of # file has|Kite could not compare the files restored)/.test(key),
+		);
+		assert.equal(said.length, 2, language);
+		for (const [, text] of said) assert.match(text, /[^.]\.$/, `${language} brings its own full stop`);
+	}
 	assert.match(
 		line({ restored: 37, present: 0, failed: 3, wrongSize: 3 }).text,
 		/3 could not be restored\. The copies of 3 files have another size .* Kite did not put them back\. Restore the mail files of another backup/,

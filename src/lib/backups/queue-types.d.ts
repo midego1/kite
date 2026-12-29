@@ -4,4 +4,9 @@
  * timeout, the invocation is cancelled mid-export, and the record would stay
  * "running" forever because the runner's own catch block never executes.
  */
-export type BackupRunMessage = { kind: "backup.run"; backupId: string };
+export type BackupRunMessage = {
+	kind: "backup.run";
+	backupId: string;
+	/** How often this message found the backup held by another delivery and was sent again for later. */
+	waits?: number;
+};

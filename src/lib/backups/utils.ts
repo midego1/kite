@@ -25,6 +25,29 @@ export const STALE_BACKUP_AFTER_MS = 30 * 60 * 1000;
 export const STALE_BACKUP_ERROR = "Backup was interrupted before it finished";
 
 /**
+ * How long a delivery holds the backup it exports. A queue consumer on Workers runs for fifteen minutes at most, so
+ * after that its holder has died; it is well under the time above, so a waiting message takes over before the check
+ * gives the backup up.
+ */
+export const BACKUP_LEASE_MS = 15 * 60 * 1000;
+/** How often a message that finds the backup held comes back after the lease. */
+export const MAX_BACKUP_WAITS = 2;
+
+/**
+ * What a delivery may do with a backup: export it, wait for the delivery that holds it since `since`, or nothing. A
+ * failed one is tried again, which is how the queue retries. One with a file was exported, whatever its status says.
+ */
+export function backupRunAction(
+	backup: { status: string; r2Key: string | null; since: number | null },
+	now: number,
+): "run" | "leased" | "done" {
+	if (backup.status === "completed" || backup.r2Key) return "done";
+	return backup.status === "running" && backup.since !== null && now - backup.since < BACKUP_LEASE_MS
+		? "leased"
+		: "run";
+}
+
+/**
  * True for a queued or running backup whose own progress is older than the
  * threshold. The start time wins over the creation time, because a queued
  * backup that was picked up is judged by when it started.

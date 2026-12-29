@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups, backupSettings } from "@/db/schema/backups";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
@@ -7,6 +7,7 @@ import { newId } from "@/lib/ids";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { changed, seconds } from "./objects-store";
 import { queueBackupObjectsDelete, startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
 import type { BackupObjectsRestoreResult, BackupObjectsView } from "./objects-types";
 import {
@@ -78,9 +79,26 @@ export async function listBackups(env: CloudflareEnv) {
 		});
 }
 
-/** Records that a backup did not finish, whether it failed or was interrupted. */
-export async function failBackupRecord(env: CloudflareEnv, id: string, error: string): Promise<void> {
-	await getDb(env).update(backups).set({ status: "failed", error, completedAt: new Date() }).where(eq(backups.id, id));
+/** Fails an unfinished backup that still is as it was read: one that was taken up or finished since stays. */
+async function failUnfinished(
+	env: CloudflareEnv,
+	backup: { id: string; status: string; startedAt: Date | null },
+	error: string,
+): Promise<number> {
+	return changed(
+		env,
+		"UPDATE backups SET status = 'failed', error = ?, completed_at = ? WHERE id = ? AND status = ? AND coalesce(started_at, -1) = ?",
+		error,
+		seconds(Date.now()),
+		backup.id,
+		backup.status,
+		backup.startedAt ? seconds(backup.startedAt.getTime()) : -1,
+	);
+}
+
+/** Fails a new backup whose message could not be queued. */
+export async function failQueuedBackup(env: CloudflareEnv, id: string, error: string): Promise<void> {
+	await failUnfinished(env, { id, status: "queued", startedAt: null }, error);
 }
 
 /**
@@ -94,8 +112,9 @@ export async function failStaleBackups(env: CloudflareEnv, now = new Date()): Pr
 	const db = getDb(env);
 	const unfinished = await selectRows(db, backups, inArray(backups.status, ["queued", "running"]));
 	const stale = unfinished.filter((backup) => isStaleBackup(backup, now));
-	for (const backup of stale) await failBackupRecord(env, backup.id, STALE_BACKUP_ERROR);
-	return stale.length + (await failStaleObjectRuns(env, now)) + (await startPendingBackupObjectsCopies(env, now));
+	let failed = 0;
+	for (const backup of stale) failed += await failUnfinished(env, backup, STALE_BACKUP_ERROR);
+	return failed + (await failStaleObjectRuns(env, now)) + (await startPendingBackupObjectsCopies(env, now));
 }
 
 /**
@@ -169,20 +188,21 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 	if (!isBackupDue(settings.scheduleType as BackupScheduleType, settings.scheduleValue, now)) return null;
 
 	const { start, end } = getUtcDayBounds(now);
-	const existing = await getDb(env)
-		.select({ id: backups.id })
-		.from(backups)
-		.where(
-			and(
-				eq(backups.trigger, "scheduled"),
-				inArray(backups.status, ["queued", "running", "completed"]),
-				gte(backups.createdAt, new Date(start)),
-				lt(backups.createdAt, new Date(end)),
-			),
-		)
-		.limit(1);
-	if (existing.length) return null;
-	return createBackupRecord(env, "scheduled");
+	const id = newId("bak");
+	// One statement asks and writes, so a trigger that fires twice at once makes one backup. The columns as in
+	// `createBackupRecord`.
+	const created = await changed(
+		env,
+		`INSERT INTO backups (id, status, \`trigger\`, created_at)
+		 SELECT ?, 'queued', 'scheduled', ? WHERE NOT EXISTS (
+			SELECT 1 FROM backups WHERE \`trigger\` = 'scheduled' AND status IN ('queued', 'running', 'completed')
+			 AND created_at >= ? AND created_at < ?)`,
+		id,
+		seconds(Date.now()),
+		seconds(start),
+		seconds(end),
+	);
+	return created ? id : null;
 }
 
 export async function updateBackupSettings(

@@ -59,21 +59,15 @@ export async function estimateBackupObjects(env: CloudflareEnv): Promise<BackupO
 	});
 }
 
-/**
- * Marks a backup whose export is starting as one whose mail objects are to be copied, before the export runs. If
- * the Worker dies between finishing the export and starting the copy, the row stays `pending` and
- * `startPendingBackupObjectsCopies` starts the copy later, so a full backup never silently ends up database-only.
- */
-export async function markBackupObjectsPending(env: CloudflareEnv, backupId: string): Promise<void> {
-	await changed(env, "UPDATE backups SET objects_status = 'pending' WHERE id = ? AND objects_status IS NULL", backupId);
-}
+/** The first copy of a backup, before any delivery took it. */
+const firstCopyRun = () => initialCopyRun(1, true);
 
 /**
  * Starts copying the mail objects of a backup whose database export finished. Only a `pending` row is taken, so the
  * runner and the five-minute check never both start a copy; false when someone else already did.
  */
 export async function startBackupObjectsCopy(env: CloudflareEnv, backupId: string, startedAt: Date): Promise<boolean> {
-	const run = initialCopyRun(1, true);
+	const run = firstCopyRun();
 	const taken = await changed(
 		env,
 		`UPDATE backups SET objects_status = 'copying', objects_prefix = ?, objects_count = 0, objects_size = 0,
@@ -88,24 +82,38 @@ export async function startBackupObjectsCopy(env: CloudflareEnv, backupId: strin
 	return taken > 0;
 }
 
-/** After the export: a failure to start the copy fails only the copy, never the database backup. */
+/**
+ * After a start that took nothing. Somebody else may have started the copy, or deleted the backup; but a full backup
+ * whose row knows of no mail files would pass for a complete one, so it gets a failed copy, which Retry can start.
+ */
+export async function markBackupObjectsNotStarted(env: CloudflareEnv, backupId: string): Promise<void> {
+	const marked = await changed(
+		env,
+		"UPDATE backups SET objects_status = 'failed', objects_updated_at = ? WHERE id = ? AND objects_status IS NULL",
+		seconds(Date.now()),
+		backupId,
+	);
+	if (marked) log.error("backup.objects_not_started", { backupId });
+	else log.info("backup.objects_start_skipped", { backupId });
+}
+
+/**
+ * After the export: a failure to start the copy fails only the copy, never the database backup. A copy that a delivery
+ * took all the same goes on.
+ */
 export async function markBackupObjectsCopyFailed(env: CloudflareEnv, backupId: string): Promise<void> {
 	try {
 		await changed(
 			env,
-			"UPDATE backups SET objects_status = 'failed', objects_updated_at = ? WHERE id = ? AND objects_status IN ('pending', 'copying')",
+			"UPDATE backups SET objects_status = 'failed', objects_updated_at = ? WHERE id = ? AND (objects_status = 'pending' OR (objects_status = 'copying' AND objects_cursor = ?))",
 			seconds(Date.now()),
 			backupId,
+			JSON.stringify(firstCopyRun()),
 		);
 	} catch (error) {
 		// The row stays pending (or copying until its heartbeat runs out); the five-minute check takes it from there.
 		log.error("backup.objects_mark_failed_failed", { backupId, error });
 	}
-}
-
-/** An export that failed has no mail files to copy. */
-export async function clearBackupObjectsPending(env: CloudflareEnv, backupId: string): Promise<void> {
-	await changed(env, "UPDATE backups SET objects_status = NULL WHERE id = ? AND objects_status = 'pending'", backupId);
 }
 
 /** How long a completed backup may stay `pending` before the check assumes its runner died and starts the copy. */

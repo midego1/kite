@@ -8,58 +8,46 @@ import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseRecords } from "./export";
 import {
-	clearBackupObjectsPending,
 	markBackupObjectsCopyFailed,
-	markBackupObjectsPending,
+	markBackupObjectsNotStarted,
 	queueBackupObjectsDelete,
 	startBackupObjectsCopy,
 } from "./objects";
 import { planRetention } from "./retention-utils";
-import { createScheduledBackupIfDue, failBackupRecord, getBackupSettings } from "./service";
+import { claimBackupRun, completeBackupRun, discardExport, failBackupRun } from "./run-claim";
+import { createScheduledBackupIfDue, getBackupSettings } from "./service";
 import { BACKUP_PREFIX, createBackupFilename } from "./utils";
 
 const log = createLogger("backups");
 
-export async function runDatabaseBackup(env: CloudflareEnv, backupId: string): Promise<void> {
-	const db = getDb(env);
-	const [existing] = await db.select({ status: backups.status }).from(backups).where(eq(backups.id, backupId)).limit(1);
-	// A retried queue message must not export the database twice, and a deleted
-	// record has nowhere to write to.
-	if (!existing || existing.status === "completed") return;
-	const startedAt = new Date();
+/**
+ * Exports the database for `backupId`. A message can be delivered twice, also at the same moment, so the row is
+ * claimed first, and everything written to it afterwards counts only while the claim holds (`run-claim.ts`).
+ */
+export async function runDatabaseBackup(env: CloudflareEnv, backupId: string, waits = 0): Promise<void> {
+	const run = await claimBackupRun(env, backupId, waits);
+	if (!run) return;
 	let includeObjects = false;
+	let r2Key: string;
+	let completed: boolean;
 	try {
-		await db.update(backups).set({ status: "running", startedAt }).where(eq(backups.id, backupId));
-
 		const settings = await getBackupSettings(env);
 		includeObjects = settings?.includeObjects === true;
-		if (includeObjects) await markBackupObjectsPending(env, backupId);
 		const chunks = await streamDatabaseRecords(env.DB, settings?.excludedTableGroups ?? []);
-		const filename = createBackupFilename(new Date());
-		const r2Key = `${BACKUP_PREFIX}/${backupId}/${filename}`;
+		// Named after the claim, so no other run writes to this file.
+		const filename = createBackupFilename(run.startedAt);
+		r2Key = `${BACKUP_PREFIX}/${backupId}/${filename}`;
 		const object = await writeBackupObject(env.BUCKET, r2Key, chunks, {
 			httpMetadata: { contentType: "application/json" },
 			customMetadata: { backupId },
 		});
-
-		await db
-			.update(backups)
-			.set({
-				status: "completed",
-				filename,
-				r2Key,
-				size: object.size,
-				completedAt: new Date(),
-				error: null,
-			})
-			.where(eq(backups.id, backupId));
+		completed = await completeBackupRun(env, run, { filename, r2Key, size: object.size }, includeObjects);
 	} catch (error) {
-		const message = error instanceof Error ? error.message : "Backup failed";
-		await failBackupRecord(env, backupId, message);
-		if (includeObjects) await clearBackupObjectsPending(env, backupId).catch(() => undefined);
+		await failBackupRun(env, run, error instanceof Error ? error.message : "Backup failed");
 		throw error;
 	}
-	await afterBackup(env, backupId, includeObjects, startedAt);
+	if (completed) await afterBackup(env, backupId, includeObjects, run.startedAt);
+	else await discardExport(env, run, r2Key);
 }
 
 /**
@@ -70,7 +58,7 @@ export async function runDatabaseBackup(env: CloudflareEnv, backupId: string): P
 async function afterBackup(env: CloudflareEnv, backupId: string, includeObjects: boolean, startedAt: Date) {
 	if (includeObjects) {
 		try {
-			await startBackupObjectsCopy(env, backupId, startedAt);
+			if (!(await startBackupObjectsCopy(env, backupId, startedAt))) await markBackupObjectsNotStarted(env, backupId);
 		} catch (error) {
 			log.warn("backup.objects_start_failed", { backupId, error });
 			await markBackupObjectsCopyFailed(env, backupId);

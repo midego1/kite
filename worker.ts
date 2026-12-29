@@ -271,7 +271,7 @@ export default {
 				} else if (isMailboxPurgeMessage(msg.body)) {
 					await processMailboxPurge(env, msg.body);
 				} else if (isBackupRunMessage(msg.body)) {
-					await runDatabaseBackup(env, msg.body.backupId);
+					await runDatabaseBackup(env, msg.body.backupId, msg.body.waits);
 				} else if (isBackupObjectsMessage(msg.body)) {
 					await processBackupObjectsMessage(env, msg.body);
 				} else if (isRestoreJobMessage(msg.body)) {

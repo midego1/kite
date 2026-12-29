@@ -41,7 +41,7 @@ await build({
 			export { RestoreBusyError, startStoredRestore } from "./src/lib/backups/restore.ts";
 			export { processRestoreMessage } from "./src/lib/backups/restore-job.ts";
 			export { parseBackupSettingsInput } from "./src/app/api/backups/utils.ts";
-			export { estimateBackupObjects, markBackupObjectsPending, processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
+			export { estimateBackupObjects, processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
 			export { runDatabaseBackup, deleteExpiredBackups } from "./src/lib/backups/runner.ts";
 			export { createBackupRecord, createScheduledBackupIfDue, deleteBackup, failStaleBackups, getBackupSettings, listBackups, updateBackupSettings } from "./src/lib/backups/service.ts";
 		`,
@@ -582,8 +582,7 @@ test("a full backup whose runner died before the copy started gets its copy from
 		       ('bak_fresh', 'completed', 'scheduled', unixepoch() - 30, unixepoch() - 30, unixepoch() - 20, 'backups/database/bak_fresh/x.json'),
 		       ('bak_dbonly', 'completed', 'scheduled', unixepoch() - 600, unixepoch() - 600, unixepoch() - 590, 'backups/database/bak_dbonly/x.json');
 	`);
-	await lib.markBackupObjectsPending(env, "bak_died");
-	await lib.markBackupObjectsPending(env, "bak_fresh");
+	db.db.exec("UPDATE backups SET objects_status = 'pending' WHERE id IN ('bak_died', 'bak_fresh')");
 	assert.equal(await lib.failStaleBackups(env), 1);
 	assert.equal(backupRow(db, "bak_died").objects_status, "copying");
 	assert.match(backupRow(db, "bak_died").objects_prefix, /^backups\/objects\/\d{4}-\d{2}-\d{2}-bak_died\/$/);

@@ -81,7 +81,7 @@ async function main() {
 	runtime.outboundQueue.setConsumer(async (body, delivery) => {
 		if (isWebhookRetryMessage(body)) await processWebhookRetry(env, body as WebhookRetryMessage);
 		else if (isMailboxPurgeMessage(body)) await processMailboxPurge(env, body);
-		else if (isBackupRunMessage(body)) await runDatabaseBackup(env, body.backupId);
+		else if (isBackupRunMessage(body)) await runDatabaseBackup(env, body.backupId, body.waits);
 		else if (isBackupObjectsMessage(body)) await processBackupObjectsMessage(env, body);
 		else if (isRestoreJobMessage(body)) await processRestoreMessage(env, body);
 		else if (await processStorageQueueMessage(env, body)) {

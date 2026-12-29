@@ -5,7 +5,7 @@ import { getBackupConfigurationStatus } from "@/lib/backups/export";
 import { backupRunMessage } from "@/lib/backups/queue-utils";
 import {
 	createBackupRecord,
-	failBackupRecord,
+	failQueuedBackup,
 	failStaleBackups,
 	getBackupSettings,
 	listBackups,
@@ -63,7 +63,7 @@ export async function POST(request: Request) {
 			// the record "running" with no file and no way to delete it.
 			await env.OUTBOUND_QUEUE.send(backupRunMessage(backupId));
 		} catch (error) {
-			await failBackupRecord(env, backupId, error instanceof Error ? error.message : "Could not queue the backup");
+			await failQueuedBackup(env, backupId, error instanceof Error ? error.message : "Could not queue the backup");
 			throw error;
 		}
 		return NextResponse.json({ backupId, status: "queued" }, { status: 202 });

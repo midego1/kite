@@ -145,16 +145,24 @@ export function restoreLine(backup: BackupItem): BackupLine | null {
 	if (failed) parts.push(`${failed.toLocaleString()} could not be restored`);
 	if (unreachable) parts.push(`${unreachable.toLocaleString()} not restored because the file storage was out of reach`);
 	if (absent) parts.push(`${absent.toLocaleString()} not in this backup and not in storage`);
-	const again = unreachable ? ". Restore them again once the storage is back" : "";
+	const again = unreachable ? "Restore them again once the storage is back" : "";
 	const note = unchecked
-		? `. ${t("Kite could not compare the files restored without a check with the original, so they may not be right.")} ${t("A new backup can give a copy Kite can check, but not with every file storage.")}`
+		? `${t("Kite could not compare the files restored without a check with the original, so they may not be right.")} ${t("A new backup can give a copy Kite can check, but not with every file storage.")}`
 		: "";
 	const refused = wrongSize
-		? `. ${t("{count, plural, one {The copy of # file has another size than this backup noted, so it was cut off or changed and Kite did not put it back.} other {The copies of # files have another size than this backup noted, so they were cut off or changed and Kite did not put them back.}} Restore the mail files of another backup that has what is missing.", { count: wrongSize })}`
+		? t(
+				"{count, plural, one {The copy of # file has another size than this backup noted, so it was cut off or changed and Kite did not put it back.} other {The copies of # files have another size than this backup noted, so they were cut off or changed and Kite did not put them back.}} Restore the mail files of another backup that has what is missing.",
+				{ count: wrongSize },
+			)
 		: "";
+	const summary = `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}`;
+	// Some of these end with a full stop of their own.
+	const text = [again, refused, note]
+		.filter(Boolean)
+		.reduce((said, next) => `${said}${said.endsWith(".") ? "" : "."} ${next}`, summary);
 	const incomplete = failed > 0 || unreachable > 0 || !!interrupted;
 	return {
-		text: `Last restore of mail files${interrupted ? " (interrupted)" : ""}: ${parts.join(", ")}${again}${refused}${note}`,
+		text,
 		tone: incomplete ? "error" : absent || unchecked ? "warning" : "neutral",
 	};
 }

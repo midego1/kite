@@ -18,9 +18,12 @@ permissions:
   contents: write
   checks: read
 
+# A finished check of any app starts a run, also when the job is then skipped. Keep pending runs
+# in the queue so a newer run cannot cancel a real publish that is waiting (GitHub docs: queue: max).
 concurrency:
   group: release-publish
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:

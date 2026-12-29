@@ -62,7 +62,7 @@ After every push to `main` that leaves fragments in `changelog.d/` (or entries u
 2. A second job, the only one with a write token and one that runs no npm or repository scripts, commits the prepared files as `chore(release): <version>` with `main` as the first parent and the previous `release/next` as the second, so the commit's own diff is exactly the release and the branch only moves forward without force pushes. It never pushes to `main`, then opens or updates the pull request.
 3. When `npm run release:prepare` fails on `main` (a malformed fragment that slipped through), the run fails and the workflow opens an issue "Release PR could not be prepared" with the error, or comments on the open one; the next successful run closes it. Fix the fragment in a pull request. The workflow can also be run by hand from the Actions tab ("Release pull request", **Run workflow**); it always prepares the tip of `main`.
 
-**To release:** open the "Release `<version>`" pull request, approve the waiting runs on its **Checks** tab (the pull request's checks wait for approval), wait for every required check to be green, and merge the pull request by hand (squash). Merging it is the release: it deploys production, and the Release publish workflow tags the release commit and publishes the GitHub release once the production deploy succeeds. Nothing is merged automatically. Every branch protection requirement still applies, including the `paseo/independent-review` check.
+**To release:** open the "Release `<version>`" pull request, approve the waiting runs on the pull request page (not the **Checks** tab; the pull request's checks wait for approval), do not use **Enable auto-merge** and check that auto-merge is off, wait for every required check to be green, and merge the pull request by hand (squash). Merging it is the release: it deploys production, and the Release publish workflow tags the release commit and publishes the GitHub release once the production deploy succeeds. Nothing is merged automatically. Every branch protection requirement still applies, including the `paseo/independent-review` check.
 
 `npm run release:prepare` also deletes the bundle growth allowances in `bundle-growth.d/` (see [Quality](quality.md#coverage-and-performance-scope)): they only matter to the pull request that added them, and like fragments they are unique files, so open pull requests never conflict on the bundle budgets.
 
@@ -90,7 +90,7 @@ When the tag already exists on a different commit, the deploy did not bump `VERS
 
 ### When a release is merged but not published
 
-If the release commit's `Workers Builds: kite` production check run succeeded but no `Release publish` run appeared, publish it by hand:
+If the release commit's `Workers Builds: kite` production check run succeeded but the `Release publish` run did not run, was cancelled or failed, publish it by hand. Do this before anything else is merged: otherwise the next merge gets the tag, and that is final.
 
 1. Open the release commit's checks and confirm `Workers Builds: kite` (app `cloudflare-workers-and-pages`) succeeded for the production build.
 2. In the Actions tab, open **Release publish**, choose **Run workflow**, select the `main` branch and enter the full 40-character commit SHA of the release commit.

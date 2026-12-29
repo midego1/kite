@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.29.2] - 2026-12-29
+
+### Fixed
+
+- Removing a file from a large draft written by another mail app now also removes its picture from the text and updates the draft's search text and size.
+- A picture of a file that is still in a draft stays in the text after undo, even when it was written with different capital letters or by its file name.
+
 ## [2026.12.29.1] - 2026-12-29
 
 ### Changed

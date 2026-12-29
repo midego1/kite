@@ -51,7 +51,7 @@ async function fixture(t, open, { mails = MAILS } = {}) {
 		DB.prepare(sql)
 			.bind(...params)
 			.run();
-	for (const table of TABLES) await run(`DELETE FROM ${table}`);
+	await DB.batch(TABLES.map((table) => DB.prepare(`DELETE FROM ${table}`)));
 	await run(
 		"INSERT INTO users (id, email, password_hash, name, role, is_primary_admin, created_at) VALUES ('owner', 'owner@example.com', 'hash', 'Owner', 'admin', 1, 1)",
 	);
@@ -62,16 +62,17 @@ async function fixture(t, open, { mails = MAILS } = {}) {
 		"INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, created_at) VALUES ('mailbox-a', 'owner', 'domain-1', 'alex', 'personal', 1)",
 	);
 	const mail = new Map();
-	const receive = async (key) => {
-		await run(
+	const receive = async (...keys) => {
+		const insert = DB.prepare(
 			"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, raw_r2_key, created_at) VALUES (?, 'owner', 'mailbox-a', 'inbound', 'a@outside.test', 'alex@example.com', 'Hi', 'Hello', 'received', ?, 1)",
-			`msg-${key}`,
-			key,
 		);
-		await files.put(key, `mail ${key}`);
-		mail.set(key, `mail ${key}`);
+		await DB.batch(keys.map((key) => insert.bind(`msg-${key}`, key)));
+		for (const key of keys) {
+			await files.put(key, `mail ${key}`);
+			mail.set(key, `mail ${key}`);
+		}
 	};
-	for (let index = 0; index < mails; index++) await receive(mailKey(index));
+	await receive(...Array.from({ length: mails }, (_, index) => mailKey(index)));
 	await run(
 		"UPDATE backup_settings SET include_objects = 1, enabled = 1, schedule_type = 'daily', retention_enabled = 1, retention_days = 5",
 	);

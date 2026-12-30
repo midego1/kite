@@ -634,6 +634,32 @@ for (const [runtime, open] of [
 			);
 		});
 
+	test(`the Drive cleanup says what it removed before a restore stopped it (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 1 });
+		// The storage is given up for the one that is long due, so the two are not deleted together.
+		const older = await kite.backUp();
+		for (const [id, days] of [
+			["new", 35],
+			["old", 90],
+		]) {
+			await kite.run(
+				`INSERT INTO drive_items (id, owner_id, kind, name, size, object_key, trashed_at, created_at, updated_at)
+				 VALUES (?, 'owner', 'file', ?, 4, ?, ?, 1, 1)`,
+				...[id, id, `drive/${id}`, seconds(Date.now() - days * DAY)],
+			);
+			await kite.files.put(`drive/${id}`, "file");
+		}
+		let started = false;
+		kite.on.get = async (key) => {
+			if (started || key !== "system/backup-restore.json" || (await kite.keys("drive/")).length !== 1) return;
+			started = true;
+			await lib.startStoredRestore(kite.env, older, "owner");
+		};
+		assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 1, uploads: 0 });
+		kite.on.get = undefined;
+		assert.deepEqual([started, await kite.keys("drive/")], [true, ["drive/old"]]);
+	});
+
 	test(
 		`mail deleted for good during a restore keeps the files that a row names again (${runtime})`,
 		LIMIT,
@@ -662,6 +688,10 @@ for (const [runtime, open] of [
 		await kite.run("UPDATE mailboxes SET disabled = 1");
 		const older = await kite.backUp();
 		const mailbox = () => kite.DB.prepare("SELECT id FROM mailboxes").first();
+		const away = { get: () => Promise.reject(new Error("storage away")) };
+		const purge = { kind: "mailbox.purge", mailboxId: "mailbox-a" };
+		await lib.processMailboxPurge({ ...kite.env, BUCKET: away }, purge);
+		assert.deepEqual([kite.queue.splice(0).map(({ body }) => body), await mailCount(kite)], [[purge], 3]);
 		await restoreUntil(kite, older, async () => !(await mailCount(kite)) && (await mailbox()));
 		await kite.deliver({ kind: "mailbox.purge", mailboxId: "mailbox-a" });
 		assert.ok(await mailbox());
@@ -690,6 +720,16 @@ for (const [runtime, open] of [
 		await kite.work();
 		const failed = await jobOf(kite);
 		assert.deepEqual([failed.status, failed.needsRecovery], ["failed", true]);
+		// Another recovery that completes while this one is asked for is not replaced by one that saves nothing first.
+		const state = "system/backup-restore.json";
+		kite.on.read = async (sql) => {
+			if (/from [`"]backups/i.test(sql) && kite.on.read)
+				await kite.files.put(state, JSON.stringify({ ...failed, status: "completed", needsRecovery: false }));
+		};
+		await assert.rejects(lib.startStoredRestore(kite.env, good, "owner"), /already running/);
+		kite.on.read = undefined;
+		await kite.files.put(state, JSON.stringify(failed));
+
 		assert.ok(await lib.startStoredRestore(kite.env, good, "owner"));
 		await kite.work();
 		const { status, needsRecovery } = await jobOf(kite);

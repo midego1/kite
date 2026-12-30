@@ -16,6 +16,12 @@ type RunBase = {
 	 * keeps what it does not know in the cursor and only raises the step.
 	 */
 	takenOver?: { step: number; times: number };
+	/** While `step` is below it, a step does one file at a time (`atOnce`), so that the file that stops workers shows. */
+	aloneUntil?: number;
+	/** The one file `step` is doing, and how often it was begun; there while the file is not done (`tryFile`). */
+	trying?: { key: string; step: number; times: number };
+	/** Files given up in this run, each after it stopped every worker that tried it alone. Not touched again in it. */
+	stuck?: string[];
 };
 
 /**

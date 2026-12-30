@@ -31,6 +31,8 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export { InProcessQueue } from "./server/runtime/queue.ts";
+			export { startScheduler } from "./server/runtime/scheduler.ts";
+			export { clearUnfinishedUploads, UnfinishedUploads } from "./server/runtime/unfinished-uploads.ts";
 			export { whenAlone } from "./server/runtime/data-lock.ts";
 			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
@@ -65,7 +67,7 @@ await build({
 			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
 			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { removeDomainForUser } from "./src/lib/domains/service.ts";
-			export { leavePlace, takePlace } from "./src/lib/email/held-notices.ts";
+			export { leavePlace, sweepHeldPlaces, takePlace } from "./src/lib/email/held-notices.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { runInboundQueueMessage } from "./src/lib/email/inbound-queue.ts";
 			export { intakeIncomingMail } from "./src/lib/email/intake.ts";

@@ -102,6 +102,8 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 		"UPDATE backup_settings SET include_objects = 1, enabled = 1, schedule_type = 'daily', retention_enabled = 1, retention_days = 5",
 	);
 
+	/** `limits.step`: how long a step of a copy or restore may take, in real ms. */
+	const limits = {};
 	let die = null;
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
@@ -123,7 +125,7 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
 		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, { final: false });
 		if (body.kind === "mailbox.purge") return lib.processMailboxPurge(env, body);
-		return lib.processBackupObjectsMessage(env, body);
+		return lib.processBackupObjectsMessage(env, body, limits.step);
 	};
 	/** One delivery: "died" when a hook stopped it, else once it is over. */
 	const deliver = (body) => {
@@ -199,6 +201,7 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 			files,
 			queue,
 			on,
+			limits,
 			run,
 			dies,
 			deliver,

@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { assertPlainObjectKey } from "../../src/lib/storage/object-key-utils";
 import { entrySortKey, listLimit, listStart, mayHoldKeys } from "./file-bucket-utils";
+import { UnfinishedUploads } from "./unfinished-uploads";
 
 /**
  * The R2 bucket API over a directory. Objects are files under `root`; the
@@ -114,9 +115,12 @@ class FileObject {
 
 export class FileBucket {
 	private readonly root: string;
+	/** Read by `clearUnfinishedUploads`. */
+	readonly unfinished: UnfinishedUploads;
 
-	constructor(root: string) {
+	constructor(root: string, elapsed?: () => number) {
 		this.root = resolve(root);
+		this.unfinished = new UnfinishedUploads(join(this.root, MULTIPART_DIRECTORY), elapsed);
 	}
 
 	private pathFor(key: string) {
@@ -275,6 +279,7 @@ export class FileBucket {
 	async createMultipartUpload(key: string, options?: { httpMetadata?: StoredMeta["httpMetadata"] }) {
 		this.pathFor(key);
 		const uploadId = randomUUID();
+		this.unfinished.use(uploadId);
 		const directory = this.multipartDirectory(uploadId);
 		await mkdir(directory, { recursive: true });
 		await writeFile(join(directory, "upload.json"), JSON.stringify({ key, httpMetadata: options?.httpMetadata ?? {} }));
@@ -296,6 +301,7 @@ export class FileBucket {
 			uploadPart: async (partNumber: number, value: BucketValue) => {
 				if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_PARTS)
 					throw new Error("Invalid part number");
+				this.unfinished.use(uploadId);
 				await readUpload();
 				const temporary = `${partPath(partNumber)}.${randomUUID()}.partial`;
 				try {
@@ -305,13 +311,16 @@ export class FileBucket {
 					await rm(temporary, { force: true });
 					throw error;
 				}
+				this.unfinished.use(uploadId);
 				const { size } = await stat(partPath(partNumber));
 				return { partNumber, etag: partEtag(partNumber, size) };
 			},
 			abort: async () => {
 				await rm(directory, { recursive: true, force: true });
+				this.unfinished.end(uploadId);
 			},
 			complete: async (parts: { partNumber: number; etag: string }[]) => {
+				this.unfinished.use(uploadId);
 				const upload = await readUpload();
 				const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
 				if (!ordered.length) throw new Error("A multipart upload needs at least one part");
@@ -337,6 +346,7 @@ export class FileBucket {
 				const { size } = await stat(path);
 				const object = await this.writeMeta(key, path, { httpMetadata: upload.httpMetadata, size });
 				await rm(directory, { recursive: true, force: true });
+				this.unfinished.end(uploadId);
 				return object;
 			},
 		};

@@ -2,7 +2,7 @@ import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import type { BackupObjectsEstimate, BackupObjectsMessage } from "./objects-types";
-import { backupObjectsPrefix, estimateBackupObjectBytes, initialCopyRun } from "./objects-utils";
+import { backupObjectsPrefix, estimateBackupObjectBytes, initialCopyRun, OBJECTS_LEASE_MS } from "./objects-utils";
 import { processFolderDelete } from "./backup-delete";
 import { processCopy } from "./objects-copy";
 import { processRestore } from "./objects-restore";
@@ -143,8 +143,26 @@ export async function startPendingBackupObjectsCopies(env: CloudflareEnv, now: D
 	return started;
 }
 
-export async function processBackupObjectsMessage(env: CloudflareEnv, message: BackupObjectsMessage): Promise<void> {
-	if (message.kind === "backup.objects.copy") await processCopy(env, message);
-	else if (message.kind === "backup.objects.restore") await processRestore(env, message);
-	else await processFolderDelete(env, message);
+/**
+ * One step of a copy, a restore or a removal. A copy or restore whose step outlives its lease goes back on the queue,
+ * and this delivery ends without it: on a self-hosted server a file that never answers would else keep its place in the
+ * queue, which outgoing mail shares, and nobody would take the step over. What the step still does counts for nothing
+ * then (`saveCopy`, `saveRestore`), but a file it does finish is found by the next one.
+ */
+export async function processBackupObjectsMessage(
+	env: CloudflareEnv,
+	message: BackupObjectsMessage,
+	limitMs = OBJECTS_LEASE_MS + 5000,
+): Promise<void> {
+	if (message.kind === "backup.objects.delete") return processFolderDelete(env, message);
+	const work = message.kind === "backup.objects.copy" ? processCopy(env, message) : processRestore(env, message);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<boolean>((resolve) => (timer = setTimeout(resolve, limitMs, true)));
+	try {
+		if (!(await Promise.race([work.then(() => false), late]))) return;
+		log.warn("backup.objects_step_late", { backupId: message.backupId, kind: message.kind, step: message.step });
+		await enqueue(env, message);
+	} finally {
+		clearTimeout(timer);
+	}
 }

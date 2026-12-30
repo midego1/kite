@@ -4,7 +4,7 @@ import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { Digest } from "@/lib/storage/copy-digest";
-import type { ObjectStore } from "@/lib/storage/types";
+import type { ObjectStore, Storage } from "@/lib/storage/types";
 import type { BackupObjectsRestoreMessage, BackupObjectsRestoreRun, MissingFile } from "./objects-types";
 import {
 	addToSample,
@@ -36,6 +36,7 @@ import {
 	type ReadManifestPart,
 } from "./objects-store";
 import { stopTryingAgain } from "./objects-copy";
+import { giveUpFile, tryFile, TooManyStuckError } from "./objects-stuck";
 import { contentMd5, forMail, isProven, statedMd5, type FoundObject } from "./objects-check";
 
 const log = createLogger("backups");
@@ -171,10 +172,13 @@ const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {
 	absent: "gone",
 };
 
+/** The backup that is put back, and the folder of its mail files. */
+type Restored = { id: string; prefix: string };
+
 async function restorePart(
 	env: CloudflareEnv,
 	run: BackupObjectsRestoreRun,
-	prefix: string,
+	{ id: backupId, prefix }: Restored,
 	part: ReadManifestPart,
 ): Promise<BackupObjectsRestoreRun> {
 	const from = run.within?.part === run.part ? run.within.done : 0;
@@ -216,9 +220,19 @@ async function restorePart(
 	for (const key of (part.kept ?? []).filter(isRestorableKey))
 		files.push([key, () => restoreFile(env, prefix, key, "refused"), "unverified"]);
 	const done = Math.min(files.length, from + atOnce(run, files.length));
-	for (const file of files.slice(from, done)) await count(...file);
+	let { stuck } = run;
+	for (const file of files.slice(from, done)) {
+		const [key] = file;
+		const copyKey = backupObjectCopyKey(prefix, key);
+		const from = { key: copyKey, folder: backupObjectCopyKey(prefix, "") };
+		const work = { key, from, to: (storage: Storage) => storage.storeForKey(key) };
+		if (await tryFile(env, { backupId, run }, work, () => count(...file))) continue;
+		stuck = giveUpFile(stuck, key);
+		await count(key, async () => "failed");
+	}
 	return {
 		...run,
+		stuck,
 		within: done < files.length ? { part: run.part, done } : undefined,
 		restored: run.restored + tally.restored + tally.unproven,
 		unchecked: (run.unchecked ?? 0) + tally.unproven || undefined,
@@ -251,7 +265,12 @@ type RestoreProgress = {
  * and counts what it cannot reach, and ends when it cannot even read what the backup holds. A part that is damaged, or
  * that the store refuses for good, costs only the files it names.
  */
-async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, prefix: string): Promise<RestoreProgress> {
+async function restoreStep(
+	env: CloudflareEnv,
+	run: BackupObjectsRestoreRun,
+	backup: Restored,
+): Promise<RestoreProgress> {
+	const { prefix } = backup;
 	const { config } = await getStorage(env);
 	const waits = run.waits ?? 0;
 	const wait = (): RestoreProgress => ({
@@ -260,7 +279,8 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 		delaySeconds: RESTORE_WAIT_SECONDS,
 	});
 	const canWait = waits < MAX_RESTORE_WAITS;
-	if (canWait && (isActiveStoreAway(config, "mail") || isActiveStoreAway(config, "backups"))) return wait();
+	const away = (["mail", "backups"] as const).some((kind) => isActiveStoreAway(config, kind));
+	if (canWait && away) return wait();
 	let parts = run.parts;
 	let next = run;
 	try {
@@ -268,12 +288,12 @@ async function restoreStep(env: CloudflareEnv, run: BackupObjectsRestoreRun, pre
 		parts ??= (await readManifest(env, prefix))?.parts ?? 0;
 		if (run.part <= parts) {
 			const part = await readManifestPart(env, prefix, run.part, run.copy?.partNames);
-			next = await restorePart(env, run, prefix, part);
+			next = await restorePart(env, run, backup, part);
 		}
 	} catch (error) {
 		log.warn("backup.manifest_part_unreadable", { prefix, part: run.part, error });
 		if (!(error instanceof ManifestDamagedError || error instanceof ObjectRefusedError)) {
-			if (canWait) return wait();
+			if (canWait && !(error instanceof TooManyStuckError)) return wait();
 			const unreachable = (run.unreachable ?? 0) + notReached(run);
 			return { next: { ...run, unreachable }, done: true, interrupted: true };
 		}
@@ -292,7 +312,7 @@ export async function processRestore(env: CloudflareEnv, message: BackupObjectsR
 	if (!backup?.objectsPrefix) return;
 	const run = await claimStep<BackupObjectsRestoreRun>(env, backup, message, { run: "restore", status: "restoring" });
 	if (!run) return;
-	const progress = await restoreStep(env, run, backup.objectsPrefix);
+	const progress = await restoreStep(env, run, { id: backup.id, prefix: backup.objectsPrefix });
 	await saveRestore(env, backup, run, progress);
 }
 
@@ -303,7 +323,7 @@ async function saveRestore(
 	progress: RestoreProgress,
 ) {
 	const { done, interrupted, delaySeconds } = progress;
-	const free = { leaseUntil: undefined, claim: undefined, takenOver: undefined };
+	const free = { leaseUntil: undefined, claim: undefined, takenOver: undefined, trying: undefined };
 	const next = { ...progress.next, ...free, step: run.step + 1 };
 	// A list with a damaged part is not complete any more, and Retry makes it again. Counted once.
 	const lost = next.copy?.unsettled || next.copy?.listDamaged ? 0 : (progress.lost ?? 0);

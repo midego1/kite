@@ -1,7 +1,7 @@
 import { readRestoreJob } from "@/lib/backups/restore-job-store";
 import { databaseStateOf, wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { RESTORE_POLL_SECONDS } from "@/lib/backups/utils";
-import { leavePlace, takePlace } from "@/lib/email/held-notices";
+import { leavePlace, placesOf, takePlace } from "@/lib/email/held-notices";
 import { INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON, inboundQueuePayloadTooLarge } from "@/lib/email/inbound-queue-utils";
 import { checkAtTheDoor } from "@/lib/email/notice-door";
 import { NoticeRefusedError, type NoticeAnswer, type ProviderNotice } from "@/lib/email/provider-notice-utils";
@@ -78,7 +78,7 @@ export async function receiveProviderNotice(
 	}
 	const door = await checkAtTheDoor(env, notice, job?.receiving);
 	if ("answer" in door) return door.answer;
-	const restoreId = job?.recoveryOf?.id ?? job?.id ?? "none";
+	const restoreId = placesOf(job);
 	return hold(env, { ...notice, heldSince: since, proven: door.proven }, restoreId, address);
 }
 

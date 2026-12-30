@@ -103,14 +103,11 @@ async function lookupStep(env: CloudflareEnv, run: BackupObjectsCopyRun, prefix:
 
 /** Checks some of the copies nothing names, and names them in a part of their own. */
 async function settleStep(env: CloudflareEnv, held: HeldCopy & { ledger: Ledger }): Promise<BackupObjectsCopyRun> {
-	const { run, prefix, ledger } = held;
+	const { run } = held;
 	const search = run.search!;
 	const batch = search.keys.slice(0, OBJECTS_BATCH_SIZE);
 	const items = batch.map((key) => ({ id: key, key }));
-	const { part, handled } = await copyBatch(env, prefix, items, ledger, {
-		found: new Set(batch),
-		most: atOnce(run, batch.length),
-	});
+	const { part, handled } = await copyBatch(env, held, items, { found: new Set(batch) });
 	await putManifestPart(env, held, run.part, part);
 	const keys = search.keys.filter((key) => !handled.has(key));
 	const next = addPart(run, part);

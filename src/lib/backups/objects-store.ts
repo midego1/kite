@@ -30,14 +30,15 @@ import {
 	backupObjectsManifestPartKey,
 	endSearch,
 	isTryingAgain,
+	isStuckStep,
 	leftBehind,
-	MAX_TAKEOVERS,
 	OBJECTS_LEASE_MS,
 	objectsStepAction,
 	parseBackupObjectsManifestPart,
 	parseObjectsRun,
 	restoreResult,
 	STUCK_OBJECTS_ERROR,
+	takenOver,
 	takeovers,
 } from "./objects-utils";
 
@@ -111,7 +112,7 @@ export async function endInterruptedRun(
 /**
  * Takes the step for this delivery by writing its lease over the exact state it read, so two deliveries of one
  * step never run together. A delivery that finds the step held comes back once the lease runs out (the holder may
- * have died); one for a step already done is dropped. A step whose lease ran out is taken over, `MAX_TAKEOVERS` times:
+ * have died); one for a step already done is dropped. A step whose lease ran out is taken over a few times (`isStuckStep`):
  * every claim renews the heartbeat, so the check for silent copies never ends one that stops each worker.
  */
 export async function claimStep<T extends BackupObjectsRun>(
@@ -132,13 +133,13 @@ export async function claimStep<T extends BackupObjectsRun>(
 	// Every delivery that gets anywhere frees the step when it saves, so this one stopped, or is very slow.
 	const abandoned = !!run!.leaseUntil;
 	const times = takeovers(run!) + 1;
-	if (abandoned && times > MAX_TAKEOVERS) {
+	if (abandoned && isStuckStep(run!, times)) {
 		const ended = await endInterruptedRun(env, backup, new Date(now), STUCK_OBJECTS_ERROR);
 		if (ended) log.error("backup.objects_step_stuck", { backupId: backup.id, run: expected.run, step: message.step });
 		return null;
 	}
 	const claimed = {
-		...(abandoned ? { ...leftBehind(run!), takenOver: { step: message.step, times } } : run!),
+		...(abandoned ? { ...leftBehind(run!), ...takenOver(message.step, times) } : run!),
 		leaseUntil: now + OBJECTS_LEASE_MS,
 		claim: newId().slice(0, 8),
 	} as T;
@@ -273,7 +274,7 @@ export type HeldCopy = {
 	backupId: string;
 	prefix: string;
 	run: BackupObjectsCopyRun;
-	ledger: { partNames?: PartNames };
+	ledger: { partNames?: PartNames; stuck?: string[] };
 };
 
 /**

@@ -29,6 +29,9 @@ import {
 const scratch = mkdtempSync(join(tmpdir(), "kite-backup-rare-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+/** A file of part `index` of the list. */
+const isPart = (index) => (key) => Number(partKey.exec(key)?.[1]) === index;
+
 /** Mail that arrives after the slow delivery read which files are next, and before the one that takes over does. */
 const ARRIVED = "inbound/25-new.eml";
 
@@ -39,7 +42,8 @@ for (const [runtime, open] of [
 	test(`a copy step that stops every worker ends as failed, and can be retried (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open);
 		const id = await kite.backUp({ copied: false });
-		kite.on.put = (key) => isCopyOf(20)(key) && kite.dies();
+		// Not at a file, which it would go on without (`backup-stuck-file.test.mjs`), but at its part of the list.
+		kite.on.put = (key) => isPart(2)(key) && kite.dies();
 		const started = Date.now();
 		const deaths = await kite.work({ most: 60 });
 		assert.equal(deaths, 4, "the first delivery and three more");
@@ -63,7 +67,7 @@ for (const [runtime, open] of [
 	test(`a copy that is given up can be deleted (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open);
 		const id = await kite.backUp({ copied: false });
-		kite.on.put = (key) => isCopyOf(27)(key) && kite.dies();
+		kite.on.put = (key) => isPart(2)(key) && kite.dies();
 		await kite.work({ most: 60 });
 		assert.equal(await lib.deleteBackup(kite.env, id), true);
 		await kite.work();
@@ -73,7 +77,7 @@ for (const [runtime, open] of [
 	test(`a copy that moves on is never given up, however often it stops (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open);
 		const id = await kite.backUp({ copied: false });
-		// Each worker lives for one file.
+		// Each worker lives for one file, so only one that does a single file at a time gets anywhere.
 		let step;
 		let done;
 		const claimed = async () => (await kite.cursor(id)).claim ?? "none";
@@ -85,8 +89,8 @@ for (const [runtime, open] of [
 		};
 		const started = Date.now();
 		const deaths = await kite.work();
-		assert.ok(deaths > 10, `${deaths} deaths`);
-		assert.ok(Date.now() - started > 2 * HOUR);
+		assert.ok(deaths > 1, `${deaths} deaths`);
+		assert.ok(Date.now() - started < HOUR);
 		await kite.whole(id);
 		await kite.restoresAll(id);
 	});
@@ -95,15 +99,14 @@ for (const [runtime, open] of [
 		const kite = await fixture(t, open);
 		const id = await kite.backUp();
 		await kite.files.delete(await kite.keys("inbound/"));
-		kite.on.put = (key) => key === mailKey(27) && kite.dies();
+		kite.on.get = (key) => isPart(2)(key) && kite.dies();
 		assert.equal(await lib.startBackupObjectsRestore(kite.env, id), "started");
-		// After the first takeover it does one file at a time, so all before the bad one come back.
 		await kite.work({ most: 200 });
 		const stopped = await kite.row(id);
 		assert.equal(stopped.objects_status, "completed");
 		const result = JSON.parse(stopped.objects_restore);
-		assert.deepEqual([result.interrupted, result.restored + result.present], [true, 27]);
-		kite.on.put = undefined;
+		assert.deepEqual([result.interrupted, result.restored + result.present], [true, 20]);
+		kite.on.get = undefined;
 		await kite.whole(id);
 		assert.equal((await kite.restoresAll(id)).restored, MAILS);
 	});
@@ -167,7 +170,7 @@ for (const [runtime, open] of [
 			const kite = await fixture(t, open);
 			let part;
 			const { on } = kite;
-			const slow = await slowStep(kite, (key) => Number(partKey.exec(key)?.[1]) === 2);
+			const slow = await slowStep(kite, isPart(2));
 			const put = on.put;
 			on.put = (key, value) => {
 				if (Number(partKey.exec(key)?.[1]) === 2) part ??= { key };
@@ -207,7 +210,7 @@ for (const [runtime, open] of [
 
 	test(`a late part after the copy was given up and retried replaces nothing (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open);
-		const slow = await slowStep(kite, (key) => Number(partKey.exec(key)?.[1]) === 2);
+		const slow = await slowStep(kite, isPart(2));
 		await kite.receive(ARRIVED);
 		kite.wait(31 * MINUTE);
 		await lib.failStaleBackups(kite.env);
@@ -245,7 +248,7 @@ for (const [runtime, open] of [
 				await late();
 				const newer = await kite.backUp();
 				assert.equal(await lib.retryBackupObjectsCopy(kite.env, id), true);
-				const slow = await holdStep(kite, (key) => Number(partKey.exec(key)?.[1]) === 2);
+				const slow = await holdStep(kite, isPart(2));
 				const before = await kite.keys("backups/objects/");
 				assert.ok(before.filter((key) => key.includes(id)).length > 25);
 				await restoreDatabase(kite, newer, { during: () => lateAndNow(kite, slow), fails });

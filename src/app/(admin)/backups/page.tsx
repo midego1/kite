@@ -48,7 +48,7 @@ import {
 } from "./backup-objects";
 import { backupBadge } from "./objects-text-utils";
 import { RestoreStoredBackupButton } from "./restore-stored-button";
-import { RestoreRunningNotice } from "./restore-running-notice";
+import { RestoreRunningNotice, StorageUnreachableNotice } from "./restore-running-notice";
 import { BACKUP_HEALTH_QUERY } from "@/components/admin-backup-health-query";
 import { PageHeader } from "@/components/ui/page";
 import { useRestoreJob } from "./use-restore-job";
@@ -244,6 +244,8 @@ export default function BackupsPage() {
 					{error instanceof Error ? error.message : "Backup operation failed"}
 				</p>
 			)}
+
+			<StorageUnreachableNotice unreachable={backups.data?.storageUnreachable} />
 
 			{configuration && !configuration.configured && (
 				<Card className="ui-notice ui-notice-warning border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]">
@@ -482,7 +484,12 @@ export default function BackupsPage() {
 								disabled={retryObjects.isPending}
 								onRetry={(id) => retryObjects.mutate(id)}
 							/>
-							<RestoreStoredBackupButton backup={backup} disabled={restore.running} onRestore={restore.restoreStored} />
+							<RestoreStoredBackupButton
+								backup={backup}
+								disabled={restore.running}
+								half={restore.half}
+								onRestore={restore.restoreStored}
+							/>
 							<Button
 								size="sm"
 								variant="ghost"

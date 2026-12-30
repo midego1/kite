@@ -15,3 +15,18 @@ export function RestoreRunningNotice({ running }: { running: boolean }) {
 		</p>
 	);
 }
+
+/** Shown while the storage does not answer: the list comes from the database, everything else needs the files. */
+export function StorageUnreachableNotice({ unreachable }: { unreachable: boolean | undefined }) {
+	if (!unreachable) return null;
+	return (
+		<p
+			role="status"
+			data-testid="backups-storage-unreachable"
+			className="ui-notice ui-notice-warning rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 px-4 py-3 text-sm text-[#8a4b0a] dark:text-[#d4a35a]"
+		>
+			The file storage cannot be reached right now. The list below may be out of date, and backups cannot be made,
+			downloaded or restored until it is back.
+		</p>
+	);
+}

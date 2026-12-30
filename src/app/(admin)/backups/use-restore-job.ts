@@ -38,6 +38,8 @@ export function useRestoreJob() {
 		restoreUpload: upload.mutate,
 		restoreStored: stored.mutate,
 		running: upload.isPending || stored.isPending || !!restore?.active || following,
+		/** The last restore stopped half way and nothing has put the data right yet. */
+		half: !!restore && !restore.active && restore.needsRecovery,
 		error: upload.error ?? stored.error ?? (outcome ? new Error(outcome) : null),
 	};
 }

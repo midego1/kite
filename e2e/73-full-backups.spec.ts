@@ -282,3 +282,17 @@ test("a backup that waits for a restore says so, and one of a half restored data
 	await expect(why).toBeVisible();
 	expect(await why.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
+
+test("the list stays and says so while the storage cannot be reached", async ({ page }) => {
+	// Only the answer is made up: a storage that is really away would fail the other tests.
+	await page.route("**/api/backups", async (route) => {
+		if (route.request().method() !== "GET") return route.fallback();
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...(await response.json()), storageUnreachable: true } });
+	});
+	await page.goto("/backups");
+	await expect(page.getByTestId("backups-storage-unreachable")).toContainText("cannot be reached right now", {
+		timeout: 60_000,
+	});
+	await expect(page.getByTitle("Restore this backup").first()).toBeVisible();
+});

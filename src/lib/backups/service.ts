@@ -36,6 +36,7 @@ import type { BackupHealth } from "./health-types";
 import { summarizeBackupHealth } from "./health-utils";
 import { planRetention } from "./retention-utils";
 import { databaseState, readRestoreJob } from "./restore-job-store";
+import type { DatabaseState } from "./restore-job-types";
 import { summarizeRestoreJob } from "./restore-job-utils";
 
 export async function getBackupSettings(env: CloudflareEnv) {
@@ -65,13 +66,16 @@ function isUnfinished({ status, objectsStatus }: { status: string; objectsStatus
 	return status === "completed" && (objectsStatus === "pending" || objectsStatus === "copying");
 }
 
-/** The newest backups, and any older one that retention keeps, each with what it is known to hold. */
-export async function listBackups(env: CloudflareEnv) {
+/**
+ * The newest backups, and any older one that retention keeps, each with what it is known to hold. `database` is null when
+ * the storage cannot say whether a restore runs: the list is shown all the same.
+ */
+export async function listBackups(env: CloudflareEnv, database?: DatabaseState | null) {
 	const settings = await getBackupSettings(env);
 	// All of them while there is a limit, as `deleteExpiredBackups` does: what is kept, and why, depends on every row.
 	const limit = settings?.retentionEnabled ? undefined : LISTED_BACKUPS;
 	const rows = await selectRows(getDb(env), backups, undefined, limit, desc(backups.createdAt));
-	const restoring = (await databaseState(env)).state === "restoring";
+	const restoring = (database === undefined ? await databaseState(env) : database)?.state === "restoring";
 	const kept = settings?.retentionEnabled ? planRetention(rows, settings, new Date()).kept : new Map<string, never>();
 	return rows
 		.filter((row, index) => index < LISTED_BACKUPS || kept.has(row.id))

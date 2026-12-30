@@ -37,7 +37,7 @@ function keptMessage(message: ThreadMessage): KeptMessage {
 /**
  * Whether the message looks the same without the fields the copy leaves out: a Bcc line or a warning about the sender
  * would be missing until the server answers, so such a message is not kept at all. Nor is one whose sender waits for a
- * Screener decision, or one with a picture in its HTML.
+ * Screener decision, one with a picture in its HTML, or one whose HTML could not be read.
  */
 function isKeepable(message: ThreadMessage): boolean {
 	return (
@@ -45,6 +45,7 @@ function isKeepable(message: ThreadMessage): boolean {
 		!message.sendState &&
 		!message.bccAddr &&
 		!message.screenerPending &&
+		!message.htmlBodyMissing &&
 		!WRITTEN_IN_PICTURE.test(readAsAddress(message.htmlBody ?? "")) &&
 		deriveSenderAuthWarning(message.spamSignals, message.spoofedContact) === null
 	);

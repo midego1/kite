@@ -11,6 +11,8 @@ import { getLatestEmailContent } from "@/lib/email/reply-content-utils";
 import { formatUserDateText } from "@/lib/time/utils";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
 import { escapeHtml, htmlToPlainText, textToHtml, wrapQuotedHtml } from "@/components/compose/rich-text-utils";
+import { textOnlyQuoteMark, type TextOnlyQuote } from "@/components/compose/text-only-quote-utils";
+import { bodiesToQuote } from "./original-message";
 import type {
 	BlockMessageContactInput,
 	ForwardDraftInput,
@@ -162,9 +164,11 @@ export function buildReplyQuoteHtml(
 	sentAt: string | null | undefined,
 	bodyText: string | null | undefined,
 	bodyHtml: string | null | undefined,
+	textOnly: TextOnlyQuote | null = null,
 ) {
 	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml) : textToHtml(bodyText);
-	if (!original) return null;
+	// A message of pictures alone has no text either: the quote still says who wrote, and that something is missing.
+	if (!original && !textOnly) return null;
 	const when = sentAt
 		? formatUserDateText(sentAt, {
 				weekday: "short",
@@ -176,7 +180,7 @@ export function buildReplyQuoteHtml(
 			})
 		: "an earlier date";
 	return wrapQuotedHtml(
-		`<div style="margin-top:1.4em">On ${escapeHtml(when)}, ${escapeHtml(senderAddress)} wrote:</div><blockquote style="${QUOTE_STYLE}">${original}</blockquote>`,
+		`<div${textOnlyQuoteMark(textOnly)} style="margin-top:1.4em">On ${escapeHtml(when)}, ${escapeHtml(senderAddress)} wrote:</div><blockquote style="${QUOTE_STYLE}">${original ?? ""}</blockquote>`,
 	);
 }
 
@@ -248,6 +252,7 @@ export function buildForwardHtml(
 	message: ForwardDraftInput["message"],
 	bodyText: string | null | undefined,
 	bodyHtml: string | null | undefined,
+	textOnly: TextOnlyQuote | null = null,
 ) {
 	const lines = [
 		`From: ${message.fromAddr}`,
@@ -256,7 +261,7 @@ export function buildForwardHtml(
 		`To: ${message.toAddr}`,
 	];
 	if (message.ccAddr) lines.push(`Cc: ${message.ccAddr}`);
-	const header = `<div>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
+	const header = `<div${textOnlyQuoteMark(textOnly)}>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
 	// The forward takes the original's files along, so its pictures keep naming them.
 	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { keepCid: true }) : textToHtml(bodyText);
 	return wrapQuotedHtml(`${header}${original ?? ""}`);
@@ -267,7 +272,9 @@ export function buildForwardHtml(
  * and references its Message-ID so recipients who already have it see the link.
  */
 export async function createForwardDraft({ mailboxId, ownAddress, message, bodyText, bodyHtml }: ForwardDraftInput) {
-	const html = buildForwardHtml(message, bodyText, bodyHtml);
+	const { textOnly, ...bodies } = await bodiesToQuote(message, { bodyText, bodyHtml });
+	const mark: TextOnlyQuote | null = textOnly ? { kind: "forward", messageId: message.id } : null;
+	const html = buildForwardHtml(message, bodies.bodyText, bodies.bodyHtml, mark);
 	const response = await authFetch("/api/drafts", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -292,6 +299,7 @@ export async function createForwardDraft({ mailboxId, ownAddress, message, bodyT
 }
 
 export async function createReplyDraft({
+	original,
 	mailboxId,
 	senderAddress,
 	ownAddress,
@@ -303,7 +311,9 @@ export async function createReplyDraft({
 	threading,
 }: ReplyDraftInput) {
 	if (recipients.to.length === 0) throw new Error("Sender address is required");
-	const html = buildReplyQuoteHtml(senderAddress, sentAt, bodyText, bodyHtml) ?? "";
+	const { textOnly, ...bodies } = await bodiesToQuote(original, { bodyText, bodyHtml });
+	const mark: TextOnlyQuote | null = original && textOnly ? { kind: "reply", messageId: original.id } : null;
+	const html = buildReplyQuoteHtml(senderAddress, sentAt, bodies.bodyText, bodies.bodyHtml, mark) ?? "";
 
 	const response = await authFetch("/api/drafts", {
 		method: "POST",

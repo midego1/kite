@@ -22,8 +22,11 @@ type AutosaveSetters = {
 	setStoredAttachments: Dispatch<SetStateAction<ComposeStoredAttachment[]>>;
 	reportError: (toast: { type: "error"; message: string }) => void;
 	/** Why the draft does not hold what the composer shows, on screen until a save works (null). */
-	setUnsaved: (message: string | null) => void;
+	setUnsaved: Dispatch<SetStateAction<UnsavedDraft | null>>;
 };
+
+/** `again`: the same save may work later, so the composer offers to try it. */
+export type UnsavedDraft = { message: string; again: boolean };
 
 /** Composer files the autosave already tried to store on the draft, and those it stored. */
 type DraftUploads = { tried: Set<string>; stored: Set<string> };
@@ -123,16 +126,20 @@ export function useDraftAutosave(
 
 	/** Whether the draft holds everything the composer does once the last save is done. */
 	const saveAll = useCallback(async (): Promise<boolean> => {
-		// Nothing waits to be saved, so what the draft lacks after this is a save that failed: it is tried again.
-		const again = !pendingSave.current;
-		await flush();
-		// Another try that waited for the same save may have queued its retry by now, which `holds` would count.
-		while (draftSaves.busy) await draftSaves.idle();
-		const last = latest.current;
-		if (!last || holds(last)) return true;
-		if (!again || pausedNow.current || last === givenUp.current) return false;
-		await enqueueSave(last);
-		return holds(last);
+		for (;;) {
+			// Nothing waits to be saved, so what the draft lacks after this is a save that failed: it is tried again.
+			const again = !pendingSave.current;
+			await flush();
+			// Another try that waited for the same save may have queued its retry by now, which `holds` would count.
+			while (draftSaves.busy) await draftSaves.idle();
+			const last = latest.current;
+			if (!last || holds(last)) return true;
+			// Typed while the save was on its way.
+			if (pendingSave.current) continue;
+			if (!again || pausedNow.current || last === givenUp.current) return false;
+			await enqueueSave(last);
+			if (!holds(last)) return false;
+		}
 	}, [draftSaves, enqueueSave, flush, holds]);
 
 	// Switching account or signing out in this tab saves the last words first, while they can still go out as theirs.
@@ -151,7 +158,7 @@ export function useDraftAutosave(
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
-		flush,
+		saveAll,
 		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
 		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => holds(next)),
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
@@ -170,11 +177,25 @@ async function saveDraftSnapshot(
 	uploads: DraftUploads,
 	setters: AutosaveSetters,
 ): Promise<string | null> {
+	const failed = () => {
+		if (stale()) return;
+		// A draft that is too large stays so, whatever else goes wrong meanwhile.
+		setters.setUnsaved(
+			(current) =>
+				current ?? {
+					message: t("Your latest changes are not saved. They are only in this window."),
+					again: true,
+				},
+		);
+	};
 	const res = await authFetch(existingId ? `/api/drafts/${existingId}` : "/api/drafts", {
 		method: existingId ? "PATCH" : "POST",
 		waitForAccount: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(next.payload),
+	}).catch((error: unknown) => {
+		failed();
+		throw error;
 	});
 	const data = (await res.json().catch(() => ({}))) as { draft?: { id: string }; error?: string };
 	// The server refuses some saves for good (409, 403): say so, or what is typed next would be lost without a word.
@@ -183,12 +204,14 @@ async function saveDraftSnapshot(
 	}
 	// Every later save fails the same way until the draft is shorter, so this stays while the person types on.
 	if (res.status === 413)
-		setters.setUnsaved(
-			t(
+		setters.setUnsaved({
+			message: t(
 				"This draft is too large to save. Your latest changes are only in this window. Make the message shorter to save it again.",
 			),
-		);
+			again: false,
+		});
 	else if (res.ok) setters.setUnsaved(null);
+	else failed();
 	const savedId = res.ok ? (data.draft?.id ?? null) : null;
 	if (savedId && next.storeAttachments && !stale())
 		await storeDraftAttachments(savedId, next.attachments, uploads, setters);

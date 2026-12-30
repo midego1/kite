@@ -55,7 +55,7 @@ export class ObjectRefusedError extends ObjectUnreadableError {
  * or a lost connection never is, and neither is any `KMS.` code: the encryption key is normally that of the whole bucket,
  * and it can be enabled or connected again.
  */
-function isAnswerAboutObject(error: unknown): boolean {
+export function isAnswerAboutObject(error: unknown): boolean {
 	return error instanceof AwsError && error.code === "InvalidObjectState";
 }
 

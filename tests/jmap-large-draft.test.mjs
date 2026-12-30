@@ -350,6 +350,40 @@ test("a picture that is removed while the HTML is on its way stops the send, and
 	assert.equal(mail.attachments?.length ?? 0, 0);
 });
 
+test("a picture whose removal is halfway, seen only in the size of the HTML, stops the send too", async (t) => {
+	const kite = await fixture(t);
+	const hold = kite.holdBody();
+	const answer = submitWith(kite, hold.env);
+	await Promise.race([hold.asked, answer]);
+	// The removal has written the new size, and waits for the store before it deletes the file's row.
+	let writeNow;
+	const mayWrite = new Promise((resolve) => (writeNow = resolve));
+	let writes;
+	const writing = new Promise((resolve) => (writes = resolve));
+	const put = kite.env.BUCKET.put.bind(kite.env.BUCKET);
+	const paused = t.mock.method(kite.env.BUCKET, "put", async (...args) => {
+		writes();
+		await mayWrite;
+		return put(...args);
+	});
+	const [before] = kite.all("SELECT * FROM messages");
+	const [{ id: attachmentId }] = kite.all("SELECT id FROM message_attachments");
+	const removal = kite.route(app.draftFileRoute, "DELETE", undefined, { attachmentId });
+	await Promise.race([writing, removal]);
+	const [halfway] = kite.all("SELECT * FROM messages");
+	assert.ok(halfway.body_size < before.body_size);
+	assert.deepEqual({ ...halfway, body_size: 0 }, { ...before, body_size: 0 }, "nothing else in the row changed");
+	assert.equal(kite.all("SELECT id FROM message_attachments").length, 1, "the file is still named");
+	hold.release();
+	assert.match((await answer).notCreated?.s?.description ?? "it was sent", /was changed while/);
+	kite.nothingSent();
+	writeNow();
+	assert.equal((await removal).status, 200);
+	paused.mock.restore();
+	assert.deepEqual((await kite.submit()).notCreated, {});
+	assert.doesNotMatch(kite.state.sent[0].html, /cid:/);
+});
+
 test("a save that takes only the HTML away while the submission waits stops it", async (t) => {
 	const kite = await fixture(t);
 	const hold = kite.holdBody();

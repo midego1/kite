@@ -38,6 +38,7 @@ await build({
 			export { GET as zipRoute } from "./src/app/api/messages/[messageId]/attachments/zip/route.ts";
 			export { POST as unsubscribeRoute } from "./src/app/api/messages/[messageId]/unsubscribe/route.ts";
 			export { GET as messageRoute } from "./src/app/api/messages/[messageId]/route.ts";
+			export { GET as threadRoute } from "./src/app/api/messages/[messageId]/thread/route.ts";
 			export { GET as sharedFileRoute } from "./src/app/api/shared-files/[id]/route.ts";
 			export { GET as exportRoute } from "./src/app/api/export/messages/route.ts";
 			export { GET as driveFileRoute } from "./src/app/api/drive/files/[id]/content/route.ts";

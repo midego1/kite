@@ -110,7 +110,12 @@ export function MessageReader({ messageId }: { messageId: string }) {
 		const cachedData = shownFromCache(messageId);
 		const shown = !!cachedData;
 		// A message fetched ahead is shown at once, and this request's answer still replaces it.
-		const complete = shown && cachedData.attachments !== undefined && !cachedData.warmed;
+		// So does the answer over one that was read while the mail storage was away and holds only the text.
+		const complete =
+			shown &&
+			cachedData.attachments !== undefined &&
+			!cachedData.warmed &&
+			cachedData.message?.htmlBodyMissing !== "unavailable";
 		// What the local copy holds shows until the server answers. The server wins, but a failure is no answer.
 		let answered = false;
 		let fromCopy = false;

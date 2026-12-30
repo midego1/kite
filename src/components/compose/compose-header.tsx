@@ -21,6 +21,7 @@ import { t } from "@/lib/i18n/translator";
 
 /** The composer's title: what it is writing, or that its draft is loading or saved. */
 export function composeTitle({
+	minimized = false,
 	loadingDraft,
 	loadFailed,
 	unsaved,
@@ -30,7 +31,9 @@ export function composeTitle({
 }: {
 	loadingDraft: boolean;
 	loadFailed: boolean;
-	/** The last save was refused for its size. */
+	/** The bar of a minimized composer has room for two short words. */
+	minimized?: boolean;
+	/** The last save failed. It goes before what is being written, since a minimized composer shows nothing else. */
 	unsaved: boolean;
 	threading: ComposeThreading | null;
 	subject: string;
@@ -38,9 +41,9 @@ export function composeTitle({
 }) {
 	if (loadFailed) return t("Failed to load draft");
 	if (loadingDraft) return t("Loading draft");
+	if (unsaved) return minimized ? t("Not saved") : t("Could not save the draft");
 	if (threading?.inReplyTo) return t("Reply");
 	if (/^fwd?:/i.test(subject)) return t("Forward");
-	if (unsaved) return t("Could not save the draft");
 	return draftId ? t("Draft saved") : t("New Message");
 }
 

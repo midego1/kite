@@ -55,8 +55,8 @@ type RestoreRequest = {
 	source: RestoreJob["source"];
 	kept: KeptBackupRecord[];
 	userId: string | null;
-	/** For a recovery: the snapshot it restores, and the restore it recovers from. */
-	recovery?: { safety: KeptBackupRecord; of: NonNullable<RestoreJob["recoveryOf"]> };
+	/** For a recovery: the snapshot it restores, the restore it recovers from, and the state (`etag`) that was decided on. */
+	recovery?: { safety: KeptBackupRecord; of: NonNullable<RestoreJob["recoveryOf"]>; etag: string };
 };
 
 /** Refuses a new restore while one runs, and anything but a recovery while one is needed. */
@@ -112,6 +112,8 @@ async function checkCanStart(env: CloudflareEnv, recovery: boolean) {
  */
 async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = newId("rst")): Promise<RestoreJob> {
 	const current = await checkCanStart(env, !!request.recovery);
+	// A recovery saves nothing first, so it may only replace the restore that needed it, not one that ended well since.
+	if (request.recovery && current?.etag !== request.recovery.etag) throw new RestoreBusyError();
 	const now = new Date().toISOString();
 	const job: RestoreJob = {
 		version: RESTORE_JOB_VERSION,
@@ -167,8 +169,8 @@ export async function startStoredRestore(
 	backupId: string,
 	userId: string | null,
 ): Promise<RestoreJob | null> {
-	const last = (await readRestoreJob(env.BUCKET))?.job;
-	const other = await mayChooseOther(env, last);
+	const last = await readRestoreJob(env.BUCKET);
+	const other = await mayChooseOther(env, last?.job);
 	const load = () => selectRow(getDb(env), backups, eq(backups.id, backupId));
 	let backup = await load();
 	if (backup && isTryingAgain(backup)) {
@@ -209,7 +211,7 @@ export async function startStoredRestore(
 		source: { key: backup.r2Key, upload: false, filename: backup.filename },
 		kept: [kept],
 		userId,
-		recovery: other ? { safety: kept, of: { ...recoveryOf(last!), other: true } } : undefined,
+		recovery: other ? { safety: kept, of: { ...recoveryOf(last!.job), other: true }, etag: last!.etag } : undefined,
 	});
 }
 
@@ -218,15 +220,16 @@ export async function startStoredRestore(
  * `backups` table, which may not list it. Null when the latest restore needs no recovery.
  */
 export async function startSafetyRecovery(env: CloudflareEnv, userId: string | null): Promise<RestoreJob | null> {
-	const current = (await readRestoreJob(env.BUCKET))?.job;
+	const stored = await readRestoreJob(env.BUCKET);
+	const current = stored?.job;
 	const safety = current?.needsRecovery ? current.safety : null;
-	if (!current || !safety) return null;
+	if (!stored || !current || !safety) return null;
 	if (!isActiveRestore(current) && (await isSafetyLost(env, current))) throw new SafetyBackupLostError();
 	return startRestore(env, {
 		source: { key: safety.r2Key, upload: false, filename: safety.filename },
 		kept: [],
 		userId,
-		recovery: { safety, of: recoveryOf(current) },
+		recovery: { safety, of: recoveryOf(current), etag: stored.etag },
 	});
 }
 

@@ -170,14 +170,19 @@ async function findIn(stores: ObjectStore[], key: string): Promise<FoundObject |
 	return null;
 }
 
+/** Every store that may have `key`, its cold location included. */
+export async function sourcesOf(env: CloudflareEnv, key: string): Promise<ObjectStore[]> {
+	const storage = await getStorage(env);
+	return locationAwareSources(env, storage, storage.readChain(objectClassOf(key)), key);
+}
+
 /**
  * Looks for `key` in every store of its class that can be used now, its cold location included. Null does not mean
  * that the file is gone: for that, call it inside `foundOrGone`. It throws when one of those stores, or the database
  * that knows the cold location, answers an error and no other store has the file.
  */
 export async function findObject(env: CloudflareEnv, key: string): Promise<FoundObject | null> {
-	const storage = await getStorage(env);
-	return findIn(await locationAwareSources(env, storage, storage.readChain(objectClassOf(key)), key), key);
+	return findIn(await sourcesOf(env, key), key);
 }
 
 /**

@@ -11,6 +11,8 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -219,6 +221,21 @@ test("only uploads of its own are touched: no link, no strange name, nothing out
 	);
 	assert.equal(readFileSync(join(outside, "part-1"), "utf8"), "precious");
 	assert.equal(await (await open().get("inbound/mail.eml")).text(), "mail");
+});
+
+test("an upload that cannot be read does not hold up the others", LIMIT, async (t) => {
+	const { upload, clearTwice, left } = await server(t);
+	const closed = await upload("backups/closed.json", 9 * DAY);
+	await upload("backups/open.json", 9 * DAY);
+	const { readdir } = fsPromises;
+	t.mock.method(fsPromises, "readdir", async (path, ...args) => {
+		if (path === closed.path) throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+		return readdir(path, ...args);
+	});
+	syncBuiltinESMExports();
+	t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
+	assert.equal(await clearTwice(), 1);
+	assert.deepEqual(left(), [closed.uploadId]);
 });
 
 test("a folder that is a link itself is left alone", LIMIT, async (t) => {

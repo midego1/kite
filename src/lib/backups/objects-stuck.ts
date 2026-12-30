@@ -1,13 +1,12 @@
 import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { testStorage } from "@/lib/storage/health";
-import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { withinTime } from "@/lib/storage/time-limit-utils";
 import type { ObjectStore, Storage } from "@/lib/storage/types";
 import type { BackupObjectsRun } from "./objects-types";
 import { isAlone, MAX_FILE_TRIES, MAX_STUCK_FILES } from "./objects-utils";
-import { changed, ClaimLostError, findObject, seconds } from "./objects-store";
+import { changed, ClaimLostError, findObject, seconds, sourcesOf } from "./objects-store";
 
 /** Which one file it is that stops every worker, and whether it is that file or its storage. */
 
@@ -45,16 +44,16 @@ async function givesOthers(store: ObjectStore, { key, folder }: Work["from"]): P
 }
 
 /** The stores the file is read from: the one that has it, or, when that cannot be told, every one it may be in. */
-async function storesOf(env: CloudflareEnv, storage: Storage, key: string): Promise<ObjectStore[]> {
+async function storesOf(env: CloudflareEnv, key: string): Promise<ObjectStore[]> {
 	const found = await withinTime(ANSWER_WITHIN_MS, () => findObject(env, key)).catch(() => null);
-	return found ? [found.store] : storage.readChain(objectClassOf(key));
+	return found ? [found.store] : sourcesOf(env, key);
 }
 
 /** Whether the storages on both sides do for other files what they are asked to do for this one. */
 async function storagesWork(env: CloudflareEnv, { from, to }: Work): Promise<boolean> {
 	try {
 		const storage = await getStorage(env);
-		const stores = await storesOf(env, storage, from.key);
+		const stores = await storesOf(env, from.key);
 		const answers = await Promise.all([
 			...stores.map((store) => givesOthers(store, from)),
 			withinTime(ANSWER_WITHIN_MS, () => testStorage(to(storage).bucket)),

@@ -209,8 +209,8 @@ export function addToSample(sample: MissingFile[] | undefined, more: MissingFile
  */
 export function nextAgain(run: BackupObjectsCopyRun, stuck: string[] = []): BackupObjectsAgain | null {
 	const tries = run.again?.tries ?? 0;
-	const failed = run.failed > 0 && run.failed + (run.kept ?? 0) > stuck.length;
-	const open = failed || !!run.unchecked || (!isExactCopy(run) && run.missing > 0);
+	// `failed` counts those that are `kept` as well.
+	const open = run.failed > stuck.length || !!run.unchecked || (!isExactCopy(run) && run.missing > 0);
 	return open && tries < COPY_AGAIN_DELAYS_SECONDS.length ? startAgain(isExactCopy(run), tries + 1) : null;
 }
 

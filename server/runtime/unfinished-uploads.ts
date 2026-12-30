@@ -75,10 +75,10 @@ export class UnfinishedUploads {
 		const looks: typeof this.looks = new Map();
 		const found: string[] = [];
 		for (const uploadId of await this.folders()) {
-			// One that ends meanwhile is gone.
+			// One that ends meanwhile is gone, and one that cannot be read stays, without holding up the others.
 			const upload = await this.read(uploadId).catch((error: unknown) => {
-				if (isGone(error)) return null;
-				throw error;
+				if (!isGone(error)) logger.warn("storage.unfinished_upload_unreadable", { uploadId, error });
+				return null;
 			});
 			if (!upload || this.isUsed(uploadId) || now.getTime() - upload.newest < UNFINISHED_UPLOAD_MS) continue;
 			const before = this.looks.get(uploadId);

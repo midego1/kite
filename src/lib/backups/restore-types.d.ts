@@ -39,6 +39,14 @@ export type PreparedRestoreTable = {
 };
 
 /**
+ * What a restore does with the list of backups. The list says what is in storage now, which the data of a backup
+ * does not know: it names neither the backups made since nor those deleted since. So it "stays" as it is when the
+ * backup is of this install. Into another one the backup's own list is merged, like the other merge tables; and it is
+ * "replaced" with the list in the safety backup when a restore is undone that changed it.
+ */
+export type RestoredBackupList = "stays" | "replaced";
+
+/**
  * A validated backup, ready to be written table by table from its source. Plain JSON, so a restore job can keep
  * it with its state and continue in a later invocation without validating the file again.
  */
@@ -47,7 +55,10 @@ export type RestorePlan = {
 	/** The pre-0019 `message_bodies` table, merged into messages once they are restored. */
 	legacyBodies: BackupTableRange | null;
 	rowCount: number;
-	/** The tables this restore leaves untouched (PRESERVED_ON_RESTORE), decided before anything was written. */
+	/**
+	 * The tables this restore leaves untouched (PRESERVED_ON_RESTORE, and `backups` for a backup of this install),
+	 * decided before anything was written.
+	 */
 	preserved: string[];
 	/**
 	 * The connected accounts the backup restores (`external_accounts.id`); a message naming another one is restored
@@ -106,7 +117,7 @@ export type RestoreCursor = {
 
 export type RestoreRunOptions = {
 	writer?: import("./restore-writer").RestoreBatchWriter;
-	/** Upserts of backup rows that must stay listed, run right after the `backups` table is restored. */
+	/** Inserts of backup rows that must stay listed, run right after the `backups` table is restored, or at the end. */
 	keep?: RestoreStatement[];
 	from?: RestorePosition;
 	/** Epoch ms: stop at the first batch boundary after it and return where to continue. */

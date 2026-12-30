@@ -26,6 +26,13 @@ export const STALE_BACKUP_ERROR = "Backup was interrupted before it finished";
 /** Of a backup that Kite does not try again; `createScheduledBackupIfDue` knows such a nightly one by this text. */
 export const GIVEN_UP_BACKUP_ERROR = "Backup was interrupted three times, so Kite stopped trying";
 
+/** How long work that reads the database waits before it looks again whether a restore is over. */
+export const RESTORE_POLL_SECONDS = 60;
+export const HALF_DATABASE_ERROR =
+	"The last restore did not finish, so the database is not complete. Restore the previous data from the admin overview, then make a new backup.";
+export const REPLACED_DATABASE_ERROR =
+	"The database was replaced by a restore before the list of mail files was complete. Make a new backup.";
+
 /**
  * How long a delivery holds the backup it exports. A queue consumer on Workers runs for fifteen minutes at most, so
  * after that its holder has died; it is well under the time above, so a waiting message takes over before the check

@@ -3,7 +3,7 @@ import { getDb } from "@/db";
 import { inJsonArray, queryInChunks } from "@/db/chunk-utils";
 import { messages } from "@/db/schema";
 import { storageMigrations } from "@/db/schema/storage";
-import { restoreBlocksMigrations } from "@/lib/backups/restore-job-store";
+import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { mayMissObjects } from "@/lib/storage/out-of-reach";
@@ -29,8 +29,9 @@ export type RawSweepResult =
 
 /**
  * A Mail-class storage migration copies objects between stores and lists only one of them; a restore replaces the
- * `messages` rows the reference check reads. Both make an object look unreferenced that is not, so the sweep waits. It
- * also waits for a Mail store that cannot be used: the listing would be another store's, and move the saved position.
+ * `messages` rows the reference check reads, and one that stopped half way leaves some out until the data is put back.
+ * Both make an object look unreferenced that is not, so the sweep waits. It also waits for a Mail store that cannot be
+ * used: the listing would be another store's, and move the saved position.
  */
 async function sweepBlockedBy(env: CloudflareEnv): Promise<RawSweepBlock | null> {
 	if (await mayMissObjects(env, "mail")) return "storage_unreachable";
@@ -50,7 +51,7 @@ async function sweepBlockedBy(env: CloudflareEnv): Promise<RawSweepBlock | null>
 		// Before migration 0065 there are no storage migrations to wait for.
 		if (!isNoSuchTableError(error)) throw error;
 	}
-	return (await restoreBlocksMigrations(env.BUCKET)) ? "restore" : null;
+	return (await restoreIsUnderWay(env)) ? "restore" : null;
 }
 
 /** The intake objects pending self-hosted queue messages still name (`node_queue_messages`, Node only). */

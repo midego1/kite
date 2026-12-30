@@ -443,4 +443,69 @@ for (const [runtime, open] of [
 			assert.deepEqual(nightly.map((backup) => backup.status).sort(), ["completed", "failed"]);
 		},
 	);
+
+	test(`a delete that a restore ends in does not take the file of a listed backup (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 1 });
+		const older = await kite.backUp();
+		const id = await kite.backUp();
+		const row = await kite.row(id);
+		await restoreHalfway(kite, older);
+		let ended = false;
+		const { DB } = kite.env;
+		kite.env.DB = new Proxy(DB, {
+			get(target, name) {
+				const value = Reflect.get(target, name, target);
+				if (name !== "prepare") return typeof value === "function" ? value.bind(target) : value;
+				return (sql) => {
+					const statement = target.prepare(sql);
+					if (!sql.startsWith("DELETE FROM backups WHERE id")) return statement;
+					// The restore writes the row back, as one into another install can, and is over before the delete goes on.
+					const run = async (bound) => {
+						const result = await bound.run();
+						const { job } = await lib.readRestoreJob(kite.files);
+						await DB.prepare(
+							"INSERT INTO backups (id, status, `trigger`, r2_key, filename, size, created_at) VALUES (?, 'completed', 'manual', ?, ?, ?, 1)",
+						)
+							.bind(id, row.r2_key, row.filename, row.size)
+							.run();
+						const finishedAt = new Date().toISOString();
+						await kite.files.put(RESTORE_JOB, JSON.stringify({ ...job, status: "completed", finishedAt }));
+						ended = true;
+						return result;
+					};
+					return { bind: (...values) => ({ run: () => run(statement.bind(...values)) }) };
+				};
+			},
+		});
+		await lib.deleteBackup(kite.env, id);
+		kite.env.DB = DB;
+		assert.ok(ended);
+		assert.ok(await kite.row(id));
+		assert.ok(await kite.files.get(row.r2_key), "listed, so it has its file");
+	});
+
+	test(`an overtaken export leaves no file when its queue refuses (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 1 });
+		const older = await kite.backUp();
+		const id = await lib.createBackupRecord(kite.env, "manual", "owner");
+		const queue = kite.env.OUTBOUND_QUEUE;
+		const { send } = queue;
+		let overtaken = false;
+		kite.on.read = async (sql) => {
+			if (overtaken || !/FROM [`"]?messages\b/.test(sql)) return;
+			overtaken = true;
+			await restoreHalfway(kite, older);
+			queue.send = async () => {
+				throw new Error("refused");
+			};
+		};
+		await assert.rejects(lib.runDatabaseBackup(kite.env, id), /refused/);
+		kite.on.read = undefined;
+		queue.send = send;
+		assert.ok(overtaken);
+		assert.deepEqual(
+			(await kite.keys("backups/database/")).filter((key) => key.includes(id)),
+			[],
+		);
+	});
 }

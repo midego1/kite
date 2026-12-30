@@ -87,8 +87,12 @@ async function runDatabaseBackup(env: CloudflareEnv, backupId: string, waits = 0
 	} catch (error) {
 		if (await isOvertaken(env, before, error)) {
 			// The waits are for a run that another delivery holds, so they stay as they are.
-			if (await requeueBackupRun(env, run)) await runAfterRestore(env, backupRunMessage(backupId, waits));
-			return discardExport(env, run, r2Key);
+			try {
+				if (await requeueBackupRun(env, run)) await runAfterRestore(env, backupRunMessage(backupId, waits));
+			} finally {
+				await discardExport(env, run, r2Key);
+			}
+			return;
 		}
 		await failBackupRun(env, run, error instanceof Error ? error.message : "Backup failed");
 		throw error;

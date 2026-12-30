@@ -144,7 +144,8 @@ test("a reply that is not saved says so, also in the title of its minimized wind
 	await failSaves();
 	const docked = dockedComposer(page);
 	const dockedBody = docked.getByRole("textbox", { name: "Message body" });
-	await expect(dockedBody).toBeEditable();
+	// The recipient is there once the draft is loaded. toBeEditable also passes on the closed text box before that.
+	await expect(docked.getByRole("button", { name: /^Remove .*noor@example\.org/ })).toBeVisible();
 	await dockedBody.click();
 	await page.keyboard.type("First words");
 	await expect(dockedBody).toContainText("First words");
@@ -159,7 +160,6 @@ test("a reply that is not saved says so, also in the title of its minimized wind
 	await expect(popup.getByText("Reply", { exact: true })).toBeVisible();
 
 	await failSaves();
-	await expect(body).toBeEditable();
 	await body.click();
 	await page.keyboard.type("Not stored yet");
 	const notice = popup.getByRole("alert").filter({ hasText: NOT_SAVED });

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getEnv } from "@/lib/cloudflare";
-import { receiveProviderNotice } from "@/lib/email/provider-notices";
+import { clientAddress, receiveProviderNotice } from "@/lib/email/provider-notices";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { readTextBody } from "@/lib/http/request";
 
@@ -33,6 +33,6 @@ export async function POST(request: Request) {
 		body,
 		cameInAt: Date.now(),
 	} as const;
-	const answer = await receiveProviderNotice(env, notice);
+	const answer = await receiveProviderNotice(env, notice, clientAddress(request));
 	return NextResponse.json(answer.body, { status: answer.status });
 }

@@ -23,6 +23,7 @@ import {
 } from "./restore-job-utils";
 import type { PreparedRestore, RestoreBatchLimits, RestorePlan, RestorePosition } from "./restore-types";
 import { RestoreBatchWriter } from "./restore-writer";
+import { noteReceiving } from "@/lib/email/notice-door";
 import { keepSesMailForRestore } from "@/lib/aws/ses-receiving";
 import { createKeptBackupRecordStatement, createSafetyBackup } from "./safety";
 import { BACKUP_UPLOAD_PREFIX } from "./utils";
@@ -59,6 +60,10 @@ async function save(run: RestoreRun, patch: Partial<RestoreJob>): Promise<void> 
 
 /** Ends the job: releases the lease and removes an uploaded file, which is not needed any more. */
 async function finish(run: RestoreRun, patch: Partial<RestoreJob>): Promise<void> {
+	const { receiving } = run.job;
+	// The encrypted secret goes with the restore; only one that has to be put right still needs it.
+	if (receiving?.resend && !(patch.needsRecovery ?? run.job.needsRecovery))
+		patch = { ...patch, receiving: { ...receiving, resend: { setUp: receiving.resend.setUp } } };
 	await save(run, { ...patch, lease: null, finishedAt: new Date().toISOString() });
 	if (run.job.source.upload) await run.env.BUCKET.delete(run.job.source.key).catch(() => undefined);
 	logger.info("backup.restore_finished", { restoreId: run.job.id, status: run.job.status });
@@ -135,6 +140,7 @@ async function snapshot(run: RestoreRun): Promise<void> {
 	await keepSesMailForRestore(run.env);
 	await save(run, {
 		status: "restoring",
+		receiving: await noteReceiving(run.env),
 		safety: { ...safety, startedAt: safety.createdAt },
 		cursor: { at: RESTORE_START, pending: null },
 		interruptions: 0,

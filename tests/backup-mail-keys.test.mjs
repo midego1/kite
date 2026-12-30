@@ -26,6 +26,7 @@ const WRITERS = {
 	"src/lib/email/attachment-storage-batches.ts": [2, "attachments"],
 	"src/lib/email/attachment-storage.ts": [1, "attachments"],
 	"src/lib/email/bodies.ts": [1, "bodies"],
+	"src/lib/email/held-notices.ts": [1],
 	"src/lib/email/inbound.ts": [1, "inbound"],
 	"src/lib/email/intake.ts": [1, "inbound"],
 	"src/lib/email/raw-sweeper.ts": [1],

@@ -3,7 +3,7 @@ import { getEmailAddress } from "@/lib/email/address";
 import { getResendApiKey } from "@/lib/email/outbound-provider";
 import { intakeProviderMail } from "@/lib/email/provider-intake";
 import { resendDelivery, resendRecipients } from "@/lib/email/provider-intake-utils";
-import type { NoticeAnswer, ProviderNotice } from "@/lib/email/provider-notice-utils";
+import { RESEND_NOT_SET_UP, type NoticeAnswer, type ProviderNotice } from "@/lib/email/provider-notice-utils";
 import { getReceivedEmail } from "@/lib/email/resend-api";
 import { verifySvixSignature } from "@/lib/email/svix";
 
@@ -18,16 +18,12 @@ const answer = (body: Record<string, unknown>, status = 200): NoticeAnswer => ({
  */
 export async function handleResendNotice(
 	env: CloudflareEnv,
-	{
-		signature,
-		body,
-		cameInAt,
-		heldSince,
-	}: Pick<Extract<ProviderNotice, { provider: "resend" }>, "signature" | "body" | "cameInAt" | "heldSince">,
+	{ signature, body, cameInAt, heldSince, proven }: Extract<ProviderNotice, { provider: "resend" }>,
 ): Promise<NoticeAnswer> {
 	const secret = await getResendWebhookSecret(env);
-	if (!secret) return answer({ error: "Resend receiving is not set up" }, 503);
-	if (!(await verifySvixSignature(secret, signature, body, undefined, cameInAt)))
+	if (!secret) return RESEND_NOT_SET_UP;
+	// Proven before it was held, it counts also when the restored data has the secret of another hook.
+	if (!proven && !(await verifySvixSignature(secret, signature, body, undefined, cameInAt)))
 		return answer({ error: "Invalid signature" }, 401);
 
 	let event: ReceivedEvent;

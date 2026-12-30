@@ -1,8 +1,6 @@
 import { requireAwsConfig } from "@/lib/aws/config";
 import { deleteObject, getObject } from "@/lib/aws/s3";
 import { getSesReceivingState, SES_OBJECT_PREFIX } from "@/lib/aws/ses-receiving";
-import { databaseState } from "@/lib/backups/restore-job-store";
-import { wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { intakeProviderMail } from "@/lib/email/provider-intake";
 import { parseSesNotification, safeEqual, type SesNotification, type SnsEnvelope } from "@/lib/aws/ses-notification";
 import { verifySnsSignature } from "@/lib/aws/sns-signature";
@@ -24,13 +22,6 @@ async function trustedVerdicts(envelope: SnsEnvelope, notification: SesNotificat
 	return signed && ownKey ? notification.authenticationResults : null;
 }
 
-/** Whether the URL holds a token that is surely wrong, so its body need not be read. */
-export async function isForeignSesToken(env: CloudflareEnv, token: string): Promise<boolean> {
-	const since = Date.now();
-	const state = await getSesReceivingState(env);
-	return !(state && safeEqual(token, state.token)) && wasWholeSince(await databaseState(env), since);
-}
-
 const answer = (body: Record<string, unknown>, status = 200): NoticeAnswer => ({ status, body });
 
 /**
@@ -46,10 +37,11 @@ const answer = (body: Record<string, unknown>, status = 200): NoticeAnswer => ({
  */
 export async function handleSesNotice(
 	env: CloudflareEnv,
-	{ token, body, heldSince }: { token: string; body: string; heldSince?: number },
+	{ token, body, heldSince, proven }: { token: string; body: string; heldSince?: number; proven?: boolean },
 ): Promise<NoticeAnswer> {
 	const state = await getSesReceivingState(env);
-	if (!state || !safeEqual(token, state.token)) return { ...answer({ error: "Forbidden" }, 403), notSetUp: !state };
+	if (!state || !(proven || safeEqual(token, state.token)))
+		return { ...answer({ error: "Forbidden" }, 403), notSetUp: !state };
 
 	let envelope: SnsEnvelope;
 	try {

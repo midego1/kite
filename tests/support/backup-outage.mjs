@@ -64,6 +64,8 @@ await build({
 			export { bulkItems, deleteItemForever } from "./src/lib/drive/items.ts";
 			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
 			export { purgeDrive } from "./src/lib/drive/retention.ts";
+			export { removeDomainForUser } from "./src/lib/domains/service.ts";
+			export { leavePlace, takePlace } from "./src/lib/email/held-notices.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { runInboundQueueMessage } from "./src/lib/email/inbound-queue.ts";
 			export { intakeIncomingMail } from "./src/lib/email/intake.ts";

@@ -2,9 +2,15 @@ import { databaseState } from "@/lib/backups/restore-job-store";
 import type { DatabaseState } from "@/lib/backups/restore-job-types";
 import { wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { RESTORE_POLL_SECONDS } from "@/lib/backups/utils";
+import { leavePlace } from "@/lib/email/held-notices";
 import { processInboundMessage, type InboundQueueMessage } from "@/lib/email/inbound";
 import { RECEIVE_GIVEN_UP_ACTION } from "@/lib/email/inbound-queue-utils";
-import { isProviderNotice, type ProviderNotice } from "@/lib/email/provider-notice-utils";
+import {
+	isProviderNotice,
+	NOTICE_REFUSED_ACTION,
+	NoticeRefusedError,
+	type ProviderNotice,
+} from "@/lib/email/provider-notice-utils";
 import { processHeldNotice } from "@/lib/email/provider-notices";
 import { nextRoundDelaySeconds, RECEIVE_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { createLogger } from "@/lib/logger.mjs";
@@ -19,8 +25,24 @@ type InboundWork = InboundQueueMessage | ProviderNotice;
 const nameOf = (work: InboundWork) =>
 	isProviderNotice(work) ? { provider: work.provider } : { rawR2Key: work.rawR2Key };
 
+/**
+ * Notes that a held notice was not accepted by the settings of the restored data, for Admin → Activity. It raises no
+ * alert: nothing shows that there was a mail. Whether it was written down.
+ */
+async function recordRefused(env: CloudflareEnv, work: InboundWork, reason: string): Promise<boolean> {
+	log.warn("inbound.notice_refused", { ...nameOf(work), reason });
+	try {
+		await createAuditLog(env, { action: NOTICE_REFUSED_ACTION, metadata: { ...nameOf(work), reason } });
+		return true;
+	} catch (failure) {
+		log.error("inbound.notice_refused_unrecorded", { error: failure });
+		return false;
+	}
+}
+
 /** Whether an administrator will be told; the alert counts the audit rows. */
 async function recordGivenUp(env: CloudflareEnv, work: InboundWork, error: unknown): Promise<boolean> {
+	if (error instanceof NoticeRefusedError) return recordRefused(env, work, error.message);
 	log.error("inbound.given_up", { ...nameOf(work), error });
 	try {
 		const metadata = { ...("to" in work ? { to: work.to } : {}), ...nameOf(work) };
@@ -52,15 +74,56 @@ async function hold(env: CloudflareEnv, work: InboundWork, { state }: DatabaseSt
 	log.info("inbound.held", { ...nameOf(work), reason: "restore", delaySeconds });
 }
 
-/** Does the work. Whether nothing is left that a restore could undo: a mail's row can go, a notice's mail waits by itself. */
-async function isDoneForGood(
+/**
+ * Does the work. "done" when nothing is left that a restore could undo: a mail's row can go, a notice's mail waits by
+ * itself. Else what is to be written down once no restore was in the way, if anything.
+ */
+async function doWork(
 	env: CloudflareEnv,
 	work: InboundWork,
 	attempt: { finalAttempt: boolean; waiting: boolean },
-): Promise<boolean> {
-	if (isProviderNotice(work)) return processHeldNotice(env, work);
-	await processInboundMessage(env, work, attempt);
-	return false;
+): Promise<"done" | { refused: string | null }> {
+	if (!isProviderNotice(work)) {
+		await processInboundMessage(env, work, attempt);
+		return { refused: null };
+	}
+	const refused = await processHeldNotice(env, work);
+	return refused === null ? "done" : { refused };
+}
+
+/** A notice that is done with gives its place back. */
+async function release(env: CloudflareEnv, work: InboundWork): Promise<void> {
+	if (isProviderNotice(work)) await leavePlace(env, work.place);
+}
+
+/**
+ * What follows work that failed while no restore was in the way: one more try of the queue or one more round, or the
+ * end, once that is written down.
+ */
+async function failRound(
+	env: CloudflareEnv,
+	work: InboundWork,
+	error: unknown,
+	{ final, waited }: { final: boolean; waited: number },
+): Promise<void> {
+	const outOfTime = waited >= RECEIVE_WAIT_LIMIT_MS;
+	if (!final && (outOfTime || work.waitingSince === undefined)) throw error;
+	if (outOfTime && (await recordGivenUp(env, work, error))) {
+		await release(env, work);
+		throw error;
+	}
+	const delaySeconds = nextRoundDelaySeconds(waited);
+	try {
+		await env.INBOUND_QUEUE.send(
+			{ ...work, waitingSince: work.waitingSince ?? Date.now() },
+			{ contentType: "json", delaySeconds },
+		);
+	} catch (refused) {
+		// The queue tries this delivery again while it still may; after that nobody would hear of the message.
+		if (final && !outOfTime) await recordGivenUp(env, work, refused);
+		throw refused;
+	}
+	log.warn("inbound.waiting", { ...nameOf(work), delaySeconds, error });
 }
 
 /**
@@ -94,29 +157,19 @@ export async function runInboundQueueMessage(
 	const before = await databaseState(env).catch(() => null);
 	if (before && before.state !== "whole" && (await heldFor(before))) return;
 	let after: DatabaseState;
+	let result: Awaited<ReturnType<typeof doWork>>;
 	try {
 		const attempt = { finalAttempt: final && outOfTime, waiting: final && firstRound };
-		if (await isDoneForGood(env, payload, attempt)) return;
+		result = await doWork(env, payload, attempt);
+		if (result === "done") return await release(env, payload);
 		after = await databaseState(env);
 	} catch (error) {
 		const now = await databaseState(env).catch(() => null);
 		if (now && (await heldFor(now))) return;
-		// Given up only once that is written down; otherwise one more round follows.
-		if (outOfTime && (!final || (await recordGivenUp(env, payload, error)))) throw error;
-		if (firstRound && !final) throw error;
-		const delaySeconds = nextRoundDelaySeconds(waited);
-		try {
-			await env.INBOUND_QUEUE.send(
-				{ ...payload, waitingSince: payload.waitingSince ?? Date.now() },
-				{ contentType: "json", delaySeconds },
-			);
-		} catch (refused) {
-			// The queue tries this delivery again while it still may; after that nobody would hear of the message.
-			if (final && !outOfTime) await recordGivenUp(env, payload, refused);
-			throw refused;
-		}
-		log.warn("inbound.waiting", { ...nameOf(payload), delaySeconds, error });
+		await failRound(env, payload, error, { final, waited });
 		return;
 	}
-	await heldFor(after);
+	if (await heldFor(after)) return;
+	if (result.refused) await recordRefused(env, payload, result.refused);
+	await release(env, payload);
 }

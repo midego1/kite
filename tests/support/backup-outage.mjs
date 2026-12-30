@@ -37,11 +37,15 @@ await build({
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
 			export { startSafetyRecovery, startStoredRestore, startUploadedRestore } from "./src/lib/backups/restore.ts";
+			export { createSafetyBackup } from "./src/lib/backups/safety.ts";
 			export { readRestoreJob } from "./src/lib/backups/restore-job-store.ts";
 			export { processRestoreMessage, runRestoreMaintenance } from "./src/lib/backups/restore-job.ts";
 			export { processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
-			export { deleteExpiredBackups, runDatabaseBackup, runScheduledDatabaseBackup } from "./src/lib/backups/runner.ts";
-			export { createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
+			import { processBackupRunMessage } from "./src/lib/backups/runner.ts";
+			export const runDatabaseBackup = (env, backupId, waits) =>
+				processBackupRunMessage(env, { kind: "backup.run", backupId, waits });
+			export { deleteExpiredBackups, processBackupRunMessage, runScheduledDatabaseBackup } from "./src/lib/backups/runner.ts";
+			export { BackupBusyError, createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
 			export { collectAlertSnapshot } from "./src/lib/alerts/snapshot.ts";
 			export { ALERT_POLICY, evaluateAlertRules, renderAlertEmail } from "./src/lib/alerts/rules-utils.ts";
 			export { refuseCopy } from "./src/lib/backups/objects-utils.ts";

@@ -106,7 +106,7 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
 	const handle = (body) => {
-		if (body.kind === "backup.run") return lib.runDatabaseBackup(env, body.backupId, body.waits);
+		if (body.kind === "backup.run") return lib.processBackupRunMessage(env, body);
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
 		return lib.processBackupObjectsMessage(env, body);
 	};
@@ -237,22 +237,14 @@ export async function restoreHalfway(kite, id) {
 }
 
 /**
- * Restores the database from a backup, and does `during` once while the restore has emptied the tables. With `fails` the restore cannot read on after that, so it puts everything back.
+ * Restores the database from a backup, and does `during` while only the first tables are back. With `fails` the
+ * restore cannot read on after that, so it puts everything back.
  */
 export async function restoreDatabase(kite, id, { during, fails = false }) {
-	assert.ok(await lib.startStoredRestore(kite.env, id, "owner"));
-	const backup = await kite.row(id);
-	let met = false;
-	// The restore saves where it is before each batch.
-	kite.on.put = async (key) => {
-		if (met || key !== RESTORE_JOB || (await mailCount(kite))) return;
-		met = true;
-		await during();
-		if (fails) await kite.files.put(backup.r2_key, "x".repeat(backup.size));
-	};
+	await restoreHalfway(kite, id);
+	await during();
+	if (fails) await spoil(kite, id);
 	await kite.work({ end: Date.now() + 2 * HOUR });
-	kite.on.put = undefined;
-	assert.ok(met, "the tables were never empty");
 	const { job } = await lib.readRestoreJob(kite.env.BUCKET);
 	assert.deepEqual([job.status, job.needsRecovery], [fails ? "rolled_back" : "completed", false]);
 	return job;
@@ -263,7 +255,7 @@ export async function lateAndNow(kite, slow) {
 	await slow.late();
 	const due = kite.queue.splice(0);
 	for (const message of due) {
-		if (message.due <= Date.now()) await kite.deliver(message.body);
+		if (message.due <= Date.now() && message.body.kind !== "backup.restore") await kite.deliver(message.body);
 		else kite.queue.push(message);
 	}
 }

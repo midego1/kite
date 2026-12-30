@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, opendir, realpath, unlink } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { databaseState } from "@/lib/backups/restore-job-store";
 import { mayCleanUp } from "@/lib/backups/restore-job-utils";
 import { rawEnvOf } from "@/lib/storage";
@@ -11,6 +11,11 @@ const logger = createLogger("half-written-files");
 
 /** As `begin` names them, behind the name of the file they were to become. */
 const HALF_WRITTEN = /.\.[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.partial$/;
+/**
+ * The folder of an attachment as older releases kept it, `attachments/<message>/<id>/<name>`, and of its copy in a backup.
+ * The name there is the sender's own and may look like ours, so nothing in it is taken for left over.
+ */
+const NAMED_BY_SENDERS = /(?:^|\/)attachments\/[^/]+\/[^/]+$/;
 /** Names read at once: a folder of a million mails is never in memory as a whole. */
 const NAMES_AT_ONCE = 1024;
 
@@ -55,7 +60,9 @@ export class HalfWrittenFiles {
 		const info = await lstat(path);
 		if (!info.isFile()) return null;
 		const folder = dirname(path);
-		if ((await realpath(folder)) !== join(await realpath(this.root), relative(this.root, folder))) return null;
+		const within = relative(this.root, folder);
+		if (NAMED_BY_SENDERS.test(within.split(sep).join("/"))) return null;
+		if ((await realpath(folder)) !== join(await realpath(this.root), within)) return null;
 		const described = await lstat(`${path}.meta.json`).then(
 			() => true,
 			(error) => !isGone(error),

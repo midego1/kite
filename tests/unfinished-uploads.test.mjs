@@ -461,8 +461,16 @@ test("only half written files of its own are touched: no link, no other name, no
 	const named = `attachments/m/notes.${UUID}.partial`;
 	await open().put(named, "mine");
 	for (const end of ["", ".meta.json"]) age(join(root, named + end), 90 * DAY);
-	assert.equal(await night(), 1);
-	assert.ok(!existsSync(good.file));
+	// The same with the server stopped before its description was written, and its copy in a backup.
+	const sent = `attachments/m/a/notes.${UUID}.partial`;
+	for (const key of [sent, `backups/objects/bak_1/files/${sent}`]) {
+		mkdirSync(join(root, key, ".."), { recursive: true });
+		kept.push(old(join(root, key)));
+	}
+	// A new attachment has no name of its own in its key.
+	const attachment = await cutOff("attachments/m/b", 9 * DAY);
+	assert.equal(await night(), 2);
+	assert.ok(!existsSync(good.file) && !existsSync(attachment.file));
 	for (const path of kept) assert.equal(readFileSync(path, "utf8"), "precious", path);
 	assert.equal(await (await open().get(named)).text(), "mine");
 	assert.ok(existsSync(join(root, "inbound", `c.eml.${UUID}.partial`)));

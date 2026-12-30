@@ -9,7 +9,7 @@ import { newId } from "@/lib/ids";
 import { writeBackupObject } from "./backup-writer";
 import type { RestoreJob } from "./restore-job-types";
 import { readRestoreJob, RestoreLeaseLostError, writeRestoreJob } from "./restore-job-store";
-import { isActiveRestore, RESTORE_JOB_VERSION, restoreJobMessage } from "./restore-job-utils";
+import { databaseReplacedAt, isActiveRestore, RESTORE_JOB_VERSION, restoreJobMessage } from "./restore-job-utils";
 import type { KeptBackupRecord } from "./safety-types";
 import { BACKUP_UPLOAD_PREFIX } from "./utils";
 
@@ -95,6 +95,7 @@ async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = ne
 		interruptions: 0,
 		rowCount: 0,
 		error: null,
+		replacedAt: current ? databaseReplacedAt(current.job) : null,
 		changed: false,
 		// A recovery leaves the database needing one until it completes.
 		needsRecovery: !!request.recovery,
@@ -118,9 +119,8 @@ function toSeconds(date: Date | null): number | null {
 
 /**
  * Restores a completed backup straight from storage, which is how a backup
- * larger than any upload limit comes back. Its own row is written back right
- * after the `backups` table, so it stays listed even when it is newer than the
- * data it restores. Returns null when there is no such completed backup.
+ * larger than any upload limit comes back. Its own row stays listed, also when
+ * it is newer than the data it restores. Returns null when there is no such completed backup.
  */
 export async function startStoredRestore(
 	env: CloudflareEnv,
@@ -183,7 +183,14 @@ export async function startSafetyRecovery(env: CloudflareEnv, userId: string | n
 		kept: [],
 		userId,
 		// A failed recovery hands the original restore on, so the next attempt still names it.
-		recovery: { safety, of: current.recoveryOf ?? { id: current.id, error: current.error } },
+		recovery: {
+			safety,
+			of: current.recoveryOf ?? {
+				id: current.id,
+				error: current.error,
+				list: current.plan?.preserved?.includes("backups") ? "stays" : "replaced",
+			},
+		},
 	});
 }
 

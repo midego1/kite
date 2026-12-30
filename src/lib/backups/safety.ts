@@ -1,9 +1,10 @@
 import { newId } from "@/lib/ids";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseSnapshot } from "./export";
+import { databaseState } from "./restore-job-store";
 import type { RestoreStatement } from "./restore-types";
 import type { KeptBackupRecord, SafetyBackup, SafetyBackupTrigger } from "./safety-types";
-import { BACKUP_PREFIX, createBackupFilename } from "./utils";
+import { BACKUP_PREFIX, createBackupFilename, HALF_DATABASE_ERROR } from "./utils";
 
 /**
  * Saves a full snapshot to R2 before a restore or a migration changes the
@@ -39,33 +40,42 @@ export async function createSafetyBackup(
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backups'",
 	).first<{ name: string }>();
 	if (backupsTable) {
-		const statement = createSafetyBackupRecordStatement(record);
-		await env.DB.prepare(statement.sql)
-			.bind(...statement.params)
+		// Migrations can be applied to what a restore left half done; a backup of that must not pass for a good one.
+		const half = (await databaseState(env)).state === "half";
+		await env.DB.prepare(
+			"INSERT INTO backups (id, status, `trigger`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT id FROM users WHERE id = ?), ?, ?, ?)",
+		)
+			.bind(
+				id,
+				half ? "failed" : "completed",
+				trigger,
+				r2Key,
+				filename,
+				object.size,
+				half ? HALF_DATABASE_ERROR : null,
+				record.createdByUserId,
+				startedAt,
+				startedAt,
+				record.completedAt,
+			)
 			.run();
 	}
 	return record;
 }
 
 /**
- * Upserts the safety backup's row. Restore replaces the whole `backups`
- * table, so the restore writes it again right after that table; the
- * creator is only linked when that user exists in the restored data.
+ * Lists a completed backup that a restore must keep: its safety backup and the one it restores. Where the restore
+ * leaves the list alone, or only adds to it, their rows are there and stay as they are now. One that is `replaced`
+ * loses them: then the row is written as it was, with its objects_* columns if it is a full backup (they exist: a
+ * restore runs only on a migrated database), since without them its mail files would be hidden and their copies
+ * orphaned. The creator is only linked when that user exists in the restored data.
  */
-function createSafetyBackupRecordStatement(record: Omit<SafetyBackup, "content">): RestoreStatement {
-	return createKeptBackupRecordStatement({ ...record, startedAt: record.createdAt });
-}
-
-/**
- * The same upsert for any completed backup a restore must keep listed, such as the one being restored. A full
- * backup also keeps its objects_* columns (they exist: a restore runs only on a migrated database); without them
- * INSERT OR REPLACE would null them, hiding its mail files and orphaning their copies.
- */
-export function createKeptBackupRecordStatement(record: KeptBackupRecord): RestoreStatement {
+export function createKeptBackupRecordStatement(record: KeptBackupRecord, replaced: boolean): RestoreStatement {
+	const insert = `INSERT OR ${replaced ? "REPLACE" : "IGNORE"} INTO backups`;
 	const objects = record.objects;
 	if (objects)
 		return {
-			sql: "INSERT OR REPLACE INTO backups (id, status, `trigger`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at, objects_status, objects_prefix, objects_count, objects_size, objects_missing, objects_failed, objects_cursor, objects_restore, objects_updated_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at, objects_status, objects_prefix, objects_count, objects_size, objects_missing, objects_failed, objects_cursor, objects_restore, objects_updated_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			params: [
 				record.id,
 				record.trigger,
@@ -88,7 +98,7 @@ export function createKeptBackupRecordStatement(record: KeptBackupRecord): Resto
 			],
 		};
 	return {
-		sql: "INSERT OR REPLACE INTO backups (id, status, `trigger`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?)",
+		sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?)`,
 		params: [
 			record.id,
 			record.trigger,

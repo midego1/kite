@@ -17,7 +17,13 @@ import {
 	restoreRowError,
 } from "./restore-utils";
 import { executeDatabaseRestore, restoredRow } from "./restore-engine";
-import type { BackupSource, BackupTableRange, PreparedRestore, PreparedRestoreTable } from "./restore-types";
+import type {
+	BackupSource,
+	BackupTableRange,
+	PreparedRestore,
+	PreparedRestoreTable,
+	RestoredBackupList,
+} from "./restore-types";
 
 const BACKUP_TABLES: DatabaseBackupTable[] = [
 	"users",
@@ -483,31 +489,42 @@ function rowChecker(targets: Map<string, Omit<PreparedRestoreTable, "range">>) {
  * `preserved` overrides which tables the restore leaves alone; a rollback passes the set the restore it undoes
  * decided on, because the half-restored database would no longer tell. `merge` overrides which tables are
  * merged instead of emptied and replaced (`MERGED_ON_RESTORE` normally; a rollback passes none, so undoing a
- * failed restore always replaces them outright instead of leaving a partial merge in place).
+ * failed restore always replaces them outright instead of leaving a partial merge in place). `list` says what
+ * becomes of the `backups` table when the database cannot tell (`RestoredBackupList`), for a recovery.
  */
 export async function prepareDatabaseRestore(
 	db: D1Database,
 	content: BackupSource | ArrayBuffer | Uint8Array,
-	options: { preserved?: string[]; merge?: readonly string[] } = {},
+	options: { preserved?: string[]; merge?: readonly string[]; list?: RestoredBackupList } = {},
 ): Promise<PreparedRestore> {
 	const source = "read" in content ? content : memoryBackupSource(content);
 	const databaseTables = await listApplicationTables(db);
 	const preserved = options.preserved ? new Set(options.preserved) : await livePreservedTables(db, databaseTables);
 	const merge = new Set(options.merge ?? MERGED_ON_RESTORE);
+	if (!options.merge && options.list !== "replaced") merge.add("backups");
+	const isOwn = options.list === "stays" ? () => true : await ownDocumentCheck(db, databaseTables);
 	const targets = await restoreTargets(db, databaseTables, preserved, merge);
 	// Pass one also notes the connected accounts the backup restores, so a message naming another one is restored
 	// without it instead of failing the foreign key, and the report messages its bounced addresses name.
 	const externalAccountIds = new Set<string>();
 	const reportMessageIds = new Set<string>();
+	let own = false;
 	const checkRow = rowChecker(targets);
 	const { document, ranges } = await indexBackupDocument(source, (table, row) => {
-		if (isDatabaseRecord(row)) noteRestoreLink(table, row, externalAccountIds, reportMessageIds);
+		if (isDatabaseRecord(row)) {
+			noteRestoreLink(table, row, externalAccountIds, reportMessageIds);
+			own ||= isOwn(table, row);
+		}
 		return checkRow(table, row);
 	});
 	if (isPartialBackupDocument(document))
 		throw new Error(
 			"This backup contains selected table groups only. Restore requires a backup that includes every table group.",
 		);
+	if (own && merge.has("backups")) {
+		preserved.add("backups");
+		targets.delete("backups");
+	}
 	const tables: PreparedRestoreTable[] = [];
 	for (const table of BACKUP_TABLES) {
 		const range = ranges.get(table) ?? null;
@@ -527,6 +544,15 @@ export async function prepareDatabaseRestore(
 		externalAccountIds: [...externalAccountIds],
 		reportMessageIds: [...reportMessageIds],
 	};
+}
+
+/** Whether a row shows that the document comes from this install: it holds a user this one has too. */
+async function ownDocumentCheck(db: D1Database, databaseTables: Set<string>) {
+	const { results } = databaseTables.has("users")
+		? await db.prepare("SELECT id FROM users").all<{ id: string }>()
+		: { results: [] };
+	const users = new Set(results.map((user) => user.id));
+	return (table: string, row: DatabaseRecord) => table === "users" && users.has(String(row.id));
 }
 
 function noteRestoreLink(

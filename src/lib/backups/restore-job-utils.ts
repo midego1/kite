@@ -55,7 +55,9 @@ export function isActiveRestore(job: Pick<RestoreJob, "status">): boolean {
 
 /** When the database last became that of a backup, as an ISO date: with this restore, or one before it. */
 export function databaseReplacedAt(job: RestoreJob): string | null {
-	return job.status === "completed" && !job.recoveryOf ? job.finishedAt : (job.replacedAt ?? null);
+	return job.status === "completed" && (!job.recoveryOf || job.recoveryOf.other)
+		? job.finishedAt
+		: (job.replacedAt ?? null);
 }
 
 /**

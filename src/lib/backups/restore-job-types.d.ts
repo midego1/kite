@@ -54,9 +54,10 @@ export type RestoreJob = {
 	/**
 	 * Set on a job restoring the safety backup of a restore that could not be rolled back (`safety` is that
 	 * backup): it takes no snapshot of its own and never rolls back, it only completes or stays to be recovered.
-	 * `list` is what that restore did with the list of backups; an older release replaced it.
+	 * `list` is what that restore did with the list of backups; an older release replaced it. `other` says that the
+	 * safety backup was lost and somebody chose another backup, which is in `safety` then.
 	 */
-	recoveryOf: { id: string; error: string | null; list?: RestoredBackupList } | null;
+	recoveryOf: { id: string; error: string | null; list?: RestoredBackupList; other?: boolean } | null;
 	/** The applied migrations when the current plan was made; a restore does not continue on a changed schema. */
 	schema: string | null;
 };

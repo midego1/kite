@@ -3,7 +3,9 @@ import { getDb } from "@/db";
 import { inJsonArray, queryInChunks } from "@/db/chunk-utils";
 import { messages } from "@/db/schema";
 import { storageMigrations } from "@/db/schema/storage";
-import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import type { DatabaseState } from "@/lib/backups/restore-job-types";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { mayMissObjects } from "@/lib/storage/out-of-reach";
@@ -33,7 +35,7 @@ export type RawSweepResult =
  * Both make an object look unreferenced that is not, so the sweep waits. It also waits for a Mail store that cannot be
  * used: the listing would be another store's, and move the saved position.
  */
-async function sweepBlockedBy(env: CloudflareEnv): Promise<RawSweepBlock | null> {
+async function sweepBlockedBy(env: CloudflareEnv, database: DatabaseState): Promise<RawSweepBlock | null> {
 	if (await mayMissObjects(env, "mail")) return "storage_unreachable";
 	try {
 		const [running] = await getDb(env)
@@ -51,7 +53,7 @@ async function sweepBlockedBy(env: CloudflareEnv): Promise<RawSweepBlock | null>
 		// Before migration 0065 there are no storage migrations to wait for.
 		if (!isNoSuchTableError(error)) throw error;
 	}
-	return (await restoreIsUnderWay(env)) ? "restore" : null;
+	return database.state === "whole" ? null : "restore";
 }
 
 /** The intake objects pending self-hosted queue messages still name (`node_queue_messages`, Node only). */
@@ -100,7 +102,8 @@ export async function sweepOrphanedRawMail(
 	now = new Date(),
 	options: { pageSize?: number; maxPages?: number } = {},
 ): Promise<RawSweepResult> {
-	const blocked = await sweepBlockedBy(env);
+	const database = await databaseState(env);
+	const blocked = await sweepBlockedBy(env, database);
 	if (blocked) {
 		logger.info("email.raw_sweep_skipped", { reason: blocked });
 		return { skipped: blocked };
@@ -119,6 +122,11 @@ export async function sweepOrphanedRawMail(
 		const { due, reachedYoung } = dueRawObjects(listing.objects as RawSweepObject[], now);
 		if (!due.length) break;
 		const referenced = await referencedKeys(env, due);
+		// Asked again, because a restore may have started while the rows were read. The next run judges this page.
+		if (!isSameDatabase(database, await databaseState(env))) {
+			logger.info("email.raw_sweep_skipped", { reason: "restore", scanned, removed });
+			return { skipped: "restore" };
+		}
 		const orphans = due.filter((key) => !referenced.has(key) && !queued.has(key));
 		if (orphans.length) {
 			await env.BUCKET.delete(orphans);

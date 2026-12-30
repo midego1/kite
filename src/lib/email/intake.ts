@@ -93,6 +93,7 @@ export async function intakeIncomingMail(
 		headers: input.headers,
 		authenticationResults: input.authenticationResults ?? null,
 		...(input.privateClient ? { privateClient: true } : {}),
+		...(input.heldSince === undefined ? {} : { heldSince: input.heldSince }),
 	};
 	if (inboundQueuePayloadTooLarge(payload)) {
 		await actions.reject?.(INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON);

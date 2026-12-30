@@ -1,8 +1,11 @@
 import type { InboundQueueMessage } from "./src/lib/email/inbound";
+import { isProviderNotice, type ProviderNotice } from "./src/lib/email/provider-notice-utils";
 import type { WebhookRetryMessage } from "./src/lib/email/webhooks";
 import { MODULE_MANIFESTS } from "./src/lib/modules/registry";
 
-export function isInboundQueueMessage(payload: unknown): payload is InboundQueueMessage {
+/** What the inbound queue holds: a stored message, or a provider's notice that waited for a restore. */
+export function isInboundQueueMessage(payload: unknown): payload is InboundQueueMessage | ProviderNotice {
+	if (isProviderNotice(payload)) return true;
 	return (
 		typeof payload === "object" && payload !== null && "rawR2Key" in payload && "from" in payload && "to" in payload
 	);

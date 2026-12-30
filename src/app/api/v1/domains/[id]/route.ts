@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getEnv } from "@/lib/cloudflare";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { canManageDomains } from "@/lib/auth/admin";
+import { DatabaseRestoringError } from "@/lib/backups/restore-job-store";
 import { getDomainForUser, removeDomainForUser } from "@/lib/domains/service";
 
 type Params = { params: Promise<{ id: string }> };
@@ -33,6 +34,7 @@ export async function DELETE(request: Request, { params }: Params) {
 		const result = await removeDomainForUser(getEnv(), auth.userId, id);
 		return NextResponse.json({ ok: true, ...result });
 	} catch (err) {
+		if (err instanceof DatabaseRestoringError) return NextResponse.json({ error: err.message }, { status: 409 });
 		const message = err instanceof Error ? err.message : "Failed to remove domain";
 		return NextResponse.json({ error: message }, { status: 400 });
 	}

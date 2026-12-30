@@ -13,6 +13,7 @@ import { parseRecipientAddress } from "@/lib/email/recipient-address";
 import { findSenderMailbox, isAssistantAddressTaken, isInstallDomain } from "@/lib/email/routing";
 import { SEND_WAIT_LIMIT_MS } from "@/lib/email/queue-wait-utils";
 import { newId } from "@/lib/ids";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { analyzeAuthentication } from "@/lib/spam/analyzers/authentication";
 import {
@@ -34,6 +35,14 @@ const MAX_SUBJECT_CHARS = 200;
 
 function headerLookup(headers: Record<string, string> | undefined) {
 	return (name: string) => headers?.[name] ?? headers?.[name.toLowerCase()] ?? null;
+}
+
+/**
+ * When a request came in: one that waited for the storage or for a restore is no replay, and keeps the day and the
+ * deadline it had.
+ */
+function cameInAt({ heldSince, waitingSince }: InboundQueueMessage): Date {
+	return new Date(heldSince ?? waitingSince ?? Date.now());
 }
 
 /** Midnight UTC of `now`, in seconds, for the daily counters (matches the auto-read spend caps' convention). */
@@ -192,8 +201,7 @@ async function parseAndGuard(
 	const signals = analyzeAuthentication(payload.authenticationResults, fromParsed?.domain ?? "");
 	if (!authPassedFromSignals(signals)) return null;
 
-	// A request that waited for the storage is as old as it was when it came in, not a replay.
-	if (!isWithinReplayWindow(parsed.date, new Date(payload.waitingSince ?? Date.now()))) return null;
+	if (!isWithinReplayWindow(parsed.date, cameInAt(payload))) return null;
 
 	return { parsed, fromAddress };
 }
@@ -311,7 +319,11 @@ export async function acceptAssistantRequest(
 	assistantAddressId: string | undefined,
 ): Promise<void> {
 	const db = getDb(env);
-	const drop = () => deleteRaw(env, payload.rawR2Key);
+	const since = Date.now();
+	const drop = async () => {
+		await assertWholeSince(env, since);
+		await deleteRaw(env, payload.rawR2Key);
+	};
 
 	const guarded = await parseAndGuard(env, db, payload);
 	if (!guarded) return drop();
@@ -321,8 +333,7 @@ export async function acceptAssistantRequest(
 	if (!authorized) return drop();
 	const messageId = normalizeMessageId(parsed.messageId);
 	if (!messageId) return drop();
-	// A request that waited for the storage keeps the day and the deadline of when it came in.
-	const cameIn = new Date(payload.waitingSince ?? Date.now());
+	const cameIn = cameInAt(payload);
 	// Before the limits, which count the request itself by now.
 	if (await resumeAccepted(env, db, authorized.userId, messageId, payload.rawR2Key)) return;
 	if (!(await withinLimits(env, db, authorized.userId, authorized.dailyLimit, cameIn))) return drop();

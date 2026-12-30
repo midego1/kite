@@ -135,7 +135,7 @@ async function databaseEnv(t, settings) {
 	for (const [column, value] of Object.entries(settings)) {
 		db.db.prepare(`UPDATE app_settings SET ${column} = ? WHERE id = 'default'`).run(value);
 	}
-	const env = { KITE_RUNTIME: "node", DB: db };
+	const env = { KITE_RUNTIME: "node", DB: db, BUCKET: { get: async () => null } };
 	globalThis.__kiteNodeEnv = env;
 	return env;
 }

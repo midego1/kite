@@ -146,11 +146,14 @@ async function afterBackup(env: CloudflareEnv, backupId: string, includeObjects:
 
 /**
  * Records the backup the schedule asks for at `at`, or null when none is due. The schedule is read from the database,
- * so while that is restored the question waits as well, and one a restore left half done has no answer.
+ * so while that is restored the question waits as well. One that a restore left half done gets a row that failed.
  */
 async function createScheduledBackup(env: CloudflareEnv, at: Date): Promise<string | null> {
 	const before = await databaseState(env);
 	if (before.state === "half") {
+		// Not made, but in the list, where the owner looks for it.
+		const skipped = await createScheduledBackupIfDue(env, at);
+		if (skipped) await failQueuedBackup(env, skipped, HALF_DATABASE_ERROR);
 		log.warn("backup.scheduled_skipped", { restoreId: before.restoreId });
 		return null;
 	}

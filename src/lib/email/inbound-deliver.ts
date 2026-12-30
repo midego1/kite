@@ -35,6 +35,7 @@ import { applyScreener } from "@/lib/screener/inbound";
 import { screenerPendingRows } from "@/lib/screener/views";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
 import { recordReturnedMail } from "@/lib/email/suppression";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
 
 /** The mailbox a message is delivered into, and whose it is. */
 export type DeliveryTarget = { mailboxId: string; userId: string };
@@ -60,6 +61,8 @@ export type InboundDelivery = {
 	/** The SMTP listener saw a private client address, so SPF was not checked. */
 	privateClient?: boolean;
 	external?: ExternalDelivery;
+	/** When it came in, if it was held because the database was restored: its place in the list. */
+	heldSince?: number;
 };
 
 export type DeliveryOutcome =
@@ -376,6 +379,7 @@ async function storeDelivered(
 				spamSignals: spamAnalysis ? JSON.stringify(spamAnalysis.signals) : null,
 				spamAnalyzedAt: spamAnalysis ? new Date() : null,
 				spamAnalysisError: placement.spamAnalysisError,
+				...(input.heldSince === undefined ? {} : { createdAt: new Date(input.heldSince) }),
 			})
 			.onConflictDoNothing()
 			.returning({ id: messages.id });
@@ -467,6 +471,7 @@ async function dispatchInboundWebhook(
  */
 export async function deliverInboundMessage(env: CloudflareEnv, input: InboundDelivery): Promise<DeliveryOutcome> {
 	const { target, external } = input;
+	const since = Date.now();
 	const delivery = input.external ? `account ${input.external.accountId}` : input.to;
 	let parsed: ParsedEmail;
 	try {
@@ -492,10 +497,12 @@ export async function deliverInboundMessage(env: CloudflareEnv, input: InboundDe
 	// delivery that the sender retried.
 	const duplicate = external
 		? await duplicateOf(env, target.mailboxId, external.accountId, parsed.messageId)
-		: await redeliveryOf(env, { ...input, mailboxId: target.mailboxId }, parsed.messageId);
+		: await redeliveryOf(env, { ...input, mailboxId: target.mailboxId }, parsed.messageId, input.heldSince);
 	if (duplicate) {
 		if (!external)
 			console.warn(`Inbound message for mailbox ${target.mailboxId} repeats ${duplicate}; not stored again`);
+		// A restore may be taking away the message it repeats.
+		await assertWholeSince(env, since);
 		await env.BUCKET.delete(input.rawR2Key);
 		return { delivered: false, reason: "duplicate", duplicateOf: duplicate };
 	}

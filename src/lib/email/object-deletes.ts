@@ -75,7 +75,7 @@ async function recordLeft(env: CloudflareEnv, left: LeftBehind, error?: unknown)
  * The keys a row names, so they are not deleted: a restore can bring back a mail whose files were still waiting. The
  * same rows as `stillReferenced` of the cold storage scan, for all keys at once.
  */
-async function namedKeys(env: CloudflareEnv, keys: string[]): Promise<Set<string>> {
+export async function namedKeys(env: CloudflareEnv, keys: string[]): Promise<Set<string>> {
 	const list = JSON.stringify(keys);
 	const named = async (sql: string, value = list) =>
 		((await env.DB.prepare(sql).bind(value).all<{ key: string }>()).results ?? []).map((row) => row.key);

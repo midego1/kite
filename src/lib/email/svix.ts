@@ -1,3 +1,6 @@
+/** How far the time of a signature may be from now. */
+export const SVIX_TOLERANCE_SECONDS = 5 * 60;
+
 /**
  * Verifies a Svix-signed webhook (what Resend sends): HMAC-SHA256 over
  * `${id}.${timestamp}.${body}` with the base64 secret after the `whsec_` prefix,
@@ -7,7 +10,7 @@ export async function verifySvixSignature(
 	secret: string,
 	headers: { id: string | null; timestamp: string | null; signature: string | null },
 	body: string,
-	toleranceSeconds = 5 * 60,
+	toleranceSeconds = SVIX_TOLERANCE_SECONDS,
 	now = Date.now(),
 ): Promise<boolean> {
 	const { id, timestamp, signature } = headers;

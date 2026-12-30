@@ -39,6 +39,8 @@ export type ActivityMetadata = {
 	/** One-click unsubscribe: how the request ended and the sender's HTTP status (never the link). */
 	outcome?: string;
 	status?: number;
+	/** A provider's notice of mail that was refused after a restore. */
+	provider?: string;
 	/** App sign-ins: the app's name and, for a sign-out, why (`AppSignOutReason`). */
 	appName?: string;
 	reason?: string;

@@ -5,6 +5,7 @@ import { selectRow } from "@/lib/db/pending-columns";
 import { stopTryingAgain } from "./objects";
 import { isObjectsRunActive, isTryingAgain } from "./objects-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
+import { noteReceiving } from "@/lib/email/notice-door";
 import { newId } from "@/lib/ids";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { writeBackupObject } from "./backup-writer";
@@ -140,6 +141,8 @@ async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = ne
 		needsRecovery: !!request.recovery,
 		recoveryOf: request.recovery?.of ?? null,
 		schema: null,
+		// After a half done restore the tables no longer say.
+		receiving: request.recovery ? current?.job.receiving : await noteReceiving(env),
 	};
 	// Conditional on the version read above (or on there being none), so two restores started together cannot
 	// both win.
@@ -207,11 +210,13 @@ export async function startStoredRestore(
 				}
 			: null,
 	};
+	const recovering = other ? recoveryOf(last!.job) : null;
+	const list = recovering?.list === "stays" ? "stays" : "added";
 	return startRestore(env, {
 		source: { key: backup.r2Key, upload: false, filename: backup.filename },
 		kept: [kept],
 		userId,
-		recovery: other ? { safety: kept, of: { ...recoveryOf(last!.job), other: true }, etag: last!.etag } : undefined,
+		recovery: recovering ? { safety: kept, of: { ...recovering, list, other: true }, etag: last!.etag } : undefined,
 	});
 }
 

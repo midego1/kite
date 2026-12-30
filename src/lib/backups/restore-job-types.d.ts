@@ -8,6 +8,17 @@ import type { KeptBackupRecord } from "./safety-types";
 export type RestoreJobStatus =
 	"validating" | "snapshot" | "restoring" | "rolling_back" | "completed" | "rolled_back" | "failed";
 
+/**
+ * What tells a provider's notice of received mail from anything else while the tables that hold the settings are empty
+ * (`noteReceiving`). A provider that is not here could not be read, or an older release began the restore.
+ */
+export type NotedReceiving = {
+	/** SHA-256 of the token in the address SNS posts to; null when SES was not set up. */
+	ses?: { tokenHash: string | null };
+	/** The secret only as it stands encrypted in the database, and only until the restore ends. */
+	resend?: { setUp: boolean; sealedSecret?: string };
+};
+
 /** Asks the consumer to continue restore `restoreId` at step `seq`; a message for any other step is stale. */
 export type RestoreJobMessage = { kind: "backup.restore"; restoreId: string; seq: number };
 
@@ -60,6 +71,8 @@ export type RestoreJob = {
 	recoveryOf: { id: string; error: string | null; list?: RestoredBackupList; other?: boolean } | null;
 	/** The applied migrations when the current plan was made; a restore does not continue on a changed schema. */
 	schema: string | null;
+	/** Written before the tables are emptied; what recovers a half done restore takes it over. Never leaves the server. */
+	receiving?: NotedReceiving;
 };
 
 /**

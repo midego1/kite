@@ -90,3 +90,29 @@ export async function mockBackupsDuringRestore(page: Page): Promise<void> {
 		await route.fulfill({ response, json: { ...data, backups } });
 	});
 }
+
+/** What the pages say of a restore that is running, or of one that stopped half way and waits for somebody. */
+export async function mockRestoreHealth(page: Page, state: "running" | "half"): Promise<void> {
+	await turnOnFullBackups();
+	insertFullBackups([
+		{ id: "bak_demo_1", daysAgo: 1, objects: { count: 1838, bytes: 213 * MB } },
+		{ id: "bak_demo_2", daysAgo: 2, objects: { count: 1836, bytes: 213 * MB } },
+	]);
+	const running = state === "running";
+	const at = new Date().toISOString();
+	const restore = {
+		id: "rst_demo",
+		status: running ? "restoring" : "failed",
+		active: running,
+		createdAt: at,
+		finishedAt: running ? null : at,
+		error: running ? null : "The file storage could not be reached",
+		needsRecovery: !running,
+		recovery: false,
+		safetyBackup: { id: "bak_demo_safety", filename: "pre-restore-kite-2026-12-30.json" },
+	};
+	await page.route("**/api/backups/health", async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...(await response.json()), restore } });
+	});
+}

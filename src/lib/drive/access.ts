@@ -2,6 +2,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { chunkArray, inJsonArray, runInChunks } from "@/db/chunk-utils";
 import { driveItems, driveShares } from "@/db/schema/drive";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { auditLogInserts } from "@/lib/mailboxes/audit";
 import { DEFAULT_STORE_ID } from "@/lib/storage";
@@ -160,14 +162,21 @@ const FILES_NOT_DELETED = "FILES_NOT_DELETED";
  * Permanently removes items, their descendants and the stored objects, for a person. Each file is deleted from the store
  * its row names; rows go after their objects, so a failure leaves rows to retry rather than orphans. When a file cannot be
  * deleted now it refuses with 503 and removes only the rows of files whose object is gone, unless the person chose to
- * leave those files behind.
+ * leave those files behind. While the database is restored it refuses: a restore that is undone brings the rows back, and no
+ * backup holds the files.
  */
 export async function deleteDriveItems(
 	env: CloudflareEnv,
 	roots: DriveRow[],
 	options: { actorUserId: string; leaveFiles: boolean },
 ): Promise<number> {
-	return (await removeDriveItems(env, roots, options.leaveFiles ? "leave" : "refuse", options.actorUserId)).count;
+	const before = await databaseState(env);
+	const check = async () => {
+		if (before.state === "whole" && isSameDatabase(before, await databaseState(env))) return;
+		throw new DriveRefusal(409, "The database is being restored, so nothing was deleted. Try again when that is done.");
+	};
+	const undeletable = options.leaveFiles ? "leave" : "refuse";
+	return (await removeDriveItems(env, roots, undeletable, options.actorUserId, check)).count;
 }
 
 /**

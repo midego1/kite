@@ -23,6 +23,7 @@ import { preflightDomain } from "@/lib/domains/preflight";
 import { hasCloudflareCredentials } from "@/lib/runtime";
 import { clearedDnsSkip, isDomainHostname, skippedDomainDns, skippedDomainValues } from "@/lib/domains/skip-dns-utils";
 import { assertNoRelatedDomain } from "@/lib/domains/ownership";
+import { DatabaseRestoringError, restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { deleteDomainWithMailboxes } from "@/lib/mailboxes/delete";
 import type { MailboxDeletionResult } from "@/lib/mailboxes/delete-types";
 import type { z } from "zod";
@@ -293,6 +294,8 @@ export async function removeDomainForUser(
 	domainId: string,
 ): Promise<MailboxDeletionResult> {
 	const db = getDb(env);
+	// Its routing at Cloudflare goes first, and a restore that brings the domain back does not bring that back.
+	if (await restoreIsUnderWay(env)) throw new DatabaseRestoringError();
 	const domain = await selectRow(db, domains, and(eq(domains.id, domainId), eq(domains.userId, userId)));
 	if (!domain) throw new Error("Domain not found");
 

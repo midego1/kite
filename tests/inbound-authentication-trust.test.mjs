@@ -100,7 +100,7 @@ async function setup(t) {
 	const queued = [];
 	const env = {
 		DB: sqlite,
-		BUCKET: { put: async () => null },
+		BUCKET: { put: async () => null, get: async () => null },
 		INBOUND_QUEUE: { send: async (payload) => queued.push(payload) },
 	};
 	return { env, sqlite, queued };

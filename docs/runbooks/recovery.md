@@ -12,7 +12,11 @@ objects and encryption keys as confidential; see [PII handling](../pii-handling.
    Builds/deployment history, the UTC window and sanitized error type.
 2. Check whether database migrations were applied after the good revision. A
    code rollback is unsafe if it cannot read the current schema. Review changed
-   migrations and backup/restore compatibility before proposing a rollback.
+   migrations and backup/restore compatibility before proposing a rollback. Do not
+   go back to an older release while a restore runs or stands half done: it does not
+   wait for the restore, so mail and provider notices that are held are looked up in
+   an incomplete database and lost. Let the restore end, or put the data back, first
+   ([Mail that arrives during a restore](../operations.md#mail-that-arrives-during-a-restore)).
 3. Reproduce locally and prepare the fix or rollback recommendation. Run all
    `AGENTS.md` checks. Leave the actual Cloudflare rollback/redeploy to the
    operator under their production procedure.

@@ -4,7 +4,8 @@ import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
-import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { isSameDatabase, wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
@@ -19,7 +20,7 @@ import {
 	toRawLocation,
 } from "./attachment-storage-utils";
 import { createBase64DecodeStream } from "./mime-index-utils";
-import { deleteObjectsOrLater, rememberDeletes } from "./object-deletes";
+import { deleteObjectsOrLater, namedKeys, rememberDeletes } from "./object-deletes";
 import type {
 	AttachmentByteRange,
 	AttachmentRef,
@@ -496,10 +497,21 @@ export async function deleteUnreferencedObjects(
 	env: CloudflareEnv,
 	candidates: ObjectDeletionCandidates,
 ): Promise<void> {
+	const since = Date.now();
 	let keys: string[];
 	try {
 		keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
-		if (keys.length && (await restoreIsUnderWay(env))) return await rememberDeletes(env, { keys, stores: [] });
+		const before = keys.length ? await databaseState(env) : null;
+		if (before && !wasWholeSince(before, since)) {
+			// One that has just ended may have been putting rows back while they were read, so they are read again.
+			// This time also the bodies: a mail that came back names those of its own too.
+			if (before.state === "whole") {
+				const named = await namedKeys(env, keys);
+				keys = keys.filter((key) => !named.has(key));
+			}
+			if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env)))
+				return await rememberDeletes(env, { keys, stores: [] });
+		}
 	} catch (error) {
 		// Whether a row still names these is asked again before they are deleted.
 		return rememberDeletes(

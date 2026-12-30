@@ -86,7 +86,8 @@ test("a real secret authenticates a signed message and refuses a wrongly signed 
 	t.after(() => db.db.close());
 	await applyMigrations(db, join(root, "drizzle/migrations"));
 	const secret = "f".repeat(64);
-	globalThis.__kiteNodeEnv = { KITE_RUNTIME: "node", DB: db, INBOUND_WEBHOOK_SECRET: secret };
+	const BUCKET = { get: async () => null };
+	globalThis.__kiteNodeEnv = { KITE_RUNTIME: "node", DB: db, BUCKET, INBOUND_WEBHOOK_SECRET: secret };
 
 	const wrong = await relayPost(await signedRequest("e".repeat(64)));
 	assert.equal(wrong.status, 401);

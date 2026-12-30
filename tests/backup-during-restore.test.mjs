@@ -627,7 +627,9 @@ for (const [runtime, open] of [
 			assert.equal((await jobOf(kite)).status, mend ? "completed" : "rolled_back");
 			assert.deepEqual(await live(), before);
 			await kite.run("UPDATE drive_items SET trashed_at = ? WHERE id = 'alone'", long);
-			assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 1, uploads: 0 }, "afterwards it does");
+			assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 0, uploads: 0 }, "nor just after it");
+			kite.wait(7 * DAY);
+			assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 1, uploads: 0 }, "a week later it does");
 			assert.deepEqual(
 				await kite.keys("drive/"),
 				files.filter((key) => key !== "drive/alone"),
@@ -673,7 +675,11 @@ for (const [runtime, open] of [
 			await kite.run("UPDATE messages SET status = 'received' WHERE raw_r2_key = ?", mailKey(1));
 			const trashed = () => kite.DB.prepare("SELECT count(*) AS n FROM messages WHERE status = 'trash'").first();
 			await restoreUntil(kite, older, async () => (await trashed()).n === 2);
-			assert.equal(await lib.runTrashRetention(kite.env, LATER), 2);
+			assert.equal(await lib.runTrashRetention(kite.env, LATER), 0, "the retention waits");
+			const { results: inTrash } = await kite.DB.prepare(
+				"SELECT id, mailbox_id AS mailboxId, raw_r2_key AS rawR2Key, status FROM messages WHERE status = 'trash'",
+			).all();
+			assert.equal(await lib.permanentlyDeleteMessages(kite.env, lib.getDb(kite.env), "owner", inTrash, "empty"), 2);
 			await spoil(kite, older);
 			await kite.work();
 			assert.deepEqual([(await jobOf(kite)).status, await mailCount(kite)], ["rolled_back", 3]);

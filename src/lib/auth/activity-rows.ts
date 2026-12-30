@@ -1,6 +1,7 @@
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
 import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
 import { MAIL_FILES_LEFT_ACTION } from "@/lib/email/object-deletes-utils";
+import { NOTICE_REFUSED_ACTION } from "@/lib/email/provider-notice-utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 import {
 	APP_SIGN_OUT_REASONS,
@@ -36,11 +37,12 @@ const LABELS: Record<string, string> = {
 	[UNSUBSCRIBE_ONE_CLICK_ACTION]: "One-click unsubscribe",
 	[FILES_LEFT_ACTION]: "Files left behind",
 	[MAIL_FILES_LEFT_ACTION]: "Files left behind",
+	[NOTICE_REFUSED_ACTION]: "Mail notice refused",
 };
 
 /** Besides the module changes. */
 const FILES_LEFT_ACTIONS = [FILES_LEFT_ACTION, MAIL_FILES_LEFT_ACTION];
-const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, ...FILES_LEFT_ACTIONS];
+const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, NOTICE_REFUSED_ACTION, ...FILES_LEFT_ACTIONS];
 
 function getActivityLabel(action: string): string {
 	return Object.hasOwn(LABELS, action) ? LABELS[action] : action;
@@ -112,8 +114,16 @@ function describeFilesLeftActivity(action: string, metadata: ActivityMetadata): 
 	return `${from}; ${files} may still be in the storage (${metadata.storeId ?? "unknown store"})`;
 }
 
+/** One plain sentence for a notice that waited for a restore and was then refused, or null for any other activity. */
+function describeNoticeActivity(action: string, metadata: ActivityMetadata): string | null {
+	if (action !== NOTICE_REFUSED_ACTION) return null;
+	const from = metadata.provider === "ses" ? "Amazon SES" : "Resend";
+	return `A notice of mail at ${from} waited for a restore; the restored settings do not accept it`;
+}
+
 function activityIcon(action: string): ActivityIcon {
-	if (isModuleActivity(action) || FILES_LEFT_ACTIONS.includes(action)) return "module";
+	if (isModuleActivity(action) || action === NOTICE_REFUSED_ACTION || FILES_LEFT_ACTIONS.includes(action))
+		return "module";
 	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return "unsubscribe";
 	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? "signOut" : "signIn";
 }
@@ -135,6 +145,7 @@ export function describeActivity(row: ActivityRow): ActivityText {
 		describeAgentProviderActivity(row.action, metadata) ??
 		describeAppActivity(row.action, metadata) ??
 		describeUnsubscribeActivity(row.action, metadata) ??
+		describeNoticeActivity(row.action, metadata) ??
 		describeFilesLeftActivity(row.action, metadata);
 	return {
 		label: getActivityLabel(row.action),

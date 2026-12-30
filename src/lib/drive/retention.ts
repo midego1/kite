@@ -3,7 +3,7 @@ import { getDb } from "@/db";
 import { inJsonArray } from "@/db/chunk-utils";
 import { driveItems, driveSettings } from "@/db/schema/drive";
 import { databaseState } from "@/lib/backups/restore-job-store";
-import { isSameDatabase } from "@/lib/backups/restore-job-utils";
+import { isSameDatabase, mayCleanUp } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { purgeDriveItems } from "./access";
 import { driveTablesReady } from "./errors";
@@ -37,8 +37,9 @@ export type PurgeResult = { trashed: number; uploads: number };
  * not delete stays for a later run without holding up the rest, until `GIVE_UP_AFTER_MS` past its time: then the item goes
  * and its object is written down (`recordLeftFiles`), so a store that is gone for good does not keep it for ever.
  *
- * It does nothing while the database is restored or half restored, and stops when that begins: a file that was in the
- * trash when the backup was made can be in use now, and no backup holds Drive's files.
+ * It does nothing while the database is restored or half restored, nor for a week after (`mayCleanUp`), and stops when a
+ * restore begins: a file that was in the trash when the backup was made can be in use now, or in a newer backup, and no
+ * backup holds Drive's files.
  */
 export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<PurgeResult> {
 	const result: PurgeResult = { trashed: 0, uploads: 0 };
@@ -47,8 +48,9 @@ export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<
 		if (!isSameDatabase(database, await databaseState(env))) throw new RestoreStartedError();
 	};
 	try {
-		if (database.state === "whole" && (await driveTablesReady(env))) await purgeDue(env, now, result, check);
-		else if (database.state !== "whole") log.info("drive.purge_skipped", { reason: "restore" });
+		const waits = !mayCleanUp(database, now.getTime());
+		if (!waits && (await driveTablesReady(env))) await purgeDue(env, now, result, check);
+		else if (waits) log.info("drive.purge_skipped", { reason: "restore" });
 	} catch (error) {
 		if (!(error instanceof RestoreStartedError)) throw error;
 		log.info("drive.purge_skipped", { reason: "restore", ...result });

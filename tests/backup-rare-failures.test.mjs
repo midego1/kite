@@ -862,7 +862,10 @@ test("an export that stops the process each time is given up", LIMIT, async (t) 
 	assert.equal(kite.start(), 0);
 	assert.deepEqual(kite.messages(), []);
 	const given = await kite.row(id);
-	assert.deepEqual([given.status, given.error], ["failed", "Backup was interrupted before it finished"]);
+	assert.deepEqual(
+		[given.status, given.error],
+		["failed", "Backup was interrupted three times, so Kite stopped trying"],
+	);
 	kite.stop();
 	assert.equal(kite.start(), 0, "nor does one more restart begin again");
 	assert.deepEqual([await kite.row(id), kite.messages(), hold.count], [given, [], 3]);
@@ -893,6 +896,57 @@ test("a nightly backup that is given up is the only one of that night", LIMIT, a
 	await night();
 	assert.equal(await made(), 3);
 	await kite.queueNow().drain();
+});
+
+/** A tick of `server/runtime/scheduler.ts` in the hour of the backup, on a fifth minute: the check and the backup start side by side. */
+const nightTick = (kite) =>
+	Promise.all([lib.failStaleBackups(kite.env, new Date()), lib.runScheduledDatabaseBackup(kite.env, new Date())]);
+
+/** The nightly backup is cut off once; the process is gone. */
+async function interruptedNight(t) {
+	const kite = await server(t);
+	kite.start();
+	const hold = holdExports(kite);
+	void lib.runScheduledDatabaseBackup(kite.env, new Date());
+	await kite.until(() => hold.count === 1);
+	const { id } = (await kite.run("SELECT id FROM backups")).results[0];
+	kite.stop();
+	hold.on = false;
+	return { ...kite, id };
+}
+
+/** The interrupted one is failed, and that night made exactly one new backup. */
+async function madeAgain(kite) {
+	const failed = await kite.row(kite.id);
+	assert.deepEqual([failed.status, failed.error], ["failed", "Backup was interrupted before it finished"]);
+	await nightTick(kite);
+	const { results } = await kite.run("SELECT id, status FROM backups WHERE id <> ?", kite.id);
+	assert.deepEqual(
+		results.map((row) => row.status),
+		["completed"],
+	);
+	await kite.queueNow().drain();
+	await kite.whole(results[0].id);
+}
+
+test("a nightly backup is made again when the server comes back after more than 30 minutes", LIMIT, async (t) => {
+	const kite = await interruptedNight(t);
+	kite.wait(35 * MINUTE);
+	assert.equal(kite.start(), 0, "it stopped too long ago to start again");
+	await nightTick(kite);
+	await madeAgain(kite);
+});
+
+test("a nightly backup that the check failed is made again by one more start that night", LIMIT, async (t) => {
+	const kite = await interruptedNight(t);
+	// Not certain to be the only process, so this start leaves the backup to the check.
+	kite.start({ resume: false });
+	kite.wait(35 * MINUTE);
+	assert.equal(await lib.failStaleBackups(kite.env), 1);
+	kite.stop();
+	assert.equal(kite.start(), 0);
+	await nightTick(kite);
+	await madeAgain(kite);
 });
 
 test("a restart leaves alone what it cannot or need not start again", LIMIT, async (t) => {

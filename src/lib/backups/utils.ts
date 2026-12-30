@@ -23,6 +23,8 @@ export function backupIdFromR2Key(key: string): string | null {
  */
 export const STALE_BACKUP_AFTER_MS = 30 * 60 * 1000;
 export const STALE_BACKUP_ERROR = "Backup was interrupted before it finished";
+/** Of a backup that Kite does not try again; `createScheduledBackupIfDue` knows such a nightly one by this text. */
+export const GIVEN_UP_BACKUP_ERROR = "Backup was interrupted three times, so Kite stopped trying";
 
 /**
  * How long a delivery holds the backup it exports. A queue consumer on Workers runs for fifteen minutes at most, so

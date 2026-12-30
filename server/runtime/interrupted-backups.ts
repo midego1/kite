@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { backupRunMessage } from "@/lib/backups/queue-utils";
-import { isStaleBackup, MAX_BACKUP_WAITS, STALE_BACKUP_ERROR } from "@/lib/backups/utils";
+import { GIVEN_UP_BACKUP_ERROR, isStaleBackup, MAX_BACKUP_WAITS } from "@/lib/backups/utils";
 import { createLogger } from "../../src/lib/logger.mjs";
 
 const logger = createLogger("backups");
@@ -52,7 +52,7 @@ function resume(db: Database.Database, queue: string, backup: RunningRow, now: D
 	if (waits >= MAX_BACKUP_WAITS) {
 		// At once: the count goes with the message, so the next restart would begin again from nothing.
 		db.prepare("UPDATE backups SET status = 'failed', error = ?, completed_at = ? WHERE id = ?").run(
-			STALE_BACKUP_ERROR,
+			GIVEN_UP_BACKUP_ERROR,
 			Math.floor(now.getTime() / 1000),
 			backup.id,
 		);

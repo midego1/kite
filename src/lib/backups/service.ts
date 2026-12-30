@@ -22,7 +22,14 @@ import {
 	STALE_OBJECTS_ERROR,
 } from "./objects-utils";
 import type { BackupScheduleType, BackupTableGroupId } from "./types";
-import { BACKUP_SETTINGS_ID, STALE_BACKUP_ERROR, getUtcDayBounds, isBackupDue, isStaleBackup } from "./utils";
+import {
+	BACKUP_SETTINGS_ID,
+	GIVEN_UP_BACKUP_ERROR,
+	STALE_BACKUP_ERROR,
+	getUtcDayBounds,
+	isBackupDue,
+	isStaleBackup,
+} from "./utils";
 import { parseExcludedBackupTableGroups } from "./table-groups";
 import type { BackupHealth } from "./health-types";
 import { summarizeBackupHealth } from "./health-utils";
@@ -163,8 +170,8 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 	const { start, end } = getUtcDayBounds(now);
 	const id = newId("bak");
 	// One statement asks and writes, so a trigger that fires twice at once makes one backup. The columns as in
-	// `createBackupRecord`. One that was interrupted counts too: on Node a restart in the same hour asks again, and an
-	// export that ends the process each time must not begin again from nothing.
+	// `createBackupRecord`. One that was given up after three interruptions counts too: on Node a restart in the same hour
+	// asks again, and an export that ends the process each time must not begin again from nothing.
 	const created = await changed(
 		env,
 		`INSERT INTO backups (id, status, \`trigger\`, created_at)
@@ -174,7 +181,7 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 			 AND created_at >= ? AND created_at < ?)`,
 		id,
 		seconds(Date.now()),
-		STALE_BACKUP_ERROR,
+		GIVEN_UP_BACKUP_ERROR,
 		seconds(start),
 		seconds(end),
 	);

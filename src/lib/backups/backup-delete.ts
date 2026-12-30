@@ -14,7 +14,7 @@ const log = createLogger("backups");
 const DELETE_AFTER_SECONDS = 60;
 /**
  * When a delete looks a second time, for what a copy or an export that was still going wrote after the first. Cloudflare
- * stops a consumer after 15 minutes; nothing stops one on Node, so this is the longest delay its queue takes.
+ * stops a consumer after 15 minutes; nothing stops one on Node, so this leaves it half a day.
  */
 const DELETE_LATE_FILES_AFTER_SECONDS = 12 * 60 * 60;
 /** While a store is out of reach or refuses, a delete looks again every hour, for a week at most. */

@@ -454,9 +454,7 @@ export default function BackupsPage() {
 							<BackupObjectsSummary backup={backup} />
 							{/* A failed copy of the mail files shows its reason in the summary below. */}
 							{backup.error && backup.objectsStatus !== "failed" && (
-								<p className="truncate text-xs text-red-700" title={backup.error}>
-									{backup.error}
-								</p>
+								<p className="break-words text-xs text-red-700">{backup.error}</p>
 							)}
 						</div>
 						<Badge variant="outline" className={backupBadge(backup).className}>

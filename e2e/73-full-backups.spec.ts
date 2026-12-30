@@ -243,3 +243,42 @@ test("copies that were found again, or that nobody could check, are said on the 
 		removeBackupRows(ids);
 	}
 });
+
+test("a backup that waits for a restore says so, and one of a half restored database says what to do", async ({
+	page,
+}) => {
+	const api = await apiContext(STORAGE_STATE);
+	const [existing] = await readBackups(api);
+	await api.dispose();
+	const error =
+		"The last restore did not finish, so the database is not complete. Restore the previous data from the admin overview, then make a new backup.";
+	// A restore would sign everybody out and take the data of the other tests with it, so only the answer is made up.
+	const row = (id: string, change: Record<string, unknown>) => ({
+		...existing,
+		id,
+		filename: null,
+		error: null,
+		objectsStatus: null,
+		waitsForRestore: false,
+		...change,
+	});
+	await page.route("**/api/backups", async (route) => {
+		if (route.request().method() !== "GET") return route.fallback();
+		const response = await route.fetch();
+		const data = (await response.json()) as { backups: unknown[] };
+		const made = [
+			row("bak_e2e_waits", { status: "queued", waitsForRestore: true }),
+			row("bak_e2e_copy_waits", { status: "completed", objectsStatus: "copying", waitsForRestore: true }),
+			row("bak_e2e_half", { status: "failed", completeness: "unfinished", error }),
+		];
+		await route.fulfill({ response, json: { ...data, backups: [...made, ...data.backups] } });
+	});
+	await page.goto("/backups");
+	await expect(page.getByText("Waiting for the restore to finish, then this backup starts.")).toBeVisible({
+		timeout: 60_000,
+	});
+	await expect(page.getByText("Waiting for the restore to finish, then copying the mail files goes on.")).toBeVisible();
+	const why = page.getByText(error);
+	await expect(why).toBeVisible();
+	expect(await why.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+});

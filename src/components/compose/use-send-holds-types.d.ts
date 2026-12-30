@@ -1,7 +1,8 @@
+import type { ClosedMessage } from "./closed-message-types";
 import type { InlineOptions } from "./compose-context";
 
-/** A composer someone asked for: a new message (`draftId` null) or a draft. */
-export type OpenRequest = { draftId: string | null; options?: InlineOptions };
+/** A composer someone asked for: a new message (`draftId` null), a draft, or a message kept when its composer closed. */
+export type OpenRequest = { draftId: string | null; options?: InlineOptions; closed?: ClosedMessage };
 
 export type SendHold = {
 	/** Names a draft being sent, which stays closed unless the send fails. */

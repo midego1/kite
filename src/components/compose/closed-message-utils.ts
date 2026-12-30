@@ -12,6 +12,7 @@ export function closedMessageOf(
 		/** An assistant draft's revision, so that it still goes to its review. */
 		agent: { revision: number; scheduledAt: Date | null } | null;
 		scheduledAt: Date | null;
+		closedAt: number;
 	},
 ): ClosedMessage {
 	const draft: ComposeDraft = {
@@ -41,5 +42,7 @@ export function closedMessageOf(
 		draft,
 		files,
 		scheduledAt: composer.scheduledAt,
+		aiAssisted: !!payload.aiAssisted,
+		closedAt: composer.closedAt,
 	};
 }

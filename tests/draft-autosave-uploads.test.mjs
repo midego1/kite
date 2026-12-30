@@ -124,6 +124,57 @@ for (const status of [400, 413]) {
 	});
 }
 
+test("a file stored after the composer closed is not handed over as one still to store", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const reactRoot = createRoot(document.createElement("div"));
+	const fetchBefore = globalThis.fetch;
+	t.after(() => (globalThis.fetch = fetchBefore));
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	const row = { id: "stored-file", filename: "agenda.txt", size: 6 };
+	let storeFile;
+	let texts = 0;
+	globalThis.fetch = (url) => {
+		if (url.endsWith("/attachments")) return new Promise((resolve) => (storeFile = resolve));
+		// The first save works, every later one fails.
+		texts += 1;
+		return Promise.resolve(
+			texts === 1 ? Response.json({ draft: { id: "draft_1" } }) : Response.json({}, { status: 503 }),
+		);
+	};
+	const nothing = () => {};
+	const setters = {
+		setDraftId: nothing,
+		setAttachments: nothing,
+		setStoredAttachments: nothing,
+		reportError: nothing,
+		setUnsaved: nothing,
+	};
+	const lost = [];
+	let autosave;
+	function Harness({ subject }) {
+		autosave = useDraftAutosave({ payload: { subject }, attachments: [file], storeAttachments: true }, setters, {
+			onLost: (...handed) => lost.push(handed),
+		});
+		return null;
+	}
+	const settle = () => act(() => new Promise((resolve) => setImmediate(resolve)));
+	await act(async () => reactRoot.render(createElement(Harness, { subject: "First" })));
+	assert.equal(autosave.lacks(), true, "nothing is saved yet");
+	await act(async () => t.mock.timers.tick(900));
+	await settle();
+	await act(async () => reactRoot.render(createElement(Harness, { subject: "Last words" })));
+	await act(async () => reactRoot.unmount());
+	await act(async () => storeFile(Response.json({ attachments: [row] })));
+	await settle();
+	await settle();
+	assert.equal(lost.length, 1);
+	const [snapshot, draftId, { stored }] = lost[0];
+	assert.equal(snapshot.payload.subject, "Last words");
+	assert.deepEqual(snapshot.attachments, []);
+	assert.equal(draftId, "draft_1");
+	assert.deepEqual(stored, [row]);
+});
+
 const stored = () => Response.json({ draft: { id: "draft_1" } });
 
 /** A composer whose text is saved as it is typed; `state.answer` is what the server says to the next saves. */

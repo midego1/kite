@@ -21,6 +21,7 @@ await build({
 	tsconfig: join(root, "tsconfig.json"),
 	packages: "external",
 	logLevel: "silent",
+	sourcemap: "inline",
 });
 const { default: DomainItemCard } = await import(pathToFileURL(join(outDir, "card.mjs")).href);
 const { createElement } = await import("react");

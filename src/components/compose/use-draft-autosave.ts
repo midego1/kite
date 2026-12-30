@@ -28,8 +28,11 @@ type AutosaveSetters = {
 /** `again`: the same save may work later, so the composer offers to try it. */
 export type UnsavedDraft = { message: string; again: boolean };
 
-/** Composer files the autosave already tried to store on the draft, and those it stored. */
-type DraftUploads = { tried: Set<string>; stored: Set<string> };
+/** Composer files the autosave already tried to store on the draft, those it stored, and what the draft calls them. */
+type DraftUploads = { tried: Set<string>; stored: Set<string>; rows: ComposeStoredAttachment[] };
+
+/** What `onLost` learns beside the message: when the composer closed, and the files stored on the draft since. */
+export type LostWith = { closedAt: number; stored: ComposeStoredAttachment[] };
 
 /**
  * Saves the composer to its draft 900 ms after the last change, one save at a
@@ -52,7 +55,10 @@ export function useDraftAutosave(
 	{
 		paused = false,
 		onLost,
-	}: { paused?: boolean; onLost?: (snapshot: ComposeDraftSnapshot, draftId: string | null) => void } = {},
+	}: {
+		paused?: boolean;
+		onLost?: (snapshot: ComposeDraftSnapshot, draftId: string | null, lostWith: LostWith) => void;
+	} = {},
 ) {
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// The debounced save not started yet; it still runs if the composer closes first.
@@ -69,7 +75,7 @@ export function useDraftAutosave(
 		lost.current = onLost;
 	});
 	const [{ account, draftSaves, uploads, requested }] = useState(() => {
-		const created: DraftUploads = { tried: new Set(), stored: new Set() };
+		const created: DraftUploads = { tried: new Set(), stored: new Set(), rows: [] };
 		// The draft and content the saves asked for so far leave on the server.
 		const requested = createRequestedDraftKey<ComposeDraftSnapshot>();
 		// Whose message this is: once the tab switched to another account, nothing of it is saved as theirs.
@@ -166,23 +172,32 @@ export function useDraftAutosave(
 			const forget = saveBeforeSwitch(saveAll);
 			// The composer as it was when it closed, not as a later one is.
 			const keep = lost.current;
+			const closedAt = performance.now();
+			const shown = uploads.rows.length;
 			void saveAll()
 				.then((saved) => {
 					const last = latest.current;
 					// Sent or deleted, under review (which saves by itself), or a draft nobody changed.
 					if (saved || !last || last === givenUp.current || pausedNow.current) return;
 					if (opened.current?.payload === JSON.stringify(last.payload) && !last.attachments.length) return;
-					if (!hasLeftAccount(account)) keep?.(last, draftSaves.draftId);
+					if (hasLeftAccount(account)) return;
+					// A file stored by now is the draft's: kept as the composer's own, it would be stored a second time.
+					const unstored = { ...last, attachments: withoutAttachmentIds(last.attachments, uploads.stored) };
+					keep?.(unstored, draftSaves.draftId, { closedAt, stored: uploads.rows.slice(shown) });
 				})
 				.finally(forget);
 		};
-	}, [account, draftSaves, flush, saveAll]);
+	}, [account, draftSaves, flush, saveAll, uploads]);
+
+	/** Whether the draft lacks something the composer holds now. */
+	const lacks = useCallback(() => !!latest.current && !holds(latest.current), [holds]);
 
 	return {
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
 		saveAll,
+		lacks,
 		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
 		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => holds(next)),
 		/** A stored draft was put into the composer: until it is changed, closing it loses nothing. */
@@ -273,6 +288,7 @@ async function storeDraftAttachments(
 		if (!res.ok) throw new Error(result.error || "the server refused them");
 		const stored = new Set(pending.map((attachment) => attachment.id));
 		for (const attachmentId of stored) uploads.stored.add(attachmentId);
+		uploads.rows.push(...(result.attachments ?? []));
 		setters.setStoredAttachments((current) => [...current, ...(result.attachments ?? [])]);
 		setters.setAttachments((current) => withoutAttachmentIds(current, stored));
 	} catch (cause) {

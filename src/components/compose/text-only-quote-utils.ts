@@ -15,6 +15,7 @@ const FIRST_ELEMENT = /^\s*<div\b[^>]*>/i;
 const MARK = new RegExp(` ${TEXT_ONLY_QUOTE_ATTRIBUTE}="(reply|forward)-([\\w-]+)"`, "i");
 const AS_MADE = new RegExp(` ${QUOTE_AS_MADE_ATTRIBUTE}="([0-9a-f]+)"`, "i");
 const TAG = /<(\/?)([a-z0-9-]+)(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
+const BESIDE_BLOCK = / *(<\/?(?:br|hr|div|p|blockquote|pre|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6])>) */gi;
 
 // A dash and no colon: with one the value reads as an address of an unknown kind, and the sanitizer drops it.
 /** The attribute, with its leading space, for the first element of the quote; nothing for a quote that is whole. */
@@ -32,11 +33,15 @@ export function withoutTextOnlyMark(quotedHtml: string): string {
 }
 
 /**
- * The quote's elements and words, as a number (FNV-1a). Attributes and white space are left out: saving a draft adds
- * writing directions, and another program may lay the same HTML out differently.
+ * The quote's elements and words, as a number (FNV-1a). Attributes and layout are left out: saving a draft adds writing
+ * directions, and another program may break and indent the same HTML differently. Words stay apart.
  */
 function fingerprint(quotedHtml: string): string {
-	const shape = quotedHtml.replace(TAG, "<$1$2>").replace(/&nbsp;|\s+/g, "");
+	const shape = quotedHtml
+		.replace(TAG, "<$1$2>")
+		.replace(/&nbsp;|\s+/g, " ")
+		// White space beside a line or a block is layout; anywhere else it parts two words.
+		.replace(BESIDE_BLOCK, "$1");
 	let hash = 0x811c9dc5;
 	for (let index = 0; index < shape.length; index += 1) hash = Math.imul(hash ^ shape.charCodeAt(index), 0x01000193);
 	return (hash >>> 0).toString(16);

@@ -146,6 +146,7 @@ export function ComposeForm({
 			applyDraft(draft);
 			if (!kept) return markOpened();
 			setAttachments(kept.files);
+			setAiAssisted(kept.aiAssisted);
 			setScheduledAt(kept.scheduledAt);
 		},
 		gone: (message) => setToast({ type: "error", message }),
@@ -256,17 +257,18 @@ export function ComposeForm({
 			to,
 		],
 	);
-	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save, markOpened, takeUp } = useDraftAutosave(
+	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save, lacks, markOpened, takeUp } = useDraftAutosave(
 		draftSnapshot,
 		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast, setUnsaved },
 		// Preparing or showing an assistant draft's send review: a save now would void the review.
 		{
 			paused: agentRevision !== null && (loading || agentReview !== null),
-			onLost: (snapshot, id) =>
+			onLost: (snapshot, id, { closedAt, stored }) =>
 				keepClosedMessage(
 					closedMessageOf(snapshot, id, {
+						closedAt,
 						account: tabAccount(),
-						attachments: storedAttachments,
+						attachments: [...storedAttachments, ...stored],
 						agent: agentRevision === null ? null : { revision: agentRevision, scheduledAt },
 						scheduledAt,
 					}),
@@ -334,12 +336,15 @@ export function ComposeForm({
 		if (kept && draftSnapshot) dropClosedMessage(kept.key);
 	}, [draftSnapshot, kept]);
 
-	// Words that no save holds: leaving the page asks first.
+	// Words that no save holds: leaving the page asks first. A kept message is such until its draft holds it.
 	useEffect(() => {
-		if (!unsaved) return;
-		window.addEventListener("beforeunload", askBeforeLeaving);
-		return () => window.removeEventListener("beforeunload", askBeforeLeaving);
-	}, [unsaved]);
+		if (!unsaved && !kept) return;
+		const ask = (event: Event) => {
+			if (unsaved || lacks()) askBeforeLeaving(event);
+		};
+		window.addEventListener("beforeunload", ask);
+		return () => window.removeEventListener("beforeunload", ask);
+	}, [kept, lacks, unsaved]);
 
 	useEffect(() => {
 		if (!loadedDraftMailboxId) return;

@@ -264,6 +264,9 @@ test("saving a draft, another layout of its HTML and writing directions do not c
 	const elsewhere = saved.replaceAll("<br>", "<br/>\n\t").replace("<blockquote", '<blockquote dir="rtl" class="x>y"');
 	for (const quote of [opened, saved, quoteOf(composer.joinQuotedHtml("", elsewhere))])
 		assert.equal(composer.isTextOnlyQuoteChanged(quote), false, quote);
+	// A word cut in two or two made one is a change, not another layout.
+	for (const words of ["th e plan", "theplan"])
+		assert.equal(composer.isTextOnlyQuoteChanged(opened.replace("the plan", words)), true, words);
 	// A draft made before the quote noted how it looked: as before, it is replaced.
 	const older = opened.replace(/ data-kite-text-only-as="\w+"/, "").replace("follows", "changed");
 	assert.equal(composer.isTextOnlyQuoteChanged(older), false);

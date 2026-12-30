@@ -155,8 +155,9 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		setOpen(true);
 	}
 
-	function show({ draftId: nextDraftId, options }: OpenRequest) {
-		if (nextDraftId) showDraft(nextDraftId, options);
+	function show({ draftId: nextDraftId, options, closed }: OpenRequest) {
+		if (closed) showClosed(closed);
+		else if (nextDraftId) showDraft(nextDraftId, options);
 		else showNew();
 	}
 
@@ -180,7 +181,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 				},
 				closedMessage,
 				openClosedMessage: (message) => {
-					if (!defer({ draftId: message.draftId })) showClosed(message);
+					if (!defer({ draftId: message.draftId, closed: message })) showClosed(message);
 				},
 				popOut: (poppedDraftId) => {
 					forget(poppedDraftId, redocked, draftId);

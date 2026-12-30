@@ -12,4 +12,8 @@ export type ClosedMessage = {
 	/** Files that are not on the draft yet. */
 	files: ComposeAttachment[];
 	scheduledAt: Date | null;
+	/** Write with Kite wrote part of it, which its draft may not know yet. */
+	aiAssisted: boolean;
+	/** When its composer closed, as `performance.now()`. */
+	closedAt: number;
 };

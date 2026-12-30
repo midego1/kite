@@ -41,7 +41,10 @@ function set(next: ClosedMessage[]) {
 /** Keeps `message`, in place of what was kept of the same draft before. */
 export function keepClosedMessage(message: ClosedMessage) {
 	if (message.account !== tabAccount()) return;
-	set([...closed.filter((item) => !message.draftId || item.draftId !== message.draftId), message]);
+	const sameDraft = (item: ClosedMessage) => !!message.draftId && item.draftId === message.draftId;
+	// The composer that closed last has the newest words, whichever save failed last.
+	if (closed.some((item) => sameDraft(item) && item.closedAt > message.closedAt)) return;
+	set([...closed.filter((item) => !sameDraft(item)), message]);
 }
 
 /** What is kept of `draftId`, which a composer opened for that draft shows. */

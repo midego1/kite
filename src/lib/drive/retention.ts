@@ -2,6 +2,8 @@ import { and, eq, isNotNull, lte, or, isNull, not, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { inJsonArray } from "@/db/chunk-utils";
 import { driveItems, driveSettings } from "@/db/schema/drive";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { purgeDriveItems } from "./access";
 import { driveTablesReady } from "./errors";
@@ -23,6 +25,9 @@ async function settingsChangedAt(db: ReturnType<typeof getDb>): Promise<number> 
 	return row?.at.getTime() ?? 0;
 }
 
+/** A restore of the database began while the purge ran, so the rows it read may not be those that stay. */
+class RestoreStartedError extends Error {}
+
 export type PurgeResult = { trashed: number; uploads: number };
 
 /**
@@ -31,13 +36,30 @@ export type PurgeResult = { trashed: number; uploads: number };
  * repeat until nothing is left, up to a cap, so a large backlog clears in one run. What the storage does
  * not delete stays for a later run without holding up the rest, until `GIVE_UP_AFTER_MS` past its time: then the item goes
  * and its object is written down (`recordLeftFiles`), so a store that is gone for good does not keep it for ever.
+ *
+ * It does nothing while the database is restored or half restored, and stops when that begins: a file that was in the
+ * trash when the backup was made can be in use now, and no backup holds Drive's files.
  */
 export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<PurgeResult> {
-	if (!(await driveTablesReady(env))) return { trashed: 0, uploads: 0 };
+	const result: PurgeResult = { trashed: 0, uploads: 0 };
+	const database = await databaseState(env);
+	const check = async () => {
+		if (!isSameDatabase(database, await databaseState(env))) throw new RestoreStartedError();
+	};
+	try {
+		if (database.state === "whole" && (await driveTablesReady(env))) await purgeDue(env, now, result, check);
+		else if (database.state !== "whole") log.info("drive.purge_skipped", { reason: "restore" });
+	} catch (error) {
+		if (!(error instanceof RestoreStartedError)) throw error;
+		log.info("drive.purge_skipped", { reason: "restore", ...result });
+	}
+	return result;
+}
+
+async function purgeDue(env: CloudflareEnv, now: Date, result: PurgeResult, check: () => Promise<void>) {
 	const db = getDb(env);
 	const cutoff = trashCutoff(now, (await getDriveSettings(env)).trashRetentionDays);
 	const staleUpload = new Date(now.getTime() - DRIVE_UPLOAD_RESUME_MS);
-	const result: PurgeResult = { trashed: 0, uploads: 0 };
 	const kept = new Set<string>();
 	const giveUpBefore = now.getTime() - GIVE_UP_AFTER_MS;
 	const purge = async (rows: DriveRow[], dueAt: (row: DriveRow) => number) => {
@@ -47,7 +69,7 @@ export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<
 		for (const giveUp of [false, true]) {
 			const some = rows.filter((row) => !gone.has(row.id) && dueAt(row) <= giveUpBefore === giveUp);
 			if (!some.length) continue;
-			const removed = await purgeDriveItems(env, some, giveUp);
+			const removed = await purgeDriveItems(env, some, giveUp, check);
 			for (const id of removed.kept) kept.add(id);
 			// One may lie in a folder of the first group, which took it along.
 			for (const id of removed.removed) gone.add(id);
@@ -90,5 +112,4 @@ export async function purgeDrive(env: CloudflareEnv, now = new Date()): Promise<
 		if (trashed.length < BATCH_SIZE && uploads.length < BATCH_SIZE) break;
 	}
 	if (kept.size) log.warn("drive.purge_waiting", { items: kept.size });
-	return result;
 }

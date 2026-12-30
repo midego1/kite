@@ -172,10 +172,11 @@ export async function deleteDriveItems(
 
 /**
  * `deleteDriveItems` for the daily job, which goes on without the files it cannot delete now: with `giveUp` it leaves
- * their objects behind, else those rows and the folders above them stay for a later run and are in `kept`.
+ * their objects behind, else those rows and the folders above them stay for a later run and are in `kept`. `check` runs
+ * once every row is read, right before the first file is deleted; it throws to stop there.
  */
-export function purgeDriveItems(env: CloudflareEnv, roots: DriveRow[], giveUp: boolean) {
-	return removeDriveItems(env, roots, giveUp ? "leave" : "keep", null);
+export function purgeDriveItems(env: CloudflareEnv, roots: DriveRow[], giveUp: boolean, check: () => Promise<void>) {
+	return removeDriveItems(env, roots, giveUp ? "leave" : "keep", null, check);
 }
 
 async function removeDriveItems(
@@ -183,6 +184,7 @@ async function removeDriveItems(
 	roots: DriveRow[],
 	undeletable: Undeletable,
 	actorUserId: string | null,
+	check?: () => Promise<void>,
 ): Promise<{ count: number; kept: ReadonlySet<string>; removed: string[] }> {
 	const db = getDb(env);
 	const descendants = await collectDriveDescendants(
@@ -191,6 +193,7 @@ async function removeDriveItems(
 	);
 	const byId = new Map([...roots, ...descendants].map((row) => [row.id, row]));
 	const kept = new Set<string>();
+	await check?.();
 	const { left, deleted } = await deleteDriveObjects(env, [...byId.values()], undeletable === "refuse");
 	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
 	// they are still there, and with the note of what stays behind: either both are written or neither.

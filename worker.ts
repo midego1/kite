@@ -36,7 +36,7 @@ import {
 	isDocumentPath,
 } from "./src/lib/security/headers";
 import { getAccountForwardingDestination, wasForwardedByKite } from "./src/lib/email/account-forwarding";
-import { runDatabaseBackup, runScheduledDatabaseBackup } from "./src/lib/backups/runner";
+import { processBackupRunMessage, runScheduledDatabaseBackup } from "./src/lib/backups/runner";
 import { isBackupRunMessage } from "./src/lib/backups/queue-utils";
 import { processBackupObjectsMessage } from "./src/lib/backups/objects";
 import { isBackupObjectsMessage } from "./src/lib/backups/objects-utils";
@@ -271,7 +271,7 @@ export default {
 				} else if (isMailboxPurgeMessage(msg.body)) {
 					await processMailboxPurge(env, msg.body);
 				} else if (isBackupRunMessage(msg.body)) {
-					await runDatabaseBackup(env, msg.body.backupId, msg.body.waits);
+					await processBackupRunMessage(env, msg.body);
 				} else if (isBackupObjectsMessage(msg.body)) {
 					await processBackupObjectsMessage(env, msg.body);
 				} else if (isRestoreJobMessage(msg.body)) {

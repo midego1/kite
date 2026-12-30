@@ -8,7 +8,7 @@ import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { changed, endInterruptedRun, seconds } from "./objects-store";
-import { removeBackup } from "./backup-delete";
+import { BackupBusyError, removeBackup } from "./backup-delete";
 import { startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
 import type { BackupObjectsRestoreResult, BackupObjectsView } from "./objects-types";
 import {
@@ -25,6 +25,7 @@ import type { BackupScheduleType, BackupTableGroupId } from "./types";
 import {
 	BACKUP_SETTINGS_ID,
 	GIVEN_UP_BACKUP_ERROR,
+	STALE_BACKUP_AFTER_MS,
 	STALE_BACKUP_ERROR,
 	getUtcDayBounds,
 	isBackupDue,
@@ -34,7 +35,7 @@ import { parseExcludedBackupTableGroups } from "./table-groups";
 import type { BackupHealth } from "./health-types";
 import { summarizeBackupHealth } from "./health-utils";
 import { planRetention } from "./retention-utils";
-import { readRestoreJob } from "./restore-job-store";
+import { databaseState, readRestoreJob } from "./restore-job-store";
 import { summarizeRestoreJob } from "./restore-job-utils";
 
 export async function getBackupSettings(env: CloudflareEnv) {
@@ -58,12 +59,19 @@ function withoutSample(restore: string | null): string | null {
 	}
 }
 
+/** The export or the copy of the mail files is still to be done, wholly or in part. */
+function isUnfinished({ status, objectsStatus }: { status: string; objectsStatus: string | null }): boolean {
+	if (status === "queued" || status === "running") return true;
+	return status === "completed" && (objectsStatus === "pending" || objectsStatus === "copying");
+}
+
 /** The newest backups, and any older one that retention keeps, each with what it is known to hold. */
 export async function listBackups(env: CloudflareEnv) {
 	const settings = await getBackupSettings(env);
 	// All of them while there is a limit, as `deleteExpiredBackups` does: what is kept, and why, depends on every row.
 	const limit = settings?.retentionEnabled ? undefined : LISTED_BACKUPS;
 	const rows = await selectRows(getDb(env), backups, undefined, limit, desc(backups.createdAt));
+	const restoring = (await databaseState(env)).state === "restoring";
 	const kept = settings?.retentionEnabled ? planRetention(rows, settings, new Date()).kept : new Map<string, never>();
 	return rows
 		.filter((row, index) => index < LISTED_BACKUPS || kept.has(row.id))
@@ -79,6 +87,7 @@ export async function listBackups(env: CloudflareEnv) {
 				objectsSearchUnfinished: isListUnfinished(mark),
 				objectsMissingUnknown: !!row.objectsMissing && !mark.exact,
 				objectsWaiting: isTryingAgain({ ...row, objectsCursor }),
+				waitsForRestore: restoring && isUnfinished(row),
 				kept: kept.get(row.id) ?? null,
 			};
 			return { ...row, objectsRestore: withoutSample(row.objectsRestore), ...view };
@@ -113,8 +122,13 @@ export async function failQueuedBackup(env: CloudflareEnv, id: string, error: st
  * never reaches the runner's own error handler, so without this a manual backup
  * would sit in "running" forever and refuse deletion. Runs from the five-minute
  * maintenance cron and from the list endpoint, so the admin page heals itself.
+ * What waits for a restore of the database is not interrupted: its time starts when that is over.
  */
 export async function failStaleBackups(env: CloudflareEnv, now = new Date()): Promise<number> {
+	const { state, endedAt } = await databaseState(env);
+	if (state === "restoring") return 0;
+	if (endedAt !== null && now.getTime() - endedAt < STALE_BACKUP_AFTER_MS)
+		return startPendingBackupObjectsCopies(env, now);
 	const db = getDb(env);
 	const unfinished = await selectRows(db, backups, inArray(backups.status, ["queued", "running"]));
 	const stale = unfinished.filter((backup) => isStaleBackup(backup, now));
@@ -153,9 +167,10 @@ export async function createBackupRecord(
 ) {
 	const id = newId("bak");
 	// Only the columns of migration 0009: a Drizzle insert lists every column of the schema, so before migration 0081
-	// it would name the objects_* columns and fail, stopping manual and scheduled backups alike.
+	// it would name the objects_* columns and fail, stopping manual and scheduled backups alike. While the database is
+	// restored, whoever asks for a backup may not be in it yet.
 	await env.DB.prepare(
-		"INSERT INTO backups (id, status, `trigger`, created_by_user_id, created_at) VALUES (?, 'queued', ?, ?, ?)",
+		"INSERT INTO backups (id, status, `trigger`, created_by_user_id, created_at) VALUES (?, 'queued', ?, (SELECT id FROM users WHERE id = ?), ?)",
 	)
 		.bind(id, trigger, createdByUserId ?? null, Math.floor(Date.now() / 1000))
 		.run();
@@ -216,8 +231,7 @@ export async function updateBackupSettings(
 	}
 }
 
-/** A backup is still being made, copied or restored, so it cannot be deleted yet. */
-export class BackupBusyError extends Error {}
+export { BackupBusyError };
 
 export async function deleteBackup(env: CloudflareEnv, id: string): Promise<boolean> {
 	const db = getDb(env);

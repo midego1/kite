@@ -233,9 +233,11 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
   failed. Kite is made to run as one process per data directory. To be sure
   that no other one is still making that backup, it holds a lock on
   `/data/process.lock` for as long as it runs. If a second one does start, or
-  the old one is not gone yet during an update, the backup waits 15 minutes
-  instead (a nightly one is then marked failed). That file holds
-  nothing and can stay out of your own copies of the volume.
+  the old one is not gone yet during an update, a backup you started yourself
+  waits 15 minutes and then starts again. A nightly one does not: it is marked
+  failed after 30 minutes. A nightly backup that was interrupted and marked
+  failed is not made again that night; the next one comes at its next time.
+  The lock file holds nothing and can stay out of your own copies of the volume.
 
 ## Email assistant and MCP
 

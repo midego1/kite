@@ -163,15 +163,18 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 	const { start, end } = getUtcDayBounds(now);
 	const id = newId("bak");
 	// One statement asks and writes, so a trigger that fires twice at once makes one backup. The columns as in
-	// `createBackupRecord`.
+	// `createBackupRecord`. One that was interrupted counts too: on Node a restart in the same hour asks again, and an
+	// export that ends the process each time must not begin again from nothing.
 	const created = await changed(
 		env,
 		`INSERT INTO backups (id, status, \`trigger\`, created_at)
 		 SELECT ?, 'queued', 'scheduled', ? WHERE NOT EXISTS (
-			SELECT 1 FROM backups WHERE \`trigger\` = 'scheduled' AND status IN ('queued', 'running', 'completed')
+			SELECT 1 FROM backups WHERE \`trigger\` = 'scheduled'
+			 AND (status IN ('queued', 'running', 'completed') OR (status = 'failed' AND error = ?))
 			 AND created_at >= ? AND created_at < ?)`,
 		id,
 		seconds(Date.now()),
+		STALE_BACKUP_ERROR,
 		seconds(start),
 		seconds(end),
 	);

@@ -868,6 +868,33 @@ test("an export that stops the process each time is given up", LIMIT, async (t) 
 	assert.deepEqual([await kite.row(id), kite.messages(), hold.count], [given, [], 3]);
 });
 
+test("a nightly backup that is given up is the only one of that night", LIMIT, async (t) => {
+	const kite = await server(t);
+	const night = () => lib.runScheduledDatabaseBackup(kite.env, new Date());
+	const made = async () => (await kite.run("SELECT id FROM backups")).results.length;
+	kite.start();
+	const hold = holdExports(kite);
+	void night();
+	for (const times of [1, 2, 3]) {
+		await kite.until(() => hold.count === times);
+		kite.stop();
+		kite.wait(MINUTE);
+		assert.equal(kite.start(), times < 3 ? 1 : 0);
+	}
+	hold.on = false;
+	// The scheduler of the new process runs in the same hour.
+	await night();
+	assert.deepEqual([await made(), hold.count], [1, 3]);
+	kite.wait(DAY);
+	await night();
+	assert.equal(await made(), 2);
+	// One that failed for another reason is still made again.
+	await kite.run("UPDATE backups SET status = 'failed', error = 'no space' WHERE status = 'completed'");
+	await night();
+	assert.equal(await made(), 3);
+	await kite.queueNow().drain();
+});
+
 test("a restart leaves alone what it cannot or need not start again", LIMIT, async (t) => {
 	const kite = await server(t);
 	const now = Date.now() / 1000;

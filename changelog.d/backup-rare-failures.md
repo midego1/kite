@@ -5,3 +5,4 @@
 - Deleting a backup now also removes files that an interrupted backup left in storage.
 - A backup marked as failed or running although its file is good is completed when Kite looks at it again.
 - Self-hosted: a backup that a restart interrupted, the nightly one included, starts again as soon as Kite is up.
+- A backup you delete while the database is being restored keeps its files until the restore is over. If the restore puts that backup back on the list, it is still whole.

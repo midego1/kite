@@ -41,3 +41,12 @@ export async function restoreBlocksMigrations(bucket: R2Bucket): Promise<boolean
 	const stored = await readRestoreJob(bucket);
 	return !!stored && isActiveRestore(stored.job);
 }
+
+/**
+ * Whether the rows cannot be trusted to say what is in use: a restore empties the tables before it fills them again,
+ * and one that stopped half way leaves them so until it is recovered.
+ */
+export async function restoreIsUnderWay(env: CloudflareEnv): Promise<boolean> {
+	const stored = await readRestoreJob(env.BUCKET);
+	return !!stored && (isActiveRestore(stored.job) || stored.job.needsRecovery);
+}

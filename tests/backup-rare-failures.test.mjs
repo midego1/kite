@@ -80,21 +80,26 @@ async function fixture(t, open, { mails = MAILS } = {}) {
 	let die = null;
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
-	const handle = (body) =>
-		body.kind === "backup.run"
-			? lib.runDatabaseBackup(env, body.backupId, body.waits)
-			: lib.processBackupObjectsMessage(env, body);
+	const handle = (body) => {
+		if (body.kind === "backup.run") return lib.runDatabaseBackup(env, body.backupId, body.waits);
+		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
+		return lib.processBackupObjectsMessage(env, body);
+	};
 	/** One delivery: "died" when a hook stopped it, else once it is over. */
 	const deliver = (body) => {
 		const died = new Promise((resolve) => (die = () => resolve("died")));
 		return Promise.race([handle(body).then(() => "ok"), died]);
 	};
-	/** What the queue holds, delivered when it is due, with the five-minute check in between. Answers the deaths. */
-	const work = async ({ most = 400 } = {}) => {
+	/**
+	 * What the queue holds, delivered when it is due, with the five-minute check in between; only what is due before
+	 * `end`, if given. Answers the deaths.
+	 */
+	const work = async ({ most = 400, end = Infinity } = {}) => {
 		let deaths = 0;
 		for (let count = 0; queue.length; count++) {
 			assert.ok(count < most, `still busy after ${most} deliveries`);
 			queue.sort((a, b) => a.due - b.due);
+			if (queue[0].due > end) break;
 			const { body, due } = queue.shift();
 			t.mock.timers.setTime(Math.max(due, Date.now()));
 			await lib.failStaleBackups(env);
@@ -162,20 +167,76 @@ const isCopyOf = (index) => (key) => key.startsWith("backups/objects/") && key.e
  */
 async function slowStep(kite, blocks) {
 	const id = await kite.backUp({ copied: false });
+	assert.equal(await kite.once(), "ok");
+	assert.equal(kite.queue[0].body.step, 2);
+	return { id, ...(await holdStep(kite, blocks)) };
+}
+
+/** The same for the step the queue holds. */
+async function holdStep(kite, blocks) {
 	const blocked = [];
 	kite.on.put = async (key) => {
 		if (!blocked.length && blocks(key)) await new Promise((resolve) => blocked.push(resolve));
 	};
-	assert.equal(await kite.once(), "ok");
 	const [{ body }] = kite.queue.splice(0);
-	assert.equal(body.step, 2);
 	const slow = kite.handle(body);
 	await kite.until(() => blocked.length);
 	const late = async () => {
 		blocked[0]();
 		await slow;
 	};
-	return { id, body, late };
+	return { body, late };
+}
+
+const RESTORE_JOB = "system/backup-restore.json";
+/** Same size, no backup any more: a restore that reads it rolls back. */
+const spoil = async (kite, id) => {
+	const { r2_key: key, size } = await kite.row(id);
+	await kite.files.put(key, "x".repeat(size));
+};
+
+/**
+ * Restores the database from a backup, and does `during` once while the restore has emptied the table that lists
+ * `gone`. With `fails` the restore cannot read on after that, so it puts everything back.
+ */
+async function restoreDatabase(kite, id, { gone, during, fails = false }) {
+	assert.ok(await lib.startStoredRestore(kite.env, id, "owner"));
+	const backup = await kite.row(id);
+	let met = false;
+	// The restore saves where it is before each batch.
+	kite.on.put = async (key) => {
+		if (met || key !== RESTORE_JOB || (await kite.row(gone))) return;
+		met = true;
+		await during();
+		if (fails) await kite.files.put(backup.r2_key, "x".repeat(backup.size));
+	};
+	await kite.work({ end: Date.now() + 2 * HOUR });
+	kite.on.put = undefined;
+	assert.ok(met, "the table was never empty");
+	const { job } = await lib.readRestoreJob(kite.env.BUCKET);
+	assert.deepEqual([job.status, job.needsRecovery], [fails ? "rolled_back" : "completed", false]);
+	return job;
+}
+
+/** The late step ends, and what the queue has for now besides the restore is delivered. */
+async function lateAndNow(kite, slow) {
+	await slow.late();
+	const due = kite.queue.splice(0);
+	for (const message of due) {
+		if (message.due <= Date.now()) await kite.deliver(message.body);
+		else kite.queue.push(message);
+	}
+}
+
+/** A copy that was cut off is failed after a while; Retry then finishes it. */
+async function endsWhole(kite, id) {
+	kite.wait(31 * MINUTE);
+	await lib.failStaleBackups(kite.env);
+	assert.equal((await kite.row(id)).objects_status, "failed");
+	assert.equal(await lib.retryBackupObjectsCopy(kite.env, id), true);
+	await kite.work();
+	await kite.whole(id);
+	await kite.restoresAll(id);
 }
 
 /** Mail that arrives after the slow delivery read which files are next, and before the one that takes over does. */
@@ -374,11 +435,126 @@ for (const [runtime, open] of [
 		kite.wait(31 * MINUTE);
 		await lib.failStaleBackups(kite.env);
 		assert.equal(await lib.deleteBackup(kite.env, slow.id), true);
-		await kite.work();
+		await kite.work({ end: Date.now() + 2 * MINUTE });
 		assert.deepEqual(await kite.keys("backups/"), []);
 		await slow.late();
+		assert.notDeepEqual(await kite.keys("backups/"), []);
 		await kite.work();
 		assert.deepEqual(await kite.keys("backups/"), []);
+	});
+
+	for (const fails of [false, true])
+		test(
+			`a late step during a ${fails ? "failed " : ""}restore of a newer backup removes nothing (${runtime})`,
+			LIMIT,
+			async (t) => {
+				const kite = await fixture(t, open);
+				const { id, late } = await slowStep(kite, isCopyOf(27));
+				kite.wait(31 * MINUTE);
+				await lib.failStaleBackups(kite.env);
+				await late();
+				const newer = await kite.backUp();
+				assert.equal(await lib.retryBackupObjectsCopy(kite.env, id), true);
+				const slow = await holdStep(kite, (key) => Number(partKey.exec(key)?.[1]) === 2);
+				const before = await kite.keys("backups/objects/");
+				assert.ok(before.filter((key) => key.includes(id)).length > 25);
+				await restoreDatabase(kite, newer, { gone: id, during: () => lateAndNow(kite, slow), fails });
+				const after = new Set(await kite.keys("backups/objects/"));
+				assert.deepEqual(
+					before.filter((key) => !after.has(key)),
+					[],
+				);
+				await endsWhole(kite, id);
+			},
+		);
+
+	test(`a late step during a restore that is rolled back leaves its backup whole (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open);
+		const older = await kite.backUp();
+		const slow = await slowStep(kite, isCopyOf(27));
+		await restoreDatabase(kite, older, { gone: slow.id, during: () => lateAndNow(kite, slow), fails: true });
+		await endsWhole(kite, slow.id);
+	});
+
+	test(
+		`a backup that a restore took off the list is whole when the next one lists it (${runtime})`,
+		LIMIT,
+		async (t) => {
+			const kite = await fixture(t, open);
+			const older = await kite.backUp();
+			const slow = await slowStep(kite, isCopyOf(27));
+			const { safety } = await restoreDatabase(kite, older, { gone: slow.id, during: () => lateAndNow(kite, slow) });
+			assert.equal(await kite.row(slow.id), null);
+			kite.wait(DAY);
+			await kite.work();
+			assert.ok(await lib.startStoredRestore(kite.env, safety.id, "owner"));
+			await kite.work({ end: Date.now() + HOUR });
+			await endsWhole(kite, slow.id);
+		},
+	);
+
+	for (const back of [false, true])
+		test(
+			`a backup deleted during a restore ${back ? "that brings it back is whole" : "leaves nothing behind"} (${runtime})`,
+			LIMIT,
+			async (t) => {
+				const kite = await fixture(t, open);
+				const older = await kite.backUp();
+				const id = await kite.backUp();
+				const its = async () => (await kite.keys("backups/")).filter((key) => key.includes(id));
+				const before = await its();
+				assert.ok(before.length > MAILS);
+				assert.ok(await lib.startStoredRestore(kite.env, older, "owner"));
+				let deleted = false;
+				kite.on.put = async (key) => {
+					// The safety backup lists it still, and the tables are not empty yet.
+					if (deleted || key !== RESTORE_JOB) return;
+					const { job } = await lib.readRestoreJob(kite.env.BUCKET);
+					if (job.status !== "restoring") return;
+					deleted = true;
+					assert.equal(await lib.deleteBackup(kite.env, id), true);
+					kite.wait(2 * MINUTE);
+					for (const { body } of kite.queue.splice(0)) await kite.deliver(body);
+					assert.deepEqual(await its(), before);
+					assert.equal(await lib.deleteExpiredBackups(kite.env), 0);
+					if (back) await spoil(kite, older);
+				};
+				await kite.work({ end: Date.now() + 2 * HOUR });
+				kite.on.put = undefined;
+				assert.ok(deleted);
+				if (back) {
+					await kite.work();
+					await kite.whole(id);
+					assert.deepEqual(await its(), before);
+					await kite.restoresAll(id);
+					assert.equal(await lib.deleteBackup(kite.env, id), true);
+				}
+				await kite.work();
+				assert.deepEqual([await kite.row(id), await its()], [null, []]);
+			},
+		);
+
+	test(`a delete under way stops when a restore starts, and goes on after it (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open);
+		const older = await kite.backUp();
+		const id = await kite.backUp();
+		const its = async () => (await kite.keys("backups/objects/")).filter((key) => key.includes(id));
+		assert.equal(await lib.deleteBackup(kite.env, id), true);
+		const before = await its();
+		let started = 0;
+		kite.on.list = async ({ prefix }) => {
+			if (!prefix.includes(id) || !prefix.startsWith("backups/objects/") || started++) return;
+			assert.ok(await lib.startStoredRestore(kite.env, older, "owner"));
+			// Only the removal is of interest here, not the restore itself.
+			kite.queue.splice(0).forEach((message) => message.body.kind !== "backup.restore" && kite.queue.push(message));
+		};
+		await kite.work({ end: Date.now() + 3 * DAY, most: 1000 });
+		kite.on.list = undefined;
+		assert.ok(started);
+		assert.deepEqual(await its(), before);
+		await kite.files.delete(RESTORE_JOB);
+		await kite.work();
+		assert.deepEqual(await its(), []);
 	});
 
 	test(`a backup without trouble has the list it always had (${runtime})`, LIMIT, async (t) => {

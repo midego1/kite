@@ -8,6 +8,7 @@ import { removeBackup } from "./backup-delete";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseRecords } from "./export";
 import { markBackupObjectsCopyFailed, markBackupObjectsNotStarted, startBackupObjectsCopy } from "./objects";
+import { restoreIsUnderWay } from "./restore-job-store";
 import { planRetention } from "./retention-utils";
 import { claimBackupRun, completeBackupRun, completeExportedBackup, discardExport, failBackupRun } from "./run-claim";
 import { createScheduledBackupIfDue, getBackupSettings } from "./service";
@@ -88,12 +89,14 @@ export async function runScheduledDatabaseBackup(env: CloudflareEnv, now: Date):
 
 /**
  * Removes the backups past the retention limit, except the few `planRetention` keeps. Nothing is removed while the
- * store backups are in is out of reach: the rows would go and their files stay behind, so the next run does it.
+ * store backups are in is out of reach: the rows would go and their files stay behind, so the next run does it. Nor
+ * while the database is restored: what is kept depends on every row, and then only some of them are there.
  */
 export async function deleteExpiredBackups(env: CloudflareEnv): Promise<number> {
 	const settings = await getBackupSettings(env);
 	if (!settings?.retentionEnabled) return 0;
 	if (isActiveStoreAway((await getStorage(env)).config, "backups")) return 0;
+	if (await restoreIsUnderWay(env)) return 0;
 	const db = getDb(env);
 	const rows = await selectRows(db, backups);
 	const { expired } = planRetention(rows, settings, new Date());

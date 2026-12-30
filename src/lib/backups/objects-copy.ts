@@ -64,7 +64,6 @@ import {
 	type HeldCopy,
 } from "./objects-store";
 import { copyBatch, type Ledger } from "./objects-files";
-import { queueLateFilesDelete } from "./backup-delete";
 import { mergeStep } from "./objects-rebuild";
 import { EmptyPagesError, searchStep } from "./objects-search";
 
@@ -262,12 +261,12 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	const { refused, refusedFrom, partNames } = run;
 	const ledger: Ledger = { refused, refusedFrom, oddSizes, partNames };
 	const progress = await nextStepOrWait(env, backup, run, ledger);
-	if (!progress) return loseStep(env, backup);
+	if (!progress) return loseStep(backup);
 	const { next: after, done, delaySeconds, error } = progress;
 	const next = { ...after, ...ledger };
 	const status = error ? "failed" : done ? "completed" : "copying";
 	const saved = await saveCopy(env, backup, JSON.stringify(run), next, status, { error });
-	if (!saved) return loseStep(env, backup);
+	if (!saved) return loseStep(backup);
 	if (!done) await enqueue(env, { kind: "backup.objects.copy", backupId: backup.id, step: next.step }, delaySeconds);
 	else if (error) log.error("backup.objects_given_up", { backupId: backup.id });
 	else if (next.missing || next.failed)
@@ -281,10 +280,12 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 	return done;
 }
 
-/** What a delivery leaves that finds its step taken over: nothing but files a deleted backup would not have any more. */
-async function loseStep(env: CloudflareEnv, backup: Backup): Promise<false> {
+/**
+ * For a delivery that finds its step taken over, or its row gone. It removes nothing: the row is also gone while the
+ * database is restored, and the delete of a backup looks for late files itself (`removeBackup`).
+ */
+function loseStep(backup: Backup): false {
 	log.warn("backup.objects_step_lost", { backupId: backup.id });
-	await queueLateFilesDelete(env, backup);
 	return false;
 }
 

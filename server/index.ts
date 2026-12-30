@@ -32,6 +32,7 @@ import { isBackupRunMessage } from "@/lib/backups/queue-utils";
 import { processBackupObjectsMessage } from "@/lib/backups/objects";
 import { isBackupObjectsMessage } from "@/lib/backups/objects-utils";
 import { processRestoreMessage } from "@/lib/backups/restore-job";
+import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { isRestoreJobMessage } from "@/lib/backups/restore-job-utils";
 import { processStorageQueueMessage } from "@/lib/storage/cold";
 import { processAppendSent } from "@/lib/external-accounts/submit";
@@ -77,7 +78,11 @@ async function main() {
 	const trustProxy = isTrustProxyEnabled(process.env.TRUST_PROXY);
 
 	// Before the queue is read and the schedule runs, so nothing in this process can be making a backup yet.
-	whenAlone(runtime.dataDir, () => resumeInterruptedBackups(runtime.database.db, runtime.outboundQueue.name));
+	// Not while the database is restored: it would export half of it, and change rows the restore looks at.
+	const restoring = await restoreIsUnderWay(env).catch(() => true);
+	whenAlone(runtime.dataDir, () => {
+		if (!restoring) resumeInterruptedBackups(runtime.database.db, runtime.outboundQueue.name);
+	});
 
 	runtime.inboundQueue.setConsumer(async (body, delivery) => {
 		if (isInboundQueueMessage(body)) await runInboundQueueMessage(env, body, delivery);

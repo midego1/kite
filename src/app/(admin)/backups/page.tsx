@@ -486,7 +486,7 @@ export default function BackupsPage() {
 							/>
 							<RestoreStoredBackupButton
 								backup={backup}
-								disabled={restore.running}
+								disabled={restore.running || !restore.known}
 								half={restore.half}
 								onRestore={restore.restoreStored}
 							/>

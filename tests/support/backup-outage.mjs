@@ -130,6 +130,8 @@ const migrated = join(scratch, "migrated.db");
 }
 
 export const MINUTE = 60_000;
+/** How often a queue delivers a message before it drops it (`max_retries` in wrangler.jsonc). */
+export const DELIVERIES = 4;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 /** 02:00 UTC, when the schedule runs. */

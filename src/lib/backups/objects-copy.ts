@@ -56,7 +56,6 @@ import {
 	changed,
 	claimStep,
 	endInterruptedRun,
-	enqueue,
 	isStepLost,
 	loadBackup,
 	ManifestDamagedError,
@@ -69,6 +68,7 @@ import {
 	type Backup,
 	type HeldCopy,
 } from "./objects-store";
+import { enqueue, enqueueAgain } from "./objects-queue";
 import { copyBatch, type Ledger } from "./objects-files";
 import { mergeStep } from "./objects-rebuild";
 import { EmptyPagesError, searchStep } from "./objects-search";
@@ -284,7 +284,7 @@ function repeatStep(run: BackupObjectsCopyRun): Progress {
 export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopyMessage): Promise<boolean> {
 	const before = await databaseState(env);
 	if (before.state === "restoring") {
-		await enqueue(env, message, RESTORE_POLL_SECONDS);
+		await enqueueAgain(env, message, RESTORE_POLL_SECONDS);
 		return false;
 	}
 	const backup = await loadBackup(env, message.backupId);

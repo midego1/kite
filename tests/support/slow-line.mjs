@@ -65,7 +65,7 @@ export function slowLine(kite, files, { silent = false } = {}) {
 /**
  * Hands over what the queue holds until it is empty, `places` at a time as the queue of a self-hosted server does, with
  * the five-minute check in between. With `endsAfter` one at a time, and each ends by then with all it does, as on
- * Cloudflare. Answers how long the longest delivery kept its place, and how long it all took, in minutes.
+ * Cloudflare, where a message that ended four deliveries is dropped (`kite.again`). Answers how long the longest delivery kept its place, and how long it all took, in minutes.
  */
 export async function run(t, kite, line, { places = 5, endsAfter = Infinity } = {}) {
 	const { queue } = kite;
@@ -77,10 +77,10 @@ export async function run(t, kite, line, { places = 5, endsAfter = Infinity } = 
 		assert.ok(Date.now() - start < 48 * 60 * MINUTE, "still busy after two days");
 		queue.sort((a, b) => a.due - b.due);
 		while (running.size < (endsAfter < Infinity ? 1 : places) && queue[0]?.due <= Date.now()) {
-			const { body } = queue.shift();
-			const delivery = { body, since: Date.now() };
+			const message = queue.shift();
+			const delivery = { message, since: Date.now() };
 			running.add(delivery);
-			kite.handle(body).then(
+			kite.handle(message.body, kite.lastOf(message)).then(
 				() => running.delete(delivery),
 				(error) => (delivery.error = error),
 			);
@@ -92,7 +92,7 @@ export async function run(t, kite, line, { places = 5, endsAfter = Infinity } = 
 			if (Date.now() - delivery.since < endsAfter) continue;
 			line.cut();
 			running.delete(delivery);
-			queue.push({ body: delivery.body, due: Date.now() + 10_000 });
+			kite.again(delivery.message);
 		}
 		if (!queue.length && !running.size) break;
 		const next = running.size ? STEP_MS : Math.max(1, queue[0]?.due - Date.now() || 1);

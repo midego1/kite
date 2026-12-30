@@ -25,6 +25,9 @@ const FILE_QUIET_MS = 30 * 60_000;
  */
 const FILE_MOVING_MS = 60 * 60_000;
 
+/** A step this old begins no other file: the rest of its files get a message of their own, after what waits by then. */
+const LONG_STEP_MS = 30 * 60_000;
+
 /** Counted in looks, not by the time of day, which can be set. */
 function every(look: () => void) {
 	const timer = setInterval(look, LOOK_EVERY_MS);
@@ -88,6 +91,7 @@ export class StepLetGoError extends Error {}
 class StepWatch {
 	private heard = true;
 	private quiet = 0;
+	private looks = 0;
 	private held: { backupId: string; claim: string } | null = null;
 	private readonly timer = every(() => void this.look());
 	private letGo!: () => void;
@@ -106,11 +110,16 @@ class StepWatch {
 		this.moved();
 	}
 
+	isLong() {
+		return this.looks * LOOK_EVERY_MS >= LONG_STEP_MS;
+	}
+
 	assertHeld() {
 		if (this.isLetGo) throw new StepLetGoError("The step was let go");
 	}
 
 	private async look() {
+		this.looks++;
 		if (!this.heard) {
 			if (++this.quiet < QUIET_LOOKS) return;
 			this.isLetGo = true;
@@ -143,6 +152,9 @@ export const holdStep = (backupId: string, claim: string) => steps.getStore()?.h
 
 /** The step got somewhere without moving a file, as with a part of the list. */
 export const signOfLife = () => steps.getStore()?.moved();
+
+/** Whether the step may begin a file after `handled` others, or leaves it to the next one. Cloudflare sets its own end. */
+export const mayBegin = (handled: number) => !handled || !steps.getStore()?.isLong();
 
 /**
  * Runs a step for as long as it gets anywhere. True when it was let go because it did not: it may still go on, but

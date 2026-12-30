@@ -18,16 +18,16 @@ import {
 	manifestParts,
 	MAX_RESTORE_WAITS,
 	parseObjectsRun,
-	RESTORE_TEST_KEY,
 	RESTORE_WAIT_SECONDS,
+	RESTORE_TEST_PREFIX,
 	restoreResult,
+	restoreTestKey,
 } from "./objects-utils";
 import {
 	assertNoDatabaseRestore,
 	changed,
 	claimStep,
 	copyVerified,
-	enqueue,
 	findObject,
 	isStepLost,
 	loadBackup,
@@ -38,8 +38,10 @@ import {
 	type Backup,
 	type ReadManifestPart,
 } from "./objects-store";
+import { enqueue } from "./objects-queue";
 import { stopTryingAgain } from "./objects-copy";
 import { ANSWER_WITHIN_MS, giveUpFile, tryFile, TooManyStuckError, type Tried } from "./objects-stuck";
+import { mayBegin } from "./objects-watch";
 import { contentMd5, forMail, isProven, isProvenByHead, statedMd5, type FoundObject } from "./objects-check";
 
 const log = createLogger("backups");
@@ -207,8 +209,31 @@ function tryToRestore(
 	{ key, doIt, finished }: Restoring,
 ): Promise<Tried> {
 	const from = { key: backupObjectCopyKey(prefix, key), folder: backupObjectCopyKey(prefix, "") };
-	const to = { key, testKey: RESTORE_TEST_KEY, store: (storage: Storage) => storage.storeForKey(key) };
+	const to = { key, testKey: restoreTestKey(backupId), store: (storage: Storage) => storage.storeForKey(key) };
 	return tryFile(env, { backupId, run }, { key, from, to, finished }, doIt);
+}
+
+/** Test files older than this belong to no restore that is still at it. */
+const RESTORE_TEST_LEFT_MS = 60 * 60 * 1000;
+
+/**
+ * Once a day: removes test files that could not be removed when they were made, the one name they all had before
+ * included. Never throws; what stays goes another day.
+ */
+export async function clearRestoreTests(env: CloudflareEnv, now: Date): Promise<void> {
+	try {
+		for (const { bucket } of (await getStorage(env)).readChain("mail")) {
+			await withinTime(ANSWER_WITHIN_MS, async () => {
+				const page = await bucket.list?.({ prefix: RESTORE_TEST_PREFIX });
+				const left = (page?.objects ?? []).filter(
+					({ uploaded }) => now.getTime() - new Date(uploaded).getTime() > RESTORE_TEST_LEFT_MS,
+				);
+				if (left.length) await bucket.delete(left.map(({ key }) => key));
+			});
+		}
+	} catch (error) {
+		log.warn("backup.restore_tests_not_cleared", { error });
+	}
 }
 
 /** How far the copies of this part can be trusted: those the list names, and those left of files it does not have. */
@@ -261,10 +286,13 @@ async function restorePart(
 		files.push([key, () => lookForFile(env, prefix, key, trustLeft(key))]);
 	for (const key of (part.kept ?? []).filter(isRestorableKey))
 		files.push([key, () => restoreFile(env, prefix, key, "refused"), "unverified"]);
-	const done = Math.min(files.length, from + atOnce(run, files.length));
+	const most = Math.min(files.length, from + atOnce(run, files.length));
+	let done = from;
 	const sizes = new Map(part.objects.map(({ key, size }) => [key, size]));
 	let { stuck } = run;
-	for (const file of files.slice(from, done)) {
+	for (const file of files.slice(from, most)) {
+		if (!mayBegin(done - from)) break;
+		done++;
 		const [key] = file;
 		const tried = await tryToRestore(env, { id: backupId, prefix }, run, {
 			key,

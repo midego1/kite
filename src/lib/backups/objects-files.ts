@@ -18,6 +18,7 @@ import {
 } from "./objects-utils";
 import { copyVerified, findObject, RefusedCopyError, type HeldCopy } from "./objects-store";
 import { ANSWER_WITHIN_MS, giveUpFile, tryFile, type Tried } from "./objects-stuck";
+import { mayBegin } from "./objects-watch";
 
 /** Copying mail files into a backup's folder, one by one, and what becomes of a copy that is already there. */
 
@@ -199,7 +200,7 @@ function compact({ unchecked, changed, kept, ...always }: Required<BackupObjects
  * Copies one batch. A copy that is already there and has the bytes of its original is not made again, a key named
  * twice is copied once, and an object that cannot be read, reached or written is recorded as failed while the rest of
  * the batch goes on. So is one that is given up because it stops every worker. `rest` are the keys left when the batch
- * reached its size, or did the files the step may (`atOnce`). `found` are files of which only a copy is known, that no
+ * reached its size, took long, or did the files the step may (`atOnce`). `found` are files of which only a copy is known, that no
  * list names: one that cannot be shown to be right is recorded as `kept`. `sizes` are those the list gives files it
  * already names.
  */
@@ -223,7 +224,7 @@ export async function copyBatch(
 	let bytes = 0;
 	let handled = 0;
 	for (const { key } of items.slice(0, atOnce(held.run, items.length))) {
-		if (bytes >= OBJECTS_BATCH_BYTES) break;
+		if (bytes >= OBJECTS_BATCH_BYTES || !mayBegin(handled)) break;
 		handled++;
 		if (seen.has(key)) continue;
 		seen.add(key);

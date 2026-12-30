@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
-import { HOUR, lib, START } from "./backup-outage.mjs";
+import { DELIVERIES, HOUR, lib, START } from "./backup-outage.mjs";
 
 /**
  * A server with some mail, its files on disk and a queue that the test hands over, on a database the test opens
@@ -115,30 +115,38 @@ export async function fixture(t, open, { mails = MAILS, runtime, clock = false }
 	let die = null;
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
-	/** An inbound message is tried four times, ten seconds apart, and then dropped, as both queues do. */
+	/** What the queue gave up on: a message is tried four times, ten seconds apart, and then dropped. */
 	const dropped = [];
+	/** Whether the queue will not deliver this message again. */
+	const lastOf = ({ tries = 1 }) => ({ final: tries >= DELIVERIES });
+	/** After a delivery that was stopped. On a self-hosted server that does not count: the process was. */
+	const again = ({ body, tries = 1 }) => {
+		if (runtime === "node") queue.push({ body, tries, due: Date.now() + 10_000 });
+		else if (tries >= DELIVERIES) dropped.push(body);
+		else queue.push({ body: structuredClone(body), tries: tries + 1, due: Date.now() + 10_000 });
+	};
 	const receiveQueued = async (body, tries = 1) => {
 		try {
-			await lib.runInboundQueueMessage(env, body, { final: tries === 4 });
+			await lib.runInboundQueueMessage(env, body, { final: tries === DELIVERIES });
 		} catch {
-			if (tries === 4) return dropped.push(body);
+			if (tries === DELIVERIES) return dropped.push(body);
 			t.mock.timers.setTime(Date.now() + 10_000);
 			await receiveQueued(body, tries + 1);
 		}
 	};
 	const isInbound = (body) => "rawR2Key" in body || body.kind === "inbound.provider_notice";
-	const handle = (body) => {
+	const handle = (body, delivery = { final: false }) => {
 		if (isInbound(body)) return receiveQueued(body);
 		if (body.kind === "backup.run") return lib.processBackupRunMessage(env, body);
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
-		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, { final: false });
+		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, delivery);
 		if (body.kind === "mailbox.purge") return lib.processMailboxPurge(env, body);
-		return lib.processBackupObjectsMessage(env, body);
+		return lib.processBackupObjectsMessage(env, body, delivery);
 	};
 	/** One delivery: "died" when a hook stopped it, else once it is over. */
-	const deliver = (body) => {
+	const deliver = (body, delivery) => {
 		const died = new Promise((resolve) => (die = () => resolve("died")));
-		return Promise.race([handle(body).then(() => "ok"), died]);
+		return Promise.race([handle(body, delivery).then(() => "ok"), died]);
 	};
 	/**
 	 * What the queue holds, delivered when it is due, with the five-minute check in between; only what is due before
@@ -150,12 +158,12 @@ export async function fixture(t, open, { mails = MAILS, runtime, clock = false }
 			assert.ok(count < most, `still busy after ${most} deliveries`);
 			queue.sort((a, b) => a.due - b.due);
 			if (queue[0].due > end) break;
-			const { body, due } = queue.shift();
-			t.mock.timers.setTime(Math.max(due, Date.now()));
+			const message = queue.shift();
+			t.mock.timers.setTime(Math.max(message.due, Date.now()));
 			await lib.failStaleBackups(env);
-			if ((await deliver(body)) === "ok") continue;
+			if ((await deliver(message.body, lastOf(message))) === "ok") continue;
 			deaths++;
-			queue.push({ body, due: Date.now() + 10_000 });
+			again(message);
 		}
 		return deaths;
 	};
@@ -218,6 +226,8 @@ export async function fixture(t, open, { mails = MAILS, runtime, clock = false }
 			once,
 			work,
 			dropped,
+			lastOf,
+			again,
 			wait,
 			row,
 			cursor,

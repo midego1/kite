@@ -103,9 +103,13 @@ export function backupTestKey(prefix: string): string {
 }
 
 /**
- * The same for mail that is put back. Not in a folder of mail: whoever lists one takes each file in it for mail.
+ * The same for mail that is put back. Not in a folder of mail: whoever lists one takes each file in it for mail. Each
+ * backup has its own, so two restores at the same time do not read each other's.
  */
-export const RESTORE_TEST_KEY = "healthcheck/kite-backup-restore";
+export const RESTORE_TEST_PREFIX = "healthcheck/kite-backup-restore";
+export function restoreTestKey(backupId: string): string {
+	return `${RESTORE_TEST_PREFIX}-${backupId}`;
+}
 
 export function backupObjectsManifestKey(prefix: string): string {
 	return `${prefix}manifest.json`;

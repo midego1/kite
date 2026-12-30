@@ -8,10 +8,11 @@ import { processFolderDelete } from "./backup-delete";
 import { processCopy } from "./objects-copy";
 import { processRestore } from "./objects-restore";
 import { runWatched } from "./objects-watch";
-import { beforeBodyColumn, BODY_KEY_COLUMN, changed, enqueue, seconds } from "./objects-store";
+import { enqueue, enqueueAgain, enqueueNext } from "./objects-queue";
+import { beforeBodyColumn, BODY_KEY_COLUMN, changed, seconds } from "./objects-store";
 
 export { retryBackupObjectsCopy, stopTryingAgain } from "./objects-copy";
-export { startBackupObjectsRestore } from "./objects-restore";
+export { clearRestoreTests, startBackupObjectsRestore } from "./objects-restore";
 
 const log = createLogger("backups");
 
@@ -150,9 +151,17 @@ export async function startPendingBackupObjectsCopies(env: CloudflareEnv, now: D
  * one in which nothing moves for longer than its lease goes back on the queue, and this delivery ends without it: a file
  * that never answers would else keep its place in the queue, which outgoing mail shares, and nobody would take the step
  * over. Cloudflare ends a delivery itself, so there it has all the time the platform gives.
+ *
+ * `final` says that the queue will not deliver this message again. The step then gets another one first: a file that
+ * stops every worker uses up a whole message before it is given up.
  */
-export async function processBackupObjectsMessage(env: CloudflareEnv, message: BackupObjectsMessage): Promise<void> {
+export async function processBackupObjectsMessage(
+	env: CloudflareEnv,
+	message: BackupObjectsMessage,
+	{ final }: { final: boolean } = { final: false },
+): Promise<void> {
 	if (message.kind === "backup.objects.delete") return processFolderDelete(env, message);
+	if (final) await enqueueNext(env, message);
 	const work = async () => {
 		if (message.kind === "backup.objects.copy") await processCopy(env, message);
 		else await processRestore(env, message);
@@ -162,5 +171,5 @@ export async function processBackupObjectsMessage(env: CloudflareEnv, message: B
 	const failedLate = (error: unknown) => log.warn("backup.objects_late_step_failed", { backupId, kind, step, error });
 	if (!(await runWatched(env, work, failedLate))) return;
 	log.warn("backup.objects_step_late", { backupId, kind, step });
-	await enqueue(env, message);
+	await enqueueAgain(env, message);
 }

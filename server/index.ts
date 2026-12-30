@@ -88,7 +88,7 @@ async function main() {
 		if (isWebhookRetryMessage(body)) await processWebhookRetry(env, body as WebhookRetryMessage);
 		else if (isMailboxPurgeMessage(body)) await processMailboxPurge(env, body);
 		else if (isBackupRunMessage(body)) await processBackupRunMessage(env, body);
-		else if (isBackupObjectsMessage(body)) await processBackupObjectsMessage(env, body);
+		else if (isBackupObjectsMessage(body)) await processBackupObjectsMessage(env, body, delivery);
 		else if (isRestoreJobMessage(body)) await processRestoreMessage(env, body);
 		else if (await processStorageQueueMessage(env, body)) {
 			// A storage migration or cold storage sweep batch.

@@ -274,7 +274,7 @@ export default {
 				} else if (isBackupRunMessage(msg.body)) {
 					await processBackupRunMessage(env, msg.body);
 				} else if (isBackupObjectsMessage(msg.body)) {
-					await processBackupObjectsMessage(env, msg.body);
+					await processBackupObjectsMessage(env, msg.body, { final });
 				} else if (isRestoreJobMessage(msg.body)) {
 					await processRestoreMessage(env, msg.body);
 				} else if (await processStorageQueueMessage(env, msg.body)) {

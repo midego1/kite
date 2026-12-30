@@ -104,6 +104,41 @@ for (const [name, attempt] of [
 		assert.ok(ran.took < 120, `it took ${ran.took} minutes`);
 	});
 
+for (const [where, indexes] of [
+	["first of all", [0]],
+	["first in its step", [20]],
+	["last", [44]],
+	["two, first in a step", [20, 21]],
+])
+	for (const [name, attempt] of [
+		["a backup", copies],
+		["a restore", restores],
+	])
+		test(`a file that hangs is left out of ${name} on Cloudflare too: ${where}`, LIMIT, async (t) => {
+			const { kite, id, line, result } = await attempt(t, indexes, Infinity, { on: WORKERS, limits: PLATFORM });
+			if (result) assert.deepEqual(result, [false, MAILS - indexes.length, indexes.length, 0]);
+			else await lacks(kite, id, indexes);
+			once(line);
+			for (const times of line.begun.values()) assert.ok(times === 3 || times === 4, `begun ${times} times`);
+		});
+
+for (const [name, attempt] of [
+	["a backup", copies],
+	["a restore", restores],
+])
+	test(`a step of ${name} with many slow files leaves some to the next one`, LIMIT, async (t) => {
+		const slow = [21, 23, 25, 27, 29, 31];
+		const { kite, id, line, ran, result } = await attempt(t, slow, 14);
+		if (result) assert.deepEqual(result, [false, MAILS, 0, 0]);
+		else await kite.whole(id);
+		assert.deepEqual(
+			[...line.begun.values()],
+			slow.map(() => 1),
+			"each once",
+		);
+		assert.ok(ran.longest < 45, `a delivery kept its place for ${ran.longest} minutes`);
+	});
+
 test("a file whose storage does not listen to a stop is begun only once, and left out", LIMIT, async (t) => {
 	const kite = await fixture(t, openSqlite, NODE);
 	const id = await kite.backUp({ copied: false });

@@ -21,7 +21,6 @@ import type {
 	BackupObjectsCopyRun,
 	BackupObjectsManifest,
 	BackupObjectsManifestPart,
-	BackupObjectsMessage,
 	BackupObjectsRestoreMessage,
 	BackupObjectsRun,
 	PartNames,
@@ -43,6 +42,7 @@ import {
 	takenOver,
 	takeovers,
 } from "./objects-utils";
+import { enqueueAgain } from "./objects-queue";
 import { holdStep, signOfLife, StepLetGoError } from "./objects-watch";
 
 /** What copying, restoring and deleting a full backup's mail files share: the row's steps, the stores, the manifest. */
@@ -58,10 +58,6 @@ export async function beforeBodyColumn<T>(query: () => Promise<T>, whenPending: 
 		if (missingColumnFromError(error) === BODY_KEY_COLUMN) return whenPending();
 		throw error;
 	}
-}
-
-export async function enqueue(env: CloudflareEnv, message: BackupObjectsMessage, delaySeconds?: number): Promise<void> {
-	await env.OUTBOUND_QUEUE.send(message, delaySeconds ? { delaySeconds } : undefined);
 }
 
 /** Runs an UPDATE and answers how many rows it changed, for the compare-and-set steps below. */
@@ -130,7 +126,7 @@ export async function claimStep<T extends BackupObjectsRun>(
 	const action = objectsStepAction(run, expected.run, message.step, now, backup.objectsUpdatedAt);
 	if (action === "done") return null;
 	if (action === "leased") {
-		await enqueue(env, message, Math.max(30, seconds(heldUntil(run!, backup.objectsUpdatedAt) - now) + 5));
+		await enqueueAgain(env, message, Math.max(30, seconds(heldUntil(run!, backup.objectsUpdatedAt) - now) + 5));
 		return null;
 	}
 	// Every delivery that gets anywhere frees the step when it saves, so this one stopped, or is very slow.

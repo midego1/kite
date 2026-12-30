@@ -229,8 +229,10 @@ export type BackupObjectsRestoreResult = {
 	interrupted?: boolean;
 };
 
-export type BackupObjectsCopyMessage = { kind: "backup.objects.copy"; backupId: string; step: number };
-export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore"; backupId: string; step: number };
+/** `round`: how many messages for this step were used up before this one. */
+type StepOfBackup = { backupId: string; step: number; round?: number };
+export type BackupObjectsCopyMessage = { kind: "backup.objects.copy" } & StepOfBackup;
+export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore" } & StepOfBackup;
 export type BackupObjectsDeleteMessage = {
 	kind: "backup.objects.delete";
 	prefix: string;

@@ -7,7 +7,12 @@ import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { removeBackup } from "./backup-delete";
 import { writeBackupObject } from "./backup-writer";
 import { streamDatabaseRecords } from "./export";
-import { markBackupObjectsCopyFailed, markBackupObjectsNotStarted, startBackupObjectsCopy } from "./objects";
+import {
+	clearRestoreTests,
+	markBackupObjectsCopyFailed,
+	markBackupObjectsNotStarted,
+	startBackupObjectsCopy,
+} from "./objects";
 import { backupRunMessage } from "./queue-utils";
 import type { BackupRunMessage } from "./queue-types";
 import { databaseState, restoreIsUnderWay } from "./restore-job-store";
@@ -164,6 +169,7 @@ async function createScheduledBackup(env: CloudflareEnv, at: Date): Promise<stri
 }
 
 export async function runScheduledDatabaseBackup(env: CloudflareEnv, now: Date): Promise<void> {
+	await clearRestoreTests(env, now);
 	const backupId = await createScheduledBackup(env, now);
 	if (backupId) {
 		await runDatabaseBackup(env, backupId);

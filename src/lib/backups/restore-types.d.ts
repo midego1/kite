@@ -42,9 +42,10 @@ export type PreparedRestoreTable = {
  * What a restore does with the list of backups. The list says what is in storage now, which the data of a backup
  * does not know: it names neither the backups made since nor those deleted since. So it "stays" as it is when the
  * backup is of this install. Into another one the backup's own list is merged, like the other merge tables; and it is
- * "replaced" with the list in the safety backup when a restore is undone that changed it.
+ * "replaced" with the list in the safety backup when a restore is undone that changed it. With that safety backup lost,
+ * the list of the backup restored in its place is "added": it is not the one from before, and what is listed is there.
  */
-export type RestoredBackupList = "stays" | "replaced";
+export type RestoredBackupList = "stays" | "replaced" | "added";
 
 /**
  * A validated backup, ready to be written table by table from its source. Plain JSON, so a restore job can keep

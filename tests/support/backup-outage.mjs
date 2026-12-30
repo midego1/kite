@@ -59,9 +59,17 @@ await build({
 			export { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper.ts";
 			export { runTrashRetention } from "./src/lib/email/trash-retention.ts";
 			export { runDeleteObjectsMessage } from "./src/lib/email/object-deletes.ts";
+			export { permanentlyDeleteMessages } from "./src/lib/email/permanent-delete.ts";
+			export { getDb } from "./src/db/index.ts";
+			export { bulkItems, deleteItemForever } from "./src/lib/drive/items.ts";
 			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
 			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
+			export { runInboundQueueMessage } from "./src/lib/email/inbound-queue.ts";
+			export { intakeIncomingMail } from "./src/lib/email/intake.ts";
+			export { startSmtpListener } from "./server/runtime/smtp.ts";
+			export * as resendRoute from "./src/app/api/inbound/resend/route.ts";
+			export * as sesRoute from "./src/app/api/inbound/ses/route.ts";
 			export * as objectsRoute from "./src/app/api/backups/[id]/objects/route.ts";
 			export * as backupRoute from "./src/app/api/backups/[id]/route.ts";
 			export * as backupsRoute from "./src/app/api/backups/route.ts";

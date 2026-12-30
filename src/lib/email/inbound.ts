@@ -24,6 +24,7 @@ import { loadMessageVia } from "@/lib/external-accounts/via";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 
 /** Mail a connected account's sync fetched (spec §6.4), with the flags it had at the source. */
@@ -52,6 +53,11 @@ export type InboundQueueMessage = {
 	 * When the first round of tries failed (epoch ms), set by `runInboundQueueMessage` on a message it queued again.
 	 */
 	waitingSince?: number;
+	/**
+	 * When it came in while the database was restored (epoch ms), set by `runInboundQueueMessage`, which keeps the message
+	 * until that is over.
+	 */
+	heldSince?: number;
 };
 
 /**
@@ -68,14 +74,16 @@ export async function processInboundMessage(
 		return;
 	}
 	const db = getDb(env);
+	const since = Date.now();
 	// The sender is passed so that sender-based block rules resolve the same way here as they
 	// do in the Worker email handler.
 	const decision = await resolveInboundAddress(db, payload.to, payload.from);
 
 	// Nothing is stored on these three paths, so nothing would reference the raw object (Mailflare #219), unless an
 	// earlier delivery of this queue message stored it before its mailbox changed. A thrown error never gets here:
-	// the queue retries it and needs the object.
+	// the queue retries it and needs the object. So does one that is held because a restore ran meanwhile.
 	const dropRaw = async () => {
+		await assertWholeSince(env, since);
 		try {
 			const [referenced] = await db
 				.select({ id: messages.id })
@@ -114,6 +122,7 @@ export async function processInboundMessage(
 	// raw object is kept (the daily sweep removes it after a week) and the failure is logged with its key.
 	if (decision.action === "forward" && !decision.keepCopy) {
 		if (!decision.mailbox) {
+			await assertWholeSince(env, since);
 			console.error(
 				`Forward ${payload.to} -> ${decision.forwardTo} failed and the rule has no mailbox; raw kept at ${payload.rawR2Key}`,
 			);
@@ -153,6 +162,7 @@ export async function processInboundMessage(
 		headers: payload.headers,
 		authenticationResults: payload.authenticationResults ?? null,
 		privateClient: payload.privateClient === true,
+		heldSince: payload.heldSince,
 	});
 	// Search by meaning: the trigger already queued the message, so this only nudges it sooner; its failure must
 	// never turn an accepted delivery into a retry.

@@ -207,11 +207,13 @@ export async function startStoredRestore(
 				}
 			: null,
 	};
+	const recovering = other ? recoveryOf(last!.job) : null;
+	const list = recovering?.list === "stays" ? "stays" : "added";
 	return startRestore(env, {
 		source: { key: backup.r2Key, upload: false, filename: backup.filename },
 		kept: [kept],
 		userId,
-		recovery: other ? { safety: kept, of: { ...recoveryOf(last!.job), other: true }, etag: last!.etag } : undefined,
+		recovery: recovering ? { safety: kept, of: { ...recovering, list, other: true }, etag: last!.etag } : undefined,
 	});
 }
 

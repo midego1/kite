@@ -1,5 +1,6 @@
 import { getDb } from "@/db";
 import { domains } from "@/db/schema";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
 import { normalizeEmailAddress } from "@/lib/email/address";
 import { inboundAttachmentLimitReasonFromRaw } from "@/lib/email/inbound-attachments";
 import { intakeIncomingMail } from "@/lib/email/intake";
@@ -47,9 +48,12 @@ export async function intakeProviderMail(
 
 	// A provider that gives no header map (Resend) still gets the plain headers, read from the message.
 	const headers = input.headers ?? readProviderHeaderMap(input.raw);
+	const since = Date.now();
 	const rows = await getDb(env)
 		.select({ hostname: domains.hostname, receivingProvider: domains.receivingProvider })
 		.from(domains);
+	// The domains may be missing just now, and a mail without one is dropped here for good.
+	await assertWholeSince(env, since);
 	const receiving = new Map(rows.map((domain) => [domain.hostname, domain.receivingProvider]));
 	const hostOf = (address: string) => address.slice(address.lastIndexOf("@") + 1);
 	const known = [...new Set(input.recipients.map(normalizeEmailAddress).filter(Boolean))].filter((address) =>

@@ -10,8 +10,8 @@ export function RestoreRunningNotice({ running }: { running: boolean }) {
 			className="ui-notice ui-notice-info flex items-center gap-2 rounded-lg border border-neutral-200 bg-[#f6f8fc] px-4 py-3 text-sm text-neutral-700"
 		>
 			<RefreshCw className="h-4 w-4 animate-spin" />
-			Restoring the backup. This can take a while for a large database; you will be asked to sign in again when it is
-			done.
+			Restoring the backup. This can take a while for a large database. Mail that arrives meanwhile is kept and
+			delivered when it is done; you will be asked to sign in again then.
 		</p>
 	);
 }

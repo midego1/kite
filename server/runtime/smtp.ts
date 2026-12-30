@@ -2,9 +2,8 @@ import { readFileSync } from "node:fs";
 import { SMTPServer } from "smtp-server";
 import type { SMTPServerSession } from "smtp-server";
 import type { DNSResolver } from "mailauth";
-import { getDb } from "@/db";
 import { intakeIncomingMail } from "@/lib/email/intake";
-import { resolveInboundAddress } from "@/lib/email/routing";
+import { isUnknownRecipient } from "@/lib/email/incoming";
 import { inboundAttachmentLimitReasonFromRaw, UNREADABLE_MIME_REASON } from "@/lib/email/inbound-attachments";
 import type { Mailer } from "./mailer";
 import { verifyPrivateClientAuthentication, verifySmtpAuthentication } from "./smtp-auth";
@@ -63,11 +62,12 @@ export function startSmtpListener(
 		size: options.maxSize,
 		banner: "Kite",
 		// Refuse recipients no domain, mailbox, alias or catch-all here would take, so the
-		// listener never accepts mail it would drop or bounce later (backscatter).
+		// listener never accepts mail it would drop or bounce later (backscatter). While the database is restored
+		// nobody can tell, so every recipient is taken and the message waits.
 		onRcptTo(address, _session, callback) {
-			resolveInboundAddress(getDb(env), address.address).then(
-				(decision) =>
-					callback(decision ? undefined : Object.assign(new Error("No such recipient here"), { responseCode: 550 })),
+			isUnknownRecipient(env, address.address).then(
+				(unknown) =>
+					callback(!unknown ? undefined : Object.assign(new Error("No such recipient here"), { responseCode: 550 })),
 				(error) => {
 					console.error(`SMTP recipient lookup failed for ${address.address}`, error);
 					callback(Object.assign(new Error("Temporary failure, try again later"), { responseCode: 451 }));

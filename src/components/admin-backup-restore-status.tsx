@@ -24,7 +24,10 @@ export function AdminBackupRestoreStatus({ restore }: { restore: RestoreSummary 
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	if (!restore) return null;
-	if (restore.active) return <p className="text-neutral-500">A restore is running now.</p>;
+	if (restore.active)
+		return (
+			<p className="text-neutral-500">A restore is running now. Mail that arrives meanwhile is delivered after it.</p>
+		);
 	if (restore.status === "completed")
 		return (
 			<p className="text-neutral-500">
@@ -55,6 +58,7 @@ export function AdminBackupRestoreStatus({ restore }: { restore: RestoreSummary 
 	return (
 		<div role="alert" data-testid="restore-status" className={`space-y-2 ${ALERT}`}>
 			<p>{restoreOutcomeText(restore)}</p>
+			{restore.needsRecovery && <p>New mail waits until the data is put back and is delivered then.</p>}
 			{restore.needsRecovery && restore.safetyBackup && (
 				<>
 					<p>{`The data from before the restore is in the backup ${restore.safetyBackup.filename ?? restore.safetyBackup.id}.`}</p>

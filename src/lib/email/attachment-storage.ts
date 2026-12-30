@@ -4,7 +4,8 @@ import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
-import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
@@ -496,10 +497,12 @@ export async function deleteUnreferencedObjects(
 	env: CloudflareEnv,
 	candidates: ObjectDeletionCandidates,
 ): Promise<void> {
+	const since = Date.now();
 	let keys: string[];
 	try {
 		keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
-		if (keys.length && (await restoreIsUnderWay(env))) return await rememberDeletes(env, { keys, stores: [] });
+		if (keys.length && !wasWholeSince(await databaseState(env), since))
+			return await rememberDeletes(env, { keys, stores: [] });
 	} catch (error) {
 		// Whether a row still names these is asked again before they are deleted.
 		return rememberDeletes(

@@ -5,7 +5,7 @@ import { messages } from "@/db/schema";
 import { storageMigrations } from "@/db/schema/storage";
 import { databaseState } from "@/lib/backups/restore-job-store";
 import type { DatabaseState } from "@/lib/backups/restore-job-types";
-import { isSameDatabase } from "@/lib/backups/restore-job-utils";
+import { isSameDatabase, mayCleanUp } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
 import { mayMissObjects } from "@/lib/storage/out-of-reach";
@@ -32,10 +32,11 @@ export type RawSweepResult =
 /**
  * A Mail-class storage migration copies objects between stores and lists only one of them; a restore replaces the
  * `messages` rows the reference check reads, and one that stopped half way leaves some out until the data is put back.
- * Both make an object look unreferenced that is not, so the sweep waits. It also waits for a Mail store that cannot be
+ * Both make an object look unreferenced that is not, so the sweep waits. For a week after a restore it waits too: only
+ * the backups made since the restored one still name the mail that came in between (`mayCleanUp`). It also waits for a Mail store that cannot be
  * used: the listing would be another store's, and move the saved position.
  */
-async function sweepBlockedBy(env: CloudflareEnv, database: DatabaseState): Promise<RawSweepBlock | null> {
+async function sweepBlockedBy(env: CloudflareEnv, database: DatabaseState, now: Date): Promise<RawSweepBlock | null> {
 	if (await mayMissObjects(env, "mail")) return "storage_unreachable";
 	try {
 		const [running] = await getDb(env)
@@ -53,7 +54,7 @@ async function sweepBlockedBy(env: CloudflareEnv, database: DatabaseState): Prom
 		// Before migration 0065 there are no storage migrations to wait for.
 		if (!isNoSuchTableError(error)) throw error;
 	}
-	return database.state === "whole" ? null : "restore";
+	return mayCleanUp(database, now.getTime()) ? null : "restore";
 }
 
 /** The intake objects pending self-hosted queue messages still name (`node_queue_messages`, Node only). */
@@ -103,7 +104,7 @@ export async function sweepOrphanedRawMail(
 	options: { pageSize?: number; maxPages?: number } = {},
 ): Promise<RawSweepResult> {
 	const database = await databaseState(env);
-	const blocked = await sweepBlockedBy(env, database);
+	const blocked = await sweepBlockedBy(env, database, now);
 	if (blocked) {
 		logger.info("email.raw_sweep_skipped", { reason: blocked });
 		return { skipped: blocked };

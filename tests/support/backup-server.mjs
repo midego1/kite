@@ -67,7 +67,7 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 			return typeof value === "function" ? value.bind(target) : value;
 		},
 	});
-	const env = lib.withStorage({ DB: database, BUCKET: bucket, OUTBOUND_QUEUE: { send } });
+	const env = lib.withStorage({ DB: database, BUCKET: bucket, OUTBOUND_QUEUE: { send }, INBOUND_QUEUE: { send } });
 	lib.clearStorageConfigCache();
 	const run = (sql, ...params) =>
 		DB.prepare(sql)
@@ -105,7 +105,20 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 	let die = null;
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
+	/** An inbound message is tried four times, ten seconds apart, and then dropped, as both queues do. */
+	const dropped = [];
+	const receiveQueued = async (body, tries = 1) => {
+		try {
+			await lib.runInboundQueueMessage(env, body, { final: tries === 4 });
+		} catch {
+			if (tries === 4) return dropped.push(body);
+			t.mock.timers.setTime(Date.now() + 10_000);
+			await receiveQueued(body, tries + 1);
+		}
+	};
+	const isInbound = (body) => "rawR2Key" in body || body.kind === "inbound.provider_notice";
 	const handle = (body) => {
+		if (isInbound(body)) return receiveQueued(body);
 		if (body.kind === "backup.run") return lib.processBackupRunMessage(env, body);
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
 		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, { final: false });
@@ -180,7 +193,26 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 		assert.ok(ready(), "it never got there");
 	};
 	return {
-		...{ DB, env, files, queue, on, run, dies, deliver, handle, once, work, wait, row, cursor, listed, backUp, keys },
+		...{
+			DB,
+			env,
+			files,
+			queue,
+			on,
+			run,
+			dies,
+			deliver,
+			handle,
+			once,
+			work,
+			dropped,
+			wait,
+			row,
+			cursor,
+			listed,
+			backUp,
+			keys,
+		},
 		...{ restoresAll, whole, until, receive },
 	};
 }

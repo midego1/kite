@@ -83,6 +83,26 @@ export function isSameDatabase(before: DatabaseState, after: DatabaseState): boo
 	return after.state !== "restoring" && before.state === after.state && before.restoreId === after.restoreId;
 }
 
+/** The clocks of two machines may differ by this much. */
+const CLOCK_MARGIN_MS = 10_000;
+
+/** The same with one look, afterwards: whether no restore touched the database at any moment since `since` (epoch ms). */
+export function wasWholeSince(after: DatabaseState, since: number): boolean {
+	return after.state === "whole" && (after.endedAt === null || after.endedAt < since - CLOCK_MARGIN_MS);
+}
+
+/**
+ * How long the daily clean-ups leave everything alone after a restore. The rows are those of the backup then, and only
+ * the backups made since it still name the newer mail and files: whoever goes back to one of those finds them there.
+ * Longer than received mail is tried again (`RECEIVE_WAIT_LIMIT_MS`), which waited for the restore and starts afresh.
+ */
+const CLEAN_UP_WAIT_MS = 7 * 24 * 60 * 60_000;
+
+/** Whether the daily clean-ups may go by the rows: no restore is under way, and the last one is a week ago. */
+export function mayCleanUp({ state, endedAt }: DatabaseState, now: number): boolean {
+	return state === "whole" && (endedAt === null || now - endedAt >= CLEAN_UP_WAIT_MS);
+}
+
 /** Steps that read a whole file (validation, snapshot, the rollback's validation) hold the long lease. */
 export function restoreLeaseMs(job: Pick<RestoreJob, "status" | "rollbackPlan">): number {
 	if (job.status === "restoring" || (job.status === "rolling_back" && job.rollbackPlan)) return RESTORE_SHORT_LEASE_MS;

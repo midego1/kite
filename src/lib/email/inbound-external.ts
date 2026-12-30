@@ -12,6 +12,7 @@ import { parseExternalRawKey } from "@/lib/external-accounts/sync-utils";
 import { recordFetchedMessage } from "@/lib/external-accounts/two-way-store";
 import { createLogger } from "@/lib/logger.mjs";
 import { externalAuthenticationResults } from "@/lib/spam/authentication-results-utils";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
 import type { InboundQueueMessage, InboundQueueSource } from "@/lib/email/inbound";
 
@@ -84,6 +85,7 @@ export async function processExternalInbound(
 
 async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage, source: InboundQueueSource) {
 	const key = payload.rawR2Key;
+	const since = Date.now();
 	if (!(await externalAccountTablesReady(env))) return;
 	const db = getDb(env);
 	const [account] = await db
@@ -101,7 +103,8 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 		.where(eq(externalAccounts.id, source.accountId))
 		.limit(1);
 	if (!account) {
-		// Removed after the message was fetched: nothing receives it any more (spec §6.7).
+		// Removed after the message was fetched: nothing receives it any more (spec §6.7). A restore empties the accounts too.
+		await assertWholeSince(env, since);
 		await env.BUCKET.delete(key);
 		return;
 	}
@@ -115,6 +118,7 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 	}
 	const refusal = await externalSyncRefusal(env, account);
 	if (refusal) {
+		await assertWholeSince(env, since);
 		logger.warn("external.sync.refused_at_delivery", { accountId: account.id, reason: refusal });
 		await rewindCursor(env, account.id, key);
 		await env.BUCKET.delete(key);
@@ -143,6 +147,7 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 			// The run wrote the key, so it says which folder the message came from; Spam-folder mail is filed as spam.
 			junk: parseExternalRawKey(key)?.role === "junk",
 		},
+		heldSince: payload.heldSince,
 	});
 	if (outcome.delivered) {
 		await recordFetchedMessage(env, { ...seen, messageId: outcome.messageId });

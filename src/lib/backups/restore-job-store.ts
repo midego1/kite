@@ -1,10 +1,17 @@
 import type { DatabaseState, RestoreJob } from "./restore-job-types";
-import { databaseStateOf, RESTORE_JOB_KEY } from "./restore-job-utils";
+import { databaseStateOf, RESTORE_JOB_KEY, wasWholeSince } from "./restore-job-utils";
 
 /** Another invocation changed the job since it was read, so this one must stop writing. */
 export class RestoreLeaseLostError extends Error {
 	constructor() {
 		super("Another worker took over this restore");
+	}
+}
+
+/** A restore ran while rows were read, so what they said decides nothing. */
+class DatabaseReplacedError extends Error {
+	constructor() {
+		super("The database was being restored");
 	}
 }
 
@@ -49,4 +56,12 @@ export async function restoreBlocksMigrations(bucket: R2Bucket): Promise<boolean
 /** Whether the rows cannot be trusted to say what is in use, also when a restore stopped half way. */
 export async function restoreIsUnderWay(env: CloudflareEnv): Promise<boolean> {
 	return (await databaseState(env)).state !== "whole";
+}
+
+/**
+ * Throws when a restore touched the database since `since` (epoch ms). For work that found nothing in the tables, asked
+ * after they were read and before it refuses or deletes anything because of that: they may have been empty just then.
+ */
+export async function assertWholeSince(env: CloudflareEnv, since: number): Promise<void> {
+	if (!wasWholeSince(await databaseState(env), since)) throw new DatabaseReplacedError();
 }

@@ -135,10 +135,12 @@ for (const [runtime, open, mails, several] of [
 				const kite = await fixture(t, open, { mails });
 				const id = await kite.backUp({ copied: false });
 				assert.equal(await kite.once(), "ok");
-				// The real clock would wait 15 seconds for each question.
-				const { setTimeout: later } = globalThis;
-				t.mock.method(globalThis, "setTimeout", (run, ms, ...args) => later(run, ms === 15_000 ? 20 : ms, ...args));
 				let away = true;
+				// The real clock would wait 15 seconds for each question. Once the storage is back, it has that time.
+				const { setTimeout: later } = globalThis;
+				t.mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
+					later(run, away && ms === 15_000 ? 20 : ms, ...args),
+				);
 				const never = new Promise(() => {});
 				const gone = async (key, value, options) => {
 					if (!away || !isMail(key)) return;

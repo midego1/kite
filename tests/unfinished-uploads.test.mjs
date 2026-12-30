@@ -68,6 +68,21 @@ async function server(t) {
 	return { kite, root, folder, clock, env, open, age, setAge, upload, clear, clearTwice, wait, left };
 }
 
+/** For what the maintenance starts and does not wait for: answers what the next call of `object[name]` answers. */
+function nextOf(kite, object, name) {
+	const calls = [];
+	const call = object[name].bind(object);
+	object[name] = (...args) => {
+		calls.push(call(...args));
+		return calls.at(-1);
+	};
+	let taken = 0;
+	return async () => {
+		await kite.until(() => calls.length > taken);
+		return calls[taken++];
+	};
+}
+
 test("an export that was cut off is cleared after a week, and a younger one stays", LIMIT, async (t) => {
 	const { upload, clearTwice, left } = await server(t);
 	await upload("backups/2026-09-20-old.json", 8 * DAY);
@@ -90,18 +105,16 @@ test("the maintenance of the server clears it", LIMIT, async (t) => {
 	let tick;
 	t.mock.method(globalThis, "setInterval", (run) => ((tick = run), 0));
 	lib.startScheduler(env)();
-	const looked = async (gone) => {
-		tick();
-		for (let turn = 0; turn < 100 && existsSync(join(folder, cutOff.uploadId)) === gone; turn++)
-			await new Promise((resolve) => setTimeout(resolve, 10));
-	};
+	const look = nextOf(kite, env.BUCKET.unfinished, "abandoned");
 	kite.wait(HOUR);
 	tick();
-	await new Promise((resolve) => setTimeout(resolve, 300));
+	assert.deepEqual(await look(), []);
 	assert.deepEqual(readdirSync(folder), [cutOff.uploadId]);
 	ahead = HOUR;
 	kite.wait(HOUR);
-	await looked(true);
+	tick();
+	assert.deepEqual(await look(), [cutOff.uploadId]);
+	await kite.until(() => !existsSync(join(folder, cutOff.uploadId)));
 	assert.deepEqual(readdirSync(folder), []);
 });
 
@@ -337,14 +350,13 @@ test("a file that was cut off is cleared after a week, a younger one and whole o
 });
 
 test("completing an upload that was cut off leaves such a file too", LIMIT, async (t) => {
-	const { upload, open, night, partials, root, age } = await halfWritten(t);
+	const { kite, upload, open, night, partials, root, age } = await halfWritten(t);
 	const made = await upload("drive/item-1", 0);
 	// The process stops between the last byte and the new name.
 	const stopped = t.mock.method(fsPromises, "rename", () => new Promise(() => {}));
 	syncBuiltinESMExports();
 	void open().resumeMultipartUpload("drive/item-1", made.uploadId).complete([made.part]);
-	for (let turn = 0; turn < 500 && !stopped.mock.callCount(); turn++)
-		await new Promise((resolve) => setTimeout(resolve, 5));
+	await kite.until(() => stopped.mock.callCount());
 	stopped.mock.restore();
 	syncBuiltinESMExports();
 	const [left] = partials();
@@ -368,13 +380,17 @@ test("the maintenance of the server clears a half written file, and walks once a
 	let tick;
 	t.mock.method(globalThis, "setInterval", (run) => ((tick = run), 0));
 	lib.startScheduler(env)();
-	// Two o'clock at night, and every five minutes after it.
-	for (let minutes = 0; minutes <= 80 && existsSync(file); minutes += 5) {
-		tick();
-		await new Promise((resolve) => setTimeout(resolve, 60));
-		if (minutes < 60) assert.ok(existsSync(file), `after ${minutes} minutes`);
+	const walk = nextOf(kite, env.BUCKET.halfWritten, "find");
+	const look = nextOf(kite, env.BUCKET.halfWritten, "clear");
+	// Two o'clock at night, and every five minutes after it: twelve looks in the first hour, and the one that ends it.
+	tick();
+	await walk();
+	for (let looks = 1; looks <= 13; looks++) {
 		ahead += 5 * MINUTE;
 		kite.wait(5 * MINUTE);
+		assert.ok(existsSync(file), `before look ${looks}`);
+		tick();
+		assert.equal(await look(), looks === 13 ? 1 : 0, `look ${looks}`);
 	}
 	assert.deepEqual([existsSync(file), walks], [false, 1]);
 });

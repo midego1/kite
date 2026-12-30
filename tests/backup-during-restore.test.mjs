@@ -401,4 +401,46 @@ for (const [runtime, open] of [
 		await lib.failStaleBackups(kite.env);
 		assert.equal((await kite.row(id)).status, "failed");
 	});
+
+	test(`a backup that a restore starts to use while it is deleted stays whole (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 1 });
+		const id = await kite.backUp();
+		const queue = kite.env.OUTBOUND_QUEUE;
+		const { send } = queue;
+		let started = false;
+		queue.send = async (...message) => {
+			await send.apply(queue, message);
+			if (started) return;
+			started = true;
+			assert.ok(await lib.startStoredRestore(kite.env, id, "owner"));
+		};
+		await assert.rejects(lib.deleteBackup(kite.env, id), lib.BackupBusyError);
+		queue.send = send;
+		await kite.work();
+		assert.equal((await jobOf(kite)).status, "completed");
+		await kite.whole(id);
+		assert.equal((await kite.row(id)).created_by_user_id, "owner");
+	});
+
+	test(
+		`a nightly backup that waited past midnight is made once, also when its queue refuses (${runtime})`,
+		LIMIT,
+		async (t) => {
+			const kite = await fixture(t, open, { mails: 1 });
+			const message = { kind: "backup.run", backupId: "", scheduledAt: Date.now() };
+			kite.wait(23 * HOUR);
+			const queue = kite.env.OUTBOUND_QUEUE;
+			const { send } = queue;
+			queue.send = async () => {
+				throw new Error("refused");
+			};
+			await assert.rejects(lib.processBackupRunMessage(kite.env, message), /refused/);
+			queue.send = send;
+			await lib.processBackupRunMessage(kite.env, message);
+			await lib.processBackupRunMessage(kite.env, message);
+			await kite.work();
+			const nightly = (await lib.listBackups(kite.env)).filter((backup) => backup.trigger === "scheduled");
+			assert.deepEqual(nightly.map((backup) => backup.status).sort(), ["completed", "failed"]);
+		},
+	);
 }

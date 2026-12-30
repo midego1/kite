@@ -184,6 +184,8 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 
 	const { start, end } = getUtcDayBounds(now);
 	const id = newId("bak");
+	const createdAt = Date.now();
+	// One that waited past midnight for a restore is of this day already, so every one made since `now` counts.
 	// One statement asks and writes, so a trigger that fires twice at once makes one backup. The columns as in
 	// `createBackupRecord`. One that was given up after three interruptions counts too: on Node a restart in the same hour
 	// asks again, and an export that ends the process each time must not begin again from nothing.
@@ -195,10 +197,10 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 			 AND (status IN ('queued', 'running', 'completed') OR (status = 'failed' AND error = ?))
 			 AND created_at >= ? AND created_at < ?)`,
 		id,
-		seconds(Date.now()),
+		seconds(createdAt),
 		GIVEN_UP_BACKUP_ERROR,
 		seconds(start),
-		seconds(end),
+		seconds(Math.max(end, createdAt + 1000)),
 	);
 	return created ? id : null;
 }

@@ -65,17 +65,19 @@ export async function createSafetyBackup(
 
 /**
  * Lists a completed backup that a restore must keep: its safety backup and the one it restores. Where the restore
- * leaves the list alone, or only adds to it, their rows are there and stay as they are now. One that is `replaced`
+ * leaves the list alone, or only adds to it, their rows are there and stay as they are now, except for the link to their
+ * creator, which went when the users did. One that is `replaced`
  * loses them: then the row is written as it was, with its objects_* columns if it is a full backup (they exist: a
  * restore runs only on a migrated database), since without them its mail files would be hidden and their copies
  * orphaned. The creator is only linked when that user exists in the restored data.
  */
 export function createKeptBackupRecordStatement(record: KeptBackupRecord, replaced: boolean): RestoreStatement {
-	const insert = `INSERT OR ${replaced ? "REPLACE" : "IGNORE"} INTO backups`;
+	const insert = `INSERT ${replaced ? "OR REPLACE " : ""}INTO backups`;
+	const listed = replaced ? "" : " ON CONFLICT(id) DO UPDATE SET created_by_user_id = excluded.created_by_user_id";
 	const objects = record.objects;
 	if (objects)
 		return {
-			sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at, objects_status, objects_prefix, objects_count, objects_size, objects_missing, objects_failed, objects_cursor, objects_restore, objects_updated_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at, objects_status, objects_prefix, objects_count, objects_size, objects_missing, objects_failed, objects_cursor, objects_restore, objects_updated_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${listed}`,
 			params: [
 				record.id,
 				record.trigger,
@@ -98,7 +100,7 @@ export function createKeptBackupRecordStatement(record: KeptBackupRecord, replac
 			],
 		};
 	return {
-		sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?)`,
+		sql: `${insert} (id, status, \`trigger\`, r2_key, filename, size, error, created_by_user_id, created_at, started_at, completed_at) VALUES (?, 'completed', ?, ?, ?, ?, NULL, (SELECT id FROM users WHERE id = ?), ?, ?, ?)${listed}`,
 		params: [
 			record.id,
 			record.trigger,

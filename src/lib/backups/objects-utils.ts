@@ -521,8 +521,8 @@ export function copyStopError(
 	const lists = !run.again || !!run.rebuild || !!run.search;
 	if (state === "half") return lists ? HALF_DATABASE_ERROR : null;
 	const walks = lists && !run.rebuild && !run.search && !run.searchUnfinished;
-	// The start of a backup is kept in whole seconds.
-	const replaced = replacedAt !== null && !!startedAt && Math.floor(replacedAt / 1000) > startedAt.getTime() / 1000;
+	// The start of a backup is kept in whole seconds. In the same second nobody can tell which came first, so it counts.
+	const replaced = replacedAt !== null && !!startedAt && Math.floor(replacedAt / 1000) >= startedAt.getTime() / 1000;
 	return walks && replaced ? REPLACED_DATABASE_ERROR : null;
 }
 

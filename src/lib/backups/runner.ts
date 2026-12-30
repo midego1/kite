@@ -22,7 +22,7 @@ import {
 	failBackupRun,
 	requeueBackupRun,
 } from "./run-claim";
-import { createScheduledBackupIfDue, getBackupSettings } from "./service";
+import { createScheduledBackupIfDue, failQueuedBackup, getBackupSettings } from "./service";
 import { BACKUP_PREFIX, createBackupFilename, HALF_DATABASE_ERROR, RESTORE_POLL_SECONDS } from "./utils";
 
 const log = createLogger("backups");
@@ -45,7 +45,14 @@ export async function processBackupRunMessage(env: CloudflareEnv, message: Backu
 	const { backupId, waits, scheduledAt } = message;
 	if (!scheduledAt) return runDatabaseBackup(env, backupId, waits);
 	const created = await createScheduledBackup(env, new Date(scheduledAt));
-	if (created) await env.OUTBOUND_QUEUE.send(backupRunMessage(created));
+	if (!created) return;
+	try {
+		await env.OUTBOUND_QUEUE.send(backupRunMessage(created));
+	} catch (error) {
+		// Failed, so that this message makes another one when it comes again.
+		await failQueuedBackup(env, created, "Could not queue the backup");
+		throw error;
+	}
 }
 
 /**

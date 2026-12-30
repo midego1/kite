@@ -35,6 +35,16 @@ async function queueFolderDelete(env: CloudflareEnv, prefix: string | null): Pro
 /** A backup is still being made, copied or restored, so it cannot be deleted yet. */
 export class BackupBusyError extends Error {}
 
+async function assertNotNeeded(env: CloudflareEnv, backupId: string): Promise<void> {
+	const { state, needs } = await databaseState(env);
+	if (!needs.includes(backupId)) return;
+	throw new BackupBusyError(
+		state === "half"
+			? "This backup holds the data from before a restore that did not finish. Restore the previous data from the admin overview first."
+			: "A restore of the database uses this backup. Wait for it to finish.",
+	);
+}
+
 /**
  * Deletes a backup: through the queue everything in its folders, then its row and its file. The removal is queued
  * first, so nothing that fails after it leaves files that no backup names, and the row goes before the file, so no
@@ -48,22 +58,18 @@ export async function removeBackup(
 	env: CloudflareEnv,
 	backup: Pick<Backup, "id" | "r2Key" | "objectsPrefix">,
 ): Promise<void> {
-	const { state, needs } = await databaseState(env);
-	if (needs.includes(backup.id))
-		throw new BackupBusyError(
-			state === "half"
-				? "This backup holds the data from before a restore that did not finish. Restore the previous data from the admin overview first."
-				: "A restore of the database uses this backup. Wait for it to finish.",
-		);
+	await assertNotNeeded(env, backup.id);
 	const exports = backupExportFolder(backup.id);
 	await queueFolderDelete(env, exports);
 	await queueFolderDelete(env, backup.objectsPrefix);
+	// A restore of it may have started since; the removal then finds the row and stops.
+	await assertNotNeeded(env, backup.id);
 	const { r2Key } = backup;
 	const queued = !!backupIdOfFolder(exports) && !!r2Key?.startsWith(exports);
 	// Nothing else would ever remove a file outside its own folder.
 	if (r2Key && !queued) await env.BUCKET.delete(r2Key);
 	await env.DB.prepare("DELETE FROM backups WHERE id = ?").bind(backup.id).run();
-	if (r2Key && queued && state === "whole")
+	if (r2Key && queued && !(await restoreIsUnderWay(env)))
 		await env.BUCKET.delete(r2Key).catch((error: unknown) =>
 			log.warn("backup.file_delete_postponed", { backupId: backup.id, error }),
 		);

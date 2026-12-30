@@ -10,6 +10,7 @@ import {
 	MAILS,
 	RESTORE_JOB,
 	restoreHalfway,
+	restoreUntil,
 	spoil,
 } from "./support/backup-server.mjs";
 
@@ -36,6 +37,16 @@ async function holdsEverything(kite, id) {
 	assert.deepEqual([objectsCount, tables.backup_settings.length], [await mailCount(kite), 1]);
 	assert.ok(size > 0);
 }
+
+/** A row of one of the last tables, so a restore has to read its file until then. */
+const lastRow = (kite) =>
+	kite.run(
+		"INSERT INTO mailbox_aliases (id, mailbox_id, domain_id, local_part, created_at) VALUES ('alias', 'mailbox-a', 'domain-1', 'info', 1)",
+	);
+const settingsOf = (kite) => kite.DB.prepare("SELECT * FROM backup_settings").first();
+const seconds = (time) => Math.floor(time / 1000);
+/** By the clock of the files on disk and of the database, which the test does not set: everything is old. */
+const LATER = new Date(Date.UTC(2100, 0));
 
 /** Both files a restore needs are spoiled, so it can neither finish nor put the data back. */
 async function restoreStops(kite, id) {
@@ -327,6 +338,7 @@ for (const [runtime, open] of [
 		await kite.run(
 			"INSERT INTO users (id, email, password_hash, name, role, is_primary_admin, created_at) VALUES ('new', 'new@example.com', 'hash', 'New', 'admin', 1, 1)",
 		);
+		await kite.run("UPDATE backup_settings SET retention_days = 90");
 		const own = await lib.createBackupRecord(kite.env, "manual", "new");
 		await lib.runDatabaseBackup(kite.env, own);
 		await kite.work();
@@ -336,6 +348,7 @@ for (const [runtime, open] of [
 		assert.equal(status, "completed");
 		const listed = (await lib.listBackups(kite.env)).map((backup) => backup.id);
 		for (const id of [theirs, own, safety.id]) assert.ok(listed.includes(id), id);
+		assert.equal((await settingsOf(kite)).retention_days, 5, "and its settings");
 	});
 
 	test(
@@ -507,5 +520,183 @@ for (const [runtime, open] of [
 			(await kite.keys("backups/database/")).filter((key) => key.includes(id)),
 			[],
 		);
+	});
+
+	for (const ends of ["completed", "rolled_back", "recovered"])
+		test(`how long backups are kept is not taken from an old backup: ${ends} (${runtime})`, LIMIT, async (t) => {
+			const kite = await fixture(t, open, { mails: 1 });
+			await kite.run("UPDATE backup_settings SET retention_days = 7, include_objects = 0");
+			const older = await kite.backUp();
+			await kite.run("UPDATE backup_settings SET retention_days = 365, schedule_type = 'monthly', schedule_value = 28");
+			const kept = await settingsOf(kite);
+			const newer = [];
+			for (let count = 0; count < 5; count++) {
+				kite.wait(9 * DAY);
+				newer.push(await kite.backUp());
+			}
+			if (ends === "recovered") {
+				const { mend } = await restoreStops(kite, older);
+				await kite.work();
+				assert.deepEqual(await settingsOf(kite), kept, "also while half of the data is there");
+				await mend();
+				assert.ok(await lib.startSafetyRecovery(kite.env, "owner"));
+			} else {
+				await restoreHalfway(kite, older);
+				if (ends === "rolled_back") await spoil(kite, older);
+			}
+			await kite.work();
+			assert.equal((await jobOf(kite)).status, ends === "recovered" ? "completed" : ends);
+			assert.deepEqual(await settingsOf(kite), kept);
+			kite.wait(HOUR);
+			await lib.runScheduledDatabaseBackup(kite.env, new Date());
+			await kite.work();
+			for (const id of newer) assert.ok(await kite.files.get((await kite.row(id))?.r2_key ?? "none"), id);
+		});
+
+	test(`the sweep of original mails stops when a restore overtakes it (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open);
+		const older = await kite.backUp();
+		let pages = 0;
+		kite.on.read = async (sql) => {
+			if (/distinct [`"]raw_r2_key/i.test(sql) && ++pages === 2) await restoreHalfway(kite, older);
+		};
+		const swept = await lib.sweepOrphanedRawMail(kite.env, LATER, { pageSize: 20 });
+		kite.on.read = undefined;
+		assert.equal(pages, 2);
+		assert.equal(swept.skipped, "restore");
+		assert.equal((await kite.keys("inbound/")).length, MAILS);
+		const position = JSON.parse(await (await kite.files.get("system/raw-sweep.json")).text());
+		assert.equal(position.after, mailKey(19), "the page it did not judge comes again");
+		await kite.work();
+		assert.deepEqual([(await jobOf(kite)).status, await mailCount(kite)], ["completed", MAILS]);
+	});
+
+	for (const when of ["under way", "that overtakes it", "half done"])
+		test(`the daily Drive cleanup removes nothing because of a restore ${when} (${runtime})`, LIMIT, async (t) => {
+			const kite = await fixture(t, open, { mails: 1 });
+			const add = async (id, { parent = null, status = "ready", trashed = null, expires = null } = {}) => {
+				await kite.run(
+					`INSERT INTO drive_items (id, owner_id, parent_id, kind, name, size, content_type, object_key, status, trashed_at, upload_expires_at, created_at, updated_at)
+					 VALUES (?, 'owner', ?, ?, ?, 4, 'text/plain', ?, ?, ?, ?, 1, 1)`,
+					...[id, parent, id === "folder" ? "folder" : "file", id, id === "folder" ? null : `drive/${id}`],
+					...[status, trashed, expires],
+				);
+				if (id !== "folder") await kite.files.put(`drive/${id}`, "file");
+			};
+			const long = seconds(Date.now() - 90 * DAY);
+			await lastRow(kite);
+			await add("folder", { trashed: long });
+			await add("inside", { parent: "folder" });
+			await add("alone", { trashed: long });
+			await add("upload", { status: "uploading", expires: long });
+			const older = await kite.backUp();
+			// Since then they were put back and the upload was finished.
+			await kite.run("UPDATE drive_items SET trashed_at = NULL, status = 'ready', upload_expires_at = NULL");
+			const live = async () =>
+				(await kite.DB.prepare("SELECT id, status, trashed_at FROM drive_items ORDER BY id").all()).results;
+			const before = await live();
+			const files = await kite.keys("drive/");
+			const oldRows = () => kite.DB.prepare("SELECT 1 FROM drive_items WHERE trashed_at IS NOT NULL").first();
+			let overtaken = when !== "that overtakes it";
+			if (overtaken) await restoreUntil(kite, older, oldRows);
+			else
+				kite.on.read = async (sql) => {
+					if (overtaken || !/from [`"]drive_items/i.test(sql)) return;
+					overtaken = true;
+					await restoreUntil(kite, older, oldRows);
+				};
+			let mend;
+			if (when === "half done") {
+				const { safety } = await jobOf(kite);
+				const good = await (await kite.files.get(safety.r2Key)).text();
+				mend = () => kite.files.put(safety.r2Key, good);
+				await kite.files.put(safety.r2Key, "x".repeat(good.length));
+				await spoil(kite, older);
+				await kite.work();
+				assert.equal((await jobOf(kite)).needsRecovery, true);
+			}
+			assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 0, uploads: 0 });
+			kite.on.read = undefined;
+			assert.ok(overtaken);
+			assert.deepEqual(await kite.keys("drive/"), files);
+			if (mend) {
+				await mend();
+				assert.ok(await lib.startSafetyRecovery(kite.env, "owner"));
+			} else await spoil(kite, older);
+			await kite.work();
+			assert.equal((await jobOf(kite)).status, mend ? "completed" : "rolled_back");
+			assert.deepEqual(await live(), before);
+			await kite.run("UPDATE drive_items SET trashed_at = ? WHERE id = 'alone'", long);
+			assert.deepEqual(await lib.purgeDrive(kite.env, new Date()), { trashed: 1, uploads: 0 }, "afterwards it does");
+			assert.deepEqual(
+				await kite.keys("drive/"),
+				files.filter((key) => key !== "drive/alone"),
+			);
+		});
+
+	test(
+		`mail deleted for good during a restore keeps the files that a row names again (${runtime})`,
+		LIMIT,
+		async (t) => {
+			const kite = await fixture(t, open, { mails: 3 });
+			await kite.run("UPDATE users SET trash_retention_days = 30");
+			await lastRow(kite);
+			await kite.run("UPDATE messages SET status = 'trash' WHERE raw_r2_key <> ?", mailKey(0));
+			const older = await kite.backUp();
+			// One of the two was put back since.
+			await kite.run("UPDATE messages SET status = 'received' WHERE raw_r2_key = ?", mailKey(1));
+			const trashed = () => kite.DB.prepare("SELECT count(*) AS n FROM messages WHERE status = 'trash'").first();
+			await restoreUntil(kite, older, async () => (await trashed()).n === 2);
+			assert.equal(await lib.runTrashRetention(kite.env, LATER), 2);
+			await spoil(kite, older);
+			await kite.work();
+			assert.deepEqual([(await jobOf(kite)).status, await mailCount(kite)], ["rolled_back", 3]);
+			assert.equal((await kite.keys("inbound/")).length, 3);
+			assert.equal(await lib.runTrashRetention(kite.env, LATER), 1);
+			assert.deepEqual(await kite.keys("inbound/"), [mailKey(0), mailKey(1)]);
+		},
+	);
+
+	test(`a mailbox that is being deleted waits for a restore (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails: 3 });
+		await kite.run("UPDATE mailboxes SET disabled = 1");
+		const older = await kite.backUp();
+		const mailbox = () => kite.DB.prepare("SELECT id FROM mailboxes").first();
+		await restoreUntil(kite, older, async () => !(await mailCount(kite)) && (await mailbox()));
+		await kite.deliver({ kind: "mailbox.purge", mailboxId: "mailbox-a" });
+		assert.ok(await mailbox());
+		await kite.work();
+		assert.equal((await jobOf(kite)).status, "completed");
+		assert.deepEqual([await mailbox(), await mailCount(kite), await kite.keys("inbound/")], [null, 0, []]);
+	});
+
+	test(`another backup can be restored when the safety backup is lost (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open);
+		const older = await kite.backUp();
+		const good = await kite.backUp();
+		const early = await kite.backUp({ copied: false });
+		const { mend } = await restoreStops(kite, older);
+		await kite.work({ end: Date.now() + HOUR });
+		const { safety, id: stopped } = await jobOf(kite);
+		await assert.rejects(lib.startStoredRestore(kite.env, good, "owner"), /Restore the previous data/);
+		await mend();
+		await assert.rejects(lib.startStoredRestore(kite.env, good, "owner"), /Restore the previous data/);
+		await kite.files.delete(safety.r2Key);
+		await assert.rejects(lib.startSafetyRecovery(kite.env, "owner"), /Restore another backup/);
+		assert.equal((await jobOf(kite)).id, stopped);
+
+		// One that cannot be used changes nothing, and the next can be tried.
+		assert.ok(await lib.startStoredRestore(kite.env, older, "owner"));
+		await kite.work();
+		const failed = await jobOf(kite);
+		assert.deepEqual([failed.status, failed.needsRecovery], ["failed", true]);
+		assert.ok(await lib.startStoredRestore(kite.env, good, "owner"));
+		await kite.work();
+		const { status, needsRecovery } = await jobOf(kite);
+		assert.deepEqual([status, needsRecovery, await mailCount(kite)], ["completed", false, MAILS]);
+		await kite.whole(good);
+		kite.wait(MINUTE);
+		await holdsEverything(kite, await kite.backUp());
+		assert.notEqual((await kite.listed(early)).completeness, "complete");
 	});
 }

@@ -108,6 +108,8 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 	const handle = (body) => {
 		if (body.kind === "backup.run") return lib.processBackupRunMessage(env, body);
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
+		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, { final: false });
+		if (body.kind === "mailbox.purge") return lib.processMailboxPurge(env, body);
 		return lib.processBackupObjectsMessage(env, body);
 	};
 	/** One delivery: "died" when a hook stopped it, else once it is over. */
@@ -226,10 +228,16 @@ export const mailCount = async (kite) => (await kite.DB.prepare("SELECT count(*)
 
 /** Starts to restore the database from a backup and stops where only the first tables are back; the queue has the rest. */
 export async function restoreHalfway(kite, id) {
+	await restoreUntil(kite, id, async () => {
+		return !(await mailCount(kite)) && (await kite.DB.prepare("SELECT 1 FROM users").first());
+	});
+}
+
+/** The same, stopping where `there()` holds. */
+export async function restoreUntil(kite, id, there) {
 	assert.ok(await lib.startStoredRestore(kite.env, id, "owner"));
-	const halfway = async () => !(await mailCount(kite)) && (await kite.DB.prepare("SELECT 1 FROM users").first());
-	for (let steps = 0; !(await halfway()); steps++) {
-		assert.ok(steps < 10, "the tables were never half full");
+	for (let steps = 0; !(await there()); steps++) {
+		assert.ok(steps < 150, "the restore never got there");
 		const next = kite.queue.findIndex(({ body }) => body.kind === "backup.restore");
 		const [{ body }] = kite.queue.splice(next, 1);
 		await lib.processRestoreMessage(kite.env, body, { chunkMs: 0 });

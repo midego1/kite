@@ -644,12 +644,36 @@ test("a delete or restore that is refused leaves the copy trying again by itself
 	assert.equal(await waiting(), true, "after a restore of its files");
 	down.backups = never;
 	lib.clearStorageConfigCache();
-	const job = { status: "failed", needsRecovery: true };
+	const safety = { id: "bak_safety", r2Key: "system/safety.json", size: 2 };
+	await env.BUCKET.put(safety.r2Key, "{}");
+	const job = { status: "failed", needsRecovery: true, safety };
 	await env.BUCKET.put("system/backup-restore.json", JSON.stringify(job));
 	await assert.rejects(lib.startStoredRestore(env, id, "owner"), /could not be rolled back/);
 	assert.equal(await waiting(), true, "after a restore of the database");
 	await work();
 	assert.deepEqual([row(id).objects_count, row(id).objects_failed], [FILES, 0]);
+});
+
+test("the list of backups is shown, and says so, while the default storage cannot be read", async (t) => {
+	const { env, raw, backUp, request } = await outageFixture(t);
+	const id = await backUp();
+	const { get } = raw.BUCKET;
+	raw.BUCKET.get = async () => {
+		throw Object.assign(new Error("read failed"), { code: "EIO" });
+	};
+	const away = await request(lib.backupsRoute.GET, "GET", id);
+	assert.deepEqual([away.status, away.body.storageUnreachable], [200, true]);
+	assert.deepEqual(
+		away.body.backups.map((backup) => [backup.id, backup.completeness]),
+		[[id, "complete"]],
+	);
+	assert.equal(away.body.settings.retentionDays, 5);
+	raw.BUCKET.get = get;
+	const back = await request(lib.backupsRoute.GET, "GET", id);
+	assert.deepEqual([back.status, back.body.storageUnreachable], [200, false]);
+	env.DB.db.exec("ALTER TABLE backups RENAME TO backups_away");
+	const failed = await request(lib.backupsRoute.GET, "GET", id);
+	assert.deepEqual([failed.status, failed.body.error], [500, "Could not read the backups"]);
 });
 
 test("mail files are not copied again or restored while the database is being restored", async (t) => {

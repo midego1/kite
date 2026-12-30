@@ -56,6 +56,11 @@ await build({
 			export { externalRawKey } from "./src/lib/external-accounts/sync-utils.ts";
 			export { attachmentObjectKey } from "./src/lib/email/attachment-name-utils.ts";
 			export { htmlBodyObjectKey } from "./src/lib/email/bodies-utils.ts";
+			export { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper.ts";
+			export { runTrashRetention } from "./src/lib/email/trash-retention.ts";
+			export { runDeleteObjectsMessage } from "./src/lib/email/object-deletes.ts";
+			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
+			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export * as objectsRoute from "./src/app/api/backups/[id]/objects/route.ts";
 			export * as backupRoute from "./src/app/api/backups/[id]/route.ts";

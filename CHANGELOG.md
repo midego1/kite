@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.30.2] - 2026-12-30
+
+### Fixed
+
+- One mail file that could not be copied no longer keeps all files after it out of a backup or a restore. Kite leaves that file out, says how many are missing, and tries it again with the next backup or when you choose Retry copying.
+- On a server you host yourself, what an interrupted backup or upload left on the disk is now removed after a week. Before, it stayed there for good.
+
 ## [2026.12.30.1] - 2026-12-30
 
 ### Fixed

@@ -36,7 +36,7 @@ await build({
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
-			export { startStoredRestore } from "./src/lib/backups/restore.ts";
+			export { startSafetyRecovery, startStoredRestore, startUploadedRestore } from "./src/lib/backups/restore.ts";
 			export { readRestoreJob } from "./src/lib/backups/restore-job-store.ts";
 			export { processRestoreMessage, runRestoreMaintenance } from "./src/lib/backups/restore-job.ts";
 			export { processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";

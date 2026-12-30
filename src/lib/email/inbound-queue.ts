@@ -170,6 +170,8 @@ export async function runInboundQueueMessage(
 		return;
 	}
 	if (await heldFor(after)) return;
-	if (result.refused) await recordRefused(env, payload, result.refused);
+	// Not done with until the administrator can see it.
+	if (result.refused && !(await recordRefused(env, payload, result.refused)))
+		return failRound(env, payload, new NoticeRefusedError(result.refused), { final, waited });
 	await release(env, payload);
 }

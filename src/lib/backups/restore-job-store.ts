@@ -55,8 +55,8 @@ export async function restoreBlocksMigrations(bucket: R2Bucket): Promise<boolean
 
 /** Refuses what a person asked for and cannot be taken back, while the database is restored or half restored. */
 export class DatabaseRestoringError extends Error {
-	constructor() {
-		super("The database is being restored, so nothing was deleted. Try again when that is done.");
+	constructor(message = "The database is being restored, so nothing was deleted. Try again when that is done.") {
+		super(message);
 	}
 }
 

@@ -53,7 +53,8 @@ export async function DELETE(request: Request, { params }: Params) {
 		const result = await removeDomainForUser(env, user.id, id);
 		return NextResponse.json({ ok: true, ...result });
 	} catch (err) {
+		if (err instanceof DatabaseRestoringError) return NextResponse.json({ error: err.message }, { status: 409 });
 		const message = err instanceof Error ? err.message : "Failed to remove domain";
-		return NextResponse.json({ error: message }, { status: err instanceof DatabaseRestoringError ? 409 : 400 });
+		return NextResponse.json({ error: message }, { status: 400 });
 	}
 }

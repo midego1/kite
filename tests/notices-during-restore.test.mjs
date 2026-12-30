@@ -105,6 +105,14 @@ async function arrivedOnce(kite, ...ids) {
 }
 const emptied = (kite, id) =>
 	restoreUntil(kite, id, async () => !(await kite.DB.prepare("SELECT 1 FROM app_settings").first()));
+/** Everything of the restore, before any notice. */
+const finishRestore = async (kite) => {
+	for (;;) {
+		const next = kite.queue.findIndex(({ body }) => body.kind === "backup.restore");
+		if (next < 0) return;
+		await kite.handle(kite.queue.splice(next, 1)[0].body);
+	}
+};
 const finish = (kite) => kite.work({ end: Date.now() + 2 * HOUR });
 /** A restore that stops half way, as its safety backup cannot be read for now. Answers what mends that. */
 async function standHalf(kite, id) {
@@ -278,6 +286,19 @@ for (const [runtime, open] of [
 		assert.deepEqual(await audits(kite, "email.provider_notice_refused"), []);
 	});
 
+	test(`a domain says so when a restore begins while it is deleted (${runtime})`, LIMIT, async (t) => {
+		const kite = await install(t, open, { set: [] });
+		const id = await kite.backUp();
+		let started = false;
+		kite.on.read = async (sql) => {
+			if (started || !/^select "id" from "mailboxes"/i.test(sql)) return;
+			started = true;
+			await restoreHalfway(kite, id);
+		};
+		await assert.rejects(lib.removeDomainForUser(kite.env, "owner", "domain-1"), { message: /began meanwhile/ });
+		assert.ok(started);
+	});
+
 	test(`a domain is not deleted while the database is restored (${runtime})`, LIMIT, async (t) => {
 		const kite = await install(t, open, { set: [] });
 		const id = await kite.backUp();
@@ -305,6 +326,37 @@ test("a secret that cannot be opened leaves the limit", LIMIT, async (t) => {
 	await change(kite, { receiving });
 	assert.deepEqual(await resend("r1"), HELD);
 	assert.equal((await places(kite)).length, 3);
+});
+
+test("what was noted at the start stays when it cannot be read again", LIMIT, async (t) => {
+	const kite = await install(t, openSqlite);
+	const id = await kite.backUp();
+	let reads = 0;
+	kite.on.read = async (sql) => {
+		if (/^select "resend_webhook_secret" from/i.test(sql) && ++reads === 2) throw new Error("no answer");
+	};
+	await emptied(kite, id);
+	kite.on.read = undefined;
+	assert.equal(reads, 2);
+	const { receiving } = await jobOf(kite);
+	assert.match(receiving.resend.sealedSecret, /^enc:v1:/);
+	assert.ok(receiving.ses.tokenHash);
+});
+
+test("a refused notice is tried again until its row is written", LIMIT, async (t) => {
+	const kite = await install(t, openSqlite, { key: null });
+	const id = await kite.backUp();
+	await emptied(kite, id);
+	assert.deepEqual(await resend("forged", FORGED), HELD);
+	await finishRestore(kite);
+	await kite.run("CREATE TRIGGER keep BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, 'no room'); END");
+	await kite.work({ end: Date.now() + 10 * MINUTE });
+	assert.equal(held(kite).length, 1);
+	assert.equal((await places(kite)).length, 1);
+	await kite.run("DROP TRIGGER keep");
+	await finish(kite);
+	assert.equal((await audits(kite, "email.provider_notice_refused")).length, 1);
+	assert.deepEqual([held(kite), await places(kite)], [[], []]);
 });
 
 test("the places are never more than there are, whoever asks at once", LIMIT, async (t) => {

@@ -184,7 +184,11 @@ export async function deleteDomainWithMailboxes(env: CloudflareEnv, domainId: st
 	const before = await databaseState(env);
 	const rows = await db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.domainId, domainId));
 	// No mailbox in tables that a restore empties does not mean that there is none.
-	if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env))) throw new DatabaseRestoringError();
+	if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env)))
+		// Its routing at Cloudflare may be gone by now (`removeDomainForUser`).
+		throw new DatabaseRestoringError(
+			"A restore of the database began meanwhile. The domain may be back without its mail routing: when the restore is done, delete it again or set up its routing.",
+		);
 	if (rows.length) await db.update(mailboxes).set({ disabled: true }).where(eq(mailboxes.domainId, domainId));
 	const deadline = Date.now() + MAILBOX_PURGE_REQUEST_BUDGET_MS;
 	let completed = true;

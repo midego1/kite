@@ -140,7 +140,8 @@ async function snapshot(run: RestoreRun): Promise<void> {
 	await keepSesMailForRestore(run.env);
 	await save(run, {
 		status: "restoring",
-		receiving: await noteReceiving(run.env),
+		// What cannot be read now stays as it was noted at the start.
+		receiving: { ...run.job.receiving, ...(await noteReceiving(run.env)) },
 		safety: { ...safety, startedAt: safety.createdAt },
 		cursor: { at: RESTORE_START, pending: null },
 		interruptions: 0,

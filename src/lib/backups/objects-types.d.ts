@@ -16,6 +16,12 @@ type RunBase = {
 	 * keeps what it does not know in the cursor and only raises the step.
 	 */
 	takenOver?: { step: number; times: number };
+	/** While `step` is below it, a step does one file at a time (`atOnce`), so that the file that stops workers shows. */
+	aloneUntil?: number;
+	/** The one file `step` is doing, and how often it was begun; there while the file is not done (`tryFile`). */
+	trying?: { key: string; step: number; times: number };
+	/** Files given up in this run, each after it stopped every worker that tried it alone. Not touched again in it. */
+	stuck?: string[];
 };
 
 /**
@@ -223,8 +229,10 @@ export type BackupObjectsRestoreResult = {
 	interrupted?: boolean;
 };
 
-export type BackupObjectsCopyMessage = { kind: "backup.objects.copy"; backupId: string; step: number };
-export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore"; backupId: string; step: number };
+/** `round`: how many messages for this step were used up before this one. */
+type StepOfBackup = { backupId: string; step: number; round?: number };
+export type BackupObjectsCopyMessage = { kind: "backup.objects.copy" } & StepOfBackup;
+export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore" } & StepOfBackup;
 export type BackupObjectsDeleteMessage = {
 	kind: "backup.objects.delete";
 	prefix: string;

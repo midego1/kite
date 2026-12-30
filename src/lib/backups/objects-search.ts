@@ -16,6 +16,7 @@ import {
 	OBJECTS_BATCH_SIZE,
 } from "./objects-utils";
 import { putManifestPart, readManifestPart, type HeldCopy } from "./objects-store";
+import { signOfLife } from "./objects-watch";
 
 const log = createLogger("backups");
 
@@ -71,6 +72,7 @@ async function listStep(
 			const store = storage.store(left[0]!);
 			if (!store?.bucket.list) throw new StorageOutOfReachError();
 			const page = await nextPage(store.bucket, folder, after, cursor);
+			signOfLife();
 			cursor = undefined;
 			const files = page.objects.map((object) => object.key.slice(folder.length)).filter(isRestorableKey);
 			const named = files.length ? await namedInDatabase(env, files) : new Set<string>();
@@ -103,14 +105,11 @@ async function lookupStep(env: CloudflareEnv, run: BackupObjectsCopyRun, prefix:
 
 /** Checks some of the copies nothing names, and names them in a part of their own. */
 async function settleStep(env: CloudflareEnv, held: HeldCopy & { ledger: Ledger }): Promise<BackupObjectsCopyRun> {
-	const { run, prefix, ledger } = held;
+	const { run } = held;
 	const search = run.search!;
 	const batch = search.keys.slice(0, OBJECTS_BATCH_SIZE);
 	const items = batch.map((key) => ({ id: key, key }));
-	const { part, handled } = await copyBatch(env, prefix, items, ledger, {
-		found: new Set(batch),
-		most: atOnce(run, batch.length),
-	});
+	const { part, handled } = await copyBatch(env, held, items, { found: new Set(batch) });
 	await putManifestPart(env, held, run.part, part);
 	const keys = search.keys.filter((key) => !handled.has(key));
 	const next = addPart(run, part);

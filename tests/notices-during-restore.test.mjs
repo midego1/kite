@@ -374,3 +374,41 @@ test("the places are never more than there are, whoever asks at once", LIMIT, as
 	await lib.leavePlace(kite.env, one[0]);
 	assert.equal((await places(kite)).length, all.length - 1);
 });
+
+test("a place that could not be given back is cleared once its restore ended", LIMIT, async (t) => {
+	const kite = await fixture(t, openSqlite, { mails: 1 });
+	const id = await kite.backUp();
+	await kite.files.put("system/held-notices-of-another-kind", "kept");
+	await restoreHalfway(kite, id);
+	const { job } = await lib.readRestoreJob(kite.env.BUCKET);
+	const old = await lib.takePlace(kite.env, "earlier", "192.0.2.1");
+	const current = await lib.takePlace(kite.env, job.id, "192.0.2.1");
+	kite.on.delete = () => {
+		throw new Error("The storage does not answer");
+	};
+	await lib.leavePlace(kite.env, current);
+	kite.on.delete = undefined;
+	assert.deepEqual((await places(kite)).sort(), [current, old].sort());
+	assert.equal(await lib.sweepHeldPlaces(kite.env), 1);
+	assert.deepEqual(await places(kite), [current], "those of a restore under way still count");
+	await kite.work({ end: Date.now() + 2 * HOUR });
+	assert.equal(await lib.sweepHeldPlaces(kite.env), 1);
+	assert.deepEqual(await places(kite), []);
+	assert.ok(await kite.files.head("system/held-notices-of-another-kind"));
+	assert.equal(await lib.sweepHeldPlaces(kite.env), 0);
+});
+
+test("the places of a restore that begins during the clean-up stay", LIMIT, async (t) => {
+	const kite = await fixture(t, openSqlite, { mails: 1 });
+	const id = await kite.backUp();
+	await lib.takePlace(kite.env, "earlier", "192.0.2.1");
+	let place;
+	kite.on.get = async (key) => {
+		if (key !== RESTORE_JOB || place) return;
+		place = "begins";
+		await restoreHalfway(kite, id);
+		place = await lib.takePlace(kite.env, (await lib.readRestoreJob(kite.env.BUCKET)).job.id, "192.0.2.1");
+	};
+	await lib.sweepHeldPlaces(kite.env);
+	assert.deepEqual(await places(kite), [place]);
+});

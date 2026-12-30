@@ -1,15 +1,18 @@
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import { createLogger } from "@/lib/logger.mjs";
+import { isNodeRuntime } from "@/lib/runtime";
 import type { BackupObjectsEstimate, BackupObjectsMessage } from "./objects-types";
 import { backupObjectsPrefix, estimateBackupObjectBytes, initialCopyRun } from "./objects-utils";
 import { processFolderDelete } from "./backup-delete";
 import { processCopy } from "./objects-copy";
 import { processRestore } from "./objects-restore";
-import { beforeBodyColumn, BODY_KEY_COLUMN, changed, enqueue, seconds } from "./objects-store";
+import { runWatched } from "./objects-watch";
+import { enqueue, enqueueAgain, enqueueNext } from "./objects-queue";
+import { beforeBodyColumn, BODY_KEY_COLUMN, changed, seconds } from "./objects-store";
 
 export { retryBackupObjectsCopy, stopTryingAgain } from "./objects-copy";
-export { startBackupObjectsRestore } from "./objects-restore";
+export { clearRestoreTests, startBackupObjectsRestore } from "./objects-restore";
 
 const log = createLogger("backups");
 
@@ -143,8 +146,30 @@ export async function startPendingBackupObjectsCopies(env: CloudflareEnv, now: D
 	return started;
 }
 
-export async function processBackupObjectsMessage(env: CloudflareEnv, message: BackupObjectsMessage): Promise<void> {
-	if (message.kind === "backup.objects.copy") await processCopy(env, message);
-	else if (message.kind === "backup.objects.restore") await processRestore(env, message);
-	else await processFolderDelete(env, message);
+/**
+ * One step of a copy, a restore or a removal. On a self-hosted server a step goes on for as long as it gets anywhere;
+ * one in which nothing moves for longer than its lease goes back on the queue, and this delivery ends without it: a file
+ * that never answers would else keep its place in the queue, which outgoing mail shares, and nobody would take the step
+ * over. Cloudflare ends a delivery itself, so there it has all the time the platform gives.
+ *
+ * `final` says that the queue will not deliver this message again. The step then gets another one first: a file that
+ * stops every worker uses up a whole message before it is given up.
+ */
+export async function processBackupObjectsMessage(
+	env: CloudflareEnv,
+	message: BackupObjectsMessage,
+	{ final }: { final: boolean } = { final: false },
+): Promise<void> {
+	if (message.kind === "backup.objects.delete") return processFolderDelete(env, message);
+	if (final) await enqueueNext(env, message);
+	const work = async () => {
+		if (message.kind === "backup.objects.copy") await processCopy(env, message);
+		else await processRestore(env, message);
+	};
+	if (!isNodeRuntime(env)) return work();
+	const { kind, backupId, step } = message;
+	const failedLate = (error: unknown) => log.warn("backup.objects_late_step_failed", { backupId, kind, step, error });
+	if (!(await runWatched(env, work, failedLate))) return;
+	log.warn("backup.objects_step_late", { backupId, kind, step });
+	await enqueueAgain(env, message);
 }

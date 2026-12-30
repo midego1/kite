@@ -55,6 +55,7 @@ import { drainDeleteTombstones, runEmbeddingDrainBatches } from "./src/lib/seman
 import { runSemanticBackfillTick } from "./src/lib/semantic/backfill";
 import { runTrashRetention } from "./src/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
+import { sweepHeldPlaces } from "./src/lib/email/held-notices";
 import {
 	MAIL_CHANGES_FREQUENT_BUDGET_MS,
 	pruneMailChanges,
@@ -273,7 +274,7 @@ export default {
 				} else if (isBackupRunMessage(msg.body)) {
 					await processBackupRunMessage(env, msg.body);
 				} else if (isBackupObjectsMessage(msg.body)) {
-					await processBackupObjectsMessage(env, msg.body);
+					await processBackupObjectsMessage(env, msg.body, { final });
 				} else if (isRestoreJobMessage(msg.body)) {
 					await processRestoreMessage(env, msg.body);
 				} else if (await processStorageQueueMessage(env, msg.body)) {
@@ -339,6 +340,8 @@ export default {
 			);
 			// Raw MIME nothing references a day after intake (a message the queue gave up on).
 			ctx.waitUntil(sweepOrphanedRawMail(env, now).catch((error) => logger.error("email.raw_sweep_failed", { error })));
+			// What notices held during a restore left behind.
+			ctx.waitUntil(sweepHeldPlaces(env).catch((error) => logger.error("inbound.places_sweep_failed", { error })));
 			// Cold storage: starts a fresh sweep for every class with an enabled rule (docs/specs/drive-storage.md §10).
 			ctx.waitUntil(
 				runColdStorageSweep(env, now).catch((error) => logger.error("storage.cold_sweep_failed", { error })),

@@ -215,7 +215,9 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
 
 - **Backups.** The daily 02:00 UTC backup and the admin Backups page work
   unchanged; files land under `/data/blobs/backups`. Back up the whole volume
-  for a full copy.
+  for a full copy. What an interrupted export left in `/data/blobs/.multipart`
+  is removed after 7 days
+  ([Unfinished uploads](operations.md#unfinished-uploads)).
 - **Drive files.** Drive stores file contents under `/data/blobs/drive`.
   Backups made from the admin Backups page hold only their names, folders,
   shares and links, so back up the volume to keep the files. Uploads pass

@@ -34,9 +34,18 @@ const STALE_OBJECTS_AFTER_MS = 30 * 60 * 1000;
 export const STALE_OBJECTS_ERROR = "Copying the mail files was interrupted before it finished";
 /**
  * How often a step may be taken over from a delivery that stopped. Each time only one file or part of the list is
- * done (`atOnce`), so a step that comes further moves on, and one that ends every worker is given up.
+ * done (`atOnce`), so a step that comes further moves on, and one that ends every worker is given up. One that stops
+ * at a file gets more, because it goes on without that file (`tryFile`).
  */
-export const MAX_TAKEOVERS = 3;
+const MAX_TAKEOVERS = 3;
+const MAX_TAKEOVERS_AT_FILE = 6;
+/** How often a file is begun by itself before it is given up. */
+export const MAX_FILE_TRIES = 3;
+/**
+ * Files one run gives up, more than a step has. Each takes about 40 minutes, so past this, most of a day, the copy or
+ * restore ends as one that is stuck: that many files are not what is wrong.
+ */
+export const MAX_STUCK_FILES = 25;
 export const STUCK_OBJECTS_ERROR = "Copying the mail files stopped several times at the same place";
 
 /**
@@ -85,6 +94,23 @@ export function backupObjectCopyKey(prefix: string, key: string): string {
 	return `${prefix}files/${key}`;
 }
 
+/**
+ * A small file that shows whether the backup's folder can be written. It is outside `files/`, so no list, count or
+ * restore meets it, and it goes with the folder when the backup is deleted.
+ */
+export function backupTestKey(prefix: string): string {
+	return `${prefix}healthcheck`;
+}
+
+/**
+ * The same for mail that is put back. Not in a folder of mail: whoever lists one takes each file in it for mail. Each
+ * backup has its own, so two restores at the same time do not read each other's.
+ */
+export const RESTORE_TEST_PREFIX = "healthcheck/kite-backup-restore";
+export function restoreTestKey(backupId: string): string {
+	return `${RESTORE_TEST_PREFIX}-${backupId}`;
+}
+
 export function backupObjectsManifestKey(prefix: string): string {
 	return `${prefix}manifest.json`;
 }
@@ -109,9 +135,24 @@ export function takeovers(run: BackupObjectsRun): number {
 	return run.takenOver?.step === run.step ? run.takenOver.times : 0;
 }
 
-/** How many files, parts or pages a step may do: one at a time after it was taken over. */
+/** Whether a step that is taken over for the `times`th time has stopped too many workers. */
+export function isStuckStep(run: BackupObjectsRun, times: number): boolean {
+	return times > (run.trying?.step === run.step ? MAX_TAKEOVERS_AT_FILE : MAX_TAKEOVERS);
+}
+
+/** Whether the step does one thing at a time: it was taken over, or one of the steps right before it was. */
+export function isAlone(run: BackupObjectsRun): boolean {
+	return takeovers(run) > 0 || run.step < (run.aloneUntil ?? 0);
+}
+
+/** How many files, parts or pages a step may do. */
 export function atOnce(run: BackupObjectsRun, usual: number): number {
-	return takeovers(run) ? Math.min(usual, 1) : usual;
+	return isAlone(run) ? Math.min(usual, 1) : usual;
+}
+
+/** The marks of a delivery that takes over a step; the files of a whole batch are then done one by one. */
+export function takenOver(step: number, times: number): Pick<BackupObjectsRun, "takenOver" | "aloneUntil"> {
+	return { takenOver: { step, times }, aloneUntil: step + OBJECTS_BATCH_SIZE };
 }
 
 /** A copy from the start; `fresh` for the first one of a backup, whose folder is still empty. */
@@ -144,6 +185,7 @@ export function moveCopyRun(run: BackupObjectsCopyRun, step: number): BackupObje
 		leaseUntil: undefined,
 		claim: undefined,
 		takenOver: undefined,
+		trying: undefined,
 		waits: undefined,
 		exactAt: mark(run.exactAt),
 		freshAt: mark(run.freshAt),
@@ -178,10 +220,14 @@ export function addToSample(sample: MissingFile[] | undefined, more: MissingFile
 	return [...all.filter((file) => !wasNotFound(file)).slice(0, SAMPLE_SIZE), ...notFound];
 }
 
-/** A new pass over the manifest parts, or null when every file is accounted for or the copy has tried enough. */
-export function nextAgain(run: BackupObjectsCopyRun): BackupObjectsAgain | null {
+/**
+ * A new pass over the manifest parts, or null when every file is accounted for or the copy has tried enough. Files in
+ * `stuck` wait for Retry or the next backup.
+ */
+export function nextAgain(run: BackupObjectsCopyRun, stuck: string[] = []): BackupObjectsAgain | null {
 	const tries = run.again?.tries ?? 0;
-	const open = run.failed > 0 || !!run.unchecked || (!isExactCopy(run) && run.missing > 0);
+	// `failed` counts those that are `kept` as well. A file in `stuck` is in one of the two.
+	const open = run.failed + (run.unchecked ?? 0) > stuck.length || (!isExactCopy(run) && run.missing > 0);
 	return open && tries < COPY_AGAIN_DELAYS_SECONDS.length ? startAgain(isExactCopy(run), tries + 1) : null;
 }
 
@@ -264,6 +310,8 @@ export function startRebuild(run: BackupObjectsCopyRun): BackupObjectsCopyRun {
 		refusedFrom: run.refusedFrom,
 		contested: run.contested,
 		partNames: run.partNames,
+		stuck: run.stuck,
+		aloneUntil: run.aloneUntil,
 		part: run.part,
 		rebuild: {
 			parts: run.part - 1,
@@ -456,6 +504,12 @@ export function parseObjectsRun(value: string | null): BackupObjectsRun | null {
 	}
 }
 
+/** Until when a step is held: its lease counts from the last sign of life of the delivery that has it. */
+export function heldUntil(run: BackupObjectsRun, updatedAt: Date | null): number {
+	if (!run.leaseUntil) return 0;
+	return updatedAt ? Math.max(run.leaseUntil, updatedAt.getTime() + OBJECTS_LEASE_MS) : run.leaseUntil;
+}
+
 /**
  * What a delivery of `step` may do: run it, wait for the delivery holding it, or drop it because the step is done
  * (or the run was replaced by a retry or a restore).
@@ -465,9 +519,10 @@ export function objectsStepAction(
 	expected: BackupObjectsRun["run"],
 	step: number,
 	now: number,
+	updatedAt: Date | null = null,
 ): "run" | "leased" | "done" {
 	if (!run || run.run !== expected || run.step !== step) return "done";
-	return run.leaseUntil && run.leaseUntil > now ? "leased" : "run";
+	return heldUntil(run, updatedAt) > now ? "leased" : "run";
 }
 
 /**

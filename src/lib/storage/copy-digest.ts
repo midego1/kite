@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_STORE_ID } from "./config-utils";
 import { withinTime } from "./time-limit-utils";
+import { currentProgress } from "./progress";
 import type { ObjectStore } from "./types";
 
 /**
@@ -111,6 +112,7 @@ export async function digestOf(
 ): Promise<Digest | null> {
 	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 	let asked: ReturnType<typeof store.bucket.get> | undefined;
+	const progress = currentProgress();
 	try {
 		const object = await withinTime(STALLED_MS, () => (asked = store.bucket.get(key)));
 		if (!object?.body) return null;
@@ -122,6 +124,8 @@ export async function digestOf(
 		for (;;) {
 			const { done, value } = await withinTime(STALLED_MS, () => open.read());
 			if (done) break;
+			progress?.signal.throwIfAborted();
+			progress?.moved();
 			read += value.byteLength;
 			md5.update(value);
 			sha256.update(value);

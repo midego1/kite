@@ -31,9 +31,14 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export { InProcessQueue } from "./server/runtime/queue.ts";
+			export { startScheduler } from "./server/runtime/scheduler.ts";
+			export { clearUnfinishedUploads, UnfinishedUploads } from "./server/runtime/unfinished-uploads.ts";
 			export { whenAlone } from "./server/runtime/data-lock.ts";
 			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
+			export { withProgress } from "./src/lib/storage/progress.ts";
+			export { copyObject } from "./src/lib/storage/migration.ts";
+			export { S3Bucket } from "./src/lib/storage/s3-bucket.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
 			export { startSafetyRecovery, startStoredRestore, startUploadedRestore } from "./src/lib/backups/restore.ts";
@@ -65,7 +70,7 @@ await build({
 			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
 			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { removeDomainForUser } from "./src/lib/domains/service.ts";
-			export { leavePlace, takePlace } from "./src/lib/email/held-notices.ts";
+			export { leavePlace, sweepHeldPlaces, takePlace } from "./src/lib/email/held-notices.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { runInboundQueueMessage } from "./src/lib/email/inbound-queue.ts";
 			export { intakeIncomingMail } from "./src/lib/email/intake.ts";
@@ -125,6 +130,8 @@ const migrated = join(scratch, "migrated.db");
 }
 
 export const MINUTE = 60_000;
+/** How often a queue delivers a message before it drops it (`max_retries` in wrangler.jsonc). */
+export const DELIVERIES = 4;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 /** 02:00 UTC, when the schedule runs. */

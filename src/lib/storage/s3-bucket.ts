@@ -6,6 +6,7 @@ import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 import { getNodeEnv } from "@/lib/runtime";
 import { outboundFetch } from "@/lib/security/outbound-fetch";
 import { storageEndpointPolicy, storageFetchPolicy } from "./endpoint-utils";
+import { currentProgress } from "./progress";
 import {
 	abortIncompleteLifecycleXml,
 	bucketHost,
@@ -253,6 +254,7 @@ export class S3Bucket {
 			path: key === null ? bucketPath(this.config) : objectPath(this.config, key),
 			fetch: this.options.fetch ?? storeFetch(),
 			timeoutMs: typeof this.options.timeoutMs === "function" ? this.options.timeoutMs() : this.options.timeoutMs,
+			signal: currentProgress()?.signal,
 			...init,
 		});
 	}

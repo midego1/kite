@@ -1,4 +1,6 @@
 import { isMailObjectKey } from "@/lib/storage/object-classes-utils";
+import type { DatabaseState } from "./restore-job-types";
+import { HALF_DATABASE_ERROR, REPLACED_DATABASE_ERROR } from "./utils";
 import type {
 	BackupCompleteness,
 	BackupObjectsAgain,
@@ -504,6 +506,24 @@ export function keptFullBackupCopies(settings: {
 	if (!settings.enabled) return 1;
 	const interval = settings.scheduleType === "weekly" ? 7 : settings.scheduleType === "monthly" ? 28 : 1;
 	return Math.max(1, Math.ceil(settings.retentionDays / interval));
+}
+
+/**
+ * Why a copy cannot go on with the database as it is, or null. The first walk lists the mail of the database the
+ * backup was made of, so it cannot end in another one: what it lists there may be less, and look complete. Later
+ * passes go by the list and need no database, and a list made again counts what it is short of (`mergeStep`).
+ */
+export function copyStopError(
+	run: BackupObjectsCopyRun,
+	startedAt: Date | null,
+	{ state, replacedAt }: Pick<DatabaseState, "state" | "replacedAt">,
+): string | null {
+	const lists = !run.again || !!run.rebuild || !!run.search;
+	if (state === "half") return lists ? HALF_DATABASE_ERROR : null;
+	const walks = lists && !run.rebuild && !run.search && !run.searchUnfinished;
+	// The start of a backup is kept in whole seconds.
+	const replaced = replacedAt !== null && !!startedAt && Math.floor(replacedAt / 1000) > startedAt.getTime() / 1000;
+	return walks && replaced ? REPLACED_DATABASE_ERROR : null;
 }
 
 /** A copy or restore of the backup's mail objects is still running. */

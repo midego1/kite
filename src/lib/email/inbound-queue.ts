@@ -52,6 +52,17 @@ async function hold(env: CloudflareEnv, work: InboundWork, { state }: DatabaseSt
 	log.info("inbound.held", { ...nameOf(work), reason: "restore", delaySeconds });
 }
 
+/** Does the work. Whether nothing is left that a restore could undo: a mail's row can go, a notice's mail waits by itself. */
+async function isDoneForGood(
+	env: CloudflareEnv,
+	work: InboundWork,
+	attempt: { finalAttempt: boolean; waiting: boolean },
+): Promise<boolean> {
+	if (isProviderNotice(work)) return processHeldNotice(env, work);
+	await processInboundMessage(env, work, attempt);
+	return false;
+}
+
 /**
  * The inbound queue's consumer, on both runtimes and for every way mail comes in. The queue itself tries a message four
  * times within about half a minute and then drops it. So the last of those tries queues the same message again, to be
@@ -84,13 +95,8 @@ export async function runInboundQueueMessage(
 	if (before && before.state !== "whole" && (await heldFor(before))) return;
 	let after: DatabaseState;
 	try {
-		if (isProviderNotice(payload)) {
-			if (await processHeldNotice(env, payload)) return;
-		} else
-			await processInboundMessage(env, payload, {
-				finalAttempt: final && outOfTime,
-				waiting: final && firstRound,
-			});
+		const attempt = { finalAttempt: final && outOfTime, waiting: final && firstRound };
+		if (await isDoneForGood(env, payload, attempt)) return;
 		after = await databaseState(env);
 	} catch (error) {
 		const now = await databaseState(env).catch(() => null);

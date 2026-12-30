@@ -158,6 +158,8 @@ export async function processBackupObjectsMessage(
 	const work = message.kind === "backup.objects.copy" ? processCopy(env, message) : processRestore(env, message);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<boolean>((resolve) => (timer = setTimeout(resolve, limitMs, true)));
+	// Alone it is no reason for a Node process to stay; elsewhere a timer is a number.
+	if (typeof timer === "object") timer.unref?.();
 	try {
 		if (!(await Promise.race([work.then(() => false), late]))) return;
 		log.warn("backup.objects_step_late", { backupId: message.backupId, kind: message.kind, step: message.step });

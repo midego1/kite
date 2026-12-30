@@ -234,9 +234,34 @@ test("a file that never answers gives its place in the queue back", LIMIT, async
 	const never = new Promise(() => {});
 	kite.on.put = (key) => isCopyOf(27)(key) && never;
 	kite.limits.step = 1000;
+	// The server has more to live for than this one step.
+	const alive = setInterval(() => {}, 1000);
+	t.after(() => clearInterval(alive));
 	// No delivery stands still, so the test comes to its end, and other work comes to its turn.
 	assert.equal(await kite.work(), 0);
 	await lacks(kite, id, [27]);
+});
+
+test("a storage that is away for a while costs a restore no file", LIMIT, async (t) => {
+	const kite = await fixture(t, openSqlite);
+	const id = await kite.backUp();
+	await kite.files.delete(await kite.keys("inbound/"));
+	let away = true;
+	kite.on.get = async (key, options) => {
+		if (!away || !isCopy(key)) return;
+		if (!options?.range) await kite.dies();
+		throw new Error("The storage does not answer");
+	};
+	assert.equal(await lib.startBackupObjectsRestore(kite.env, id), "started");
+	await kite.work({ end: Date.now() + 30 * MINUTE });
+	const run = await kite.cursor(id);
+	assert.deepEqual([run.run, run.failed, run.stuck], ["restore", 0, undefined]);
+	assert.ok(run.waits, "the restore waits");
+	away = false;
+	await kite.work();
+	const result = JSON.parse((await kite.row(id)).objects_restore);
+	assert.deepEqual([result.interrupted ?? false, result.restored, result.failed], [false, MAILS, 0]);
+	await kite.whole(id);
 });
 
 test("a very slow file is found by the step that takes over", LIMIT, async (t) => {

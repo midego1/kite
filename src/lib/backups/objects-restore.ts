@@ -42,7 +42,7 @@ import { enqueue } from "./objects-queue";
 import { stopTryingAgain } from "./objects-copy";
 import { ANSWER_WITHIN_MS, giveUpFile, tryFile, TooManyStuckError, type Tried } from "./objects-stuck";
 import { mayBegin } from "./objects-watch";
-import { contentMd5, forMail, isProven, isProvenByHead, statedMd5, type FoundObject } from "./objects-check";
+import { contentMd5, forMail, isProven, isPutBackByHead, statedMd5, type FoundObject } from "./objects-check";
 
 const log = createLogger("backups");
 
@@ -188,7 +188,7 @@ async function finishedFile(
 	const copy = await withinTime(ANSWER_WITHIN_MS, () => findObject(env, copyKey)).catch(() => null);
 	const size = copy?.head.size ?? listedSize;
 	if (size !== undefined && size !== file.size) return null;
-	return isProvenByHead(file, copy?.head ?? null) ? "restored" : "unproven";
+	return isPutBackByHead(file, copy?.head ?? null) ? "restored" : "unproven";
 }
 
 const REASONS: Partial<Record<Outcome, MissingFile["why"]>> = {

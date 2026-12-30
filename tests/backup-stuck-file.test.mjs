@@ -103,6 +103,30 @@ for (const [runtime, open, mails, several] of [
 			assert.equal((await kite.restoresAll(id)).restored, kite.mails);
 		});
 
+	test(`three hangs and then workers that stop at once do not interrupt a copy (${runtime})`, LIMIT, async (t) => {
+		const kite = await fixture(t, open, { mails });
+		const id = await kite.backUp({ copied: false });
+		assert.equal(await kite.once(), "ok");
+		const HANGS = 3;
+		const PLATFORM = 15 * MINUTE;
+		let deliveries = 0;
+		// The first three stand still at a file until the platform ends them; the fourth stops before it does anything.
+		kite.on.put = (key) => (isCopy(key) && deliveries <= HANGS ? kite.dies() : undefined);
+		kite.on.read = (sql) => {
+			if (!/"objects_prefix".*"id" = \?/s.test(sql) || ++deliveries !== HANGS + 1) return;
+			return kite.dies();
+		};
+		for (let delivery = 0; delivery < HANGS; delivery++) {
+			await kite.work({ end: kite.queue[0].due });
+			kite.wait(PLATFORM);
+			for (const message of kite.queue) message.due = Date.now() + 10_000;
+		}
+		assert.equal(deliveries, HANGS);
+		await kite.work();
+		assert.equal(kite.dropped.length, 1);
+		await kite.whole(id);
+	});
+
 	for (const hangs of [false, true])
 		test(
 			`a storage that is away for a while costs no file (${hangs ? "hangs" : "fails"}, ${runtime})`,
@@ -301,6 +325,44 @@ for (const proven of [true, false]) {
 		);
 	});
 }
+
+test("a finished copy counts when its original changed its size after it, and says so", LIMIT, async (t) => {
+	const kite = await fixture(t, openSqlite);
+	const id = await kite.backUp({ copied: false });
+	finishesLate(kite, isCopyOf(27));
+	const { put } = kite.answer;
+	kite.answer.put = async (object, key) => {
+		if (isCopyOf(27)(key)) await kite.files.put(mailKey(27), "changed after it was copied");
+		return put(object, key);
+	};
+	await kite.work();
+	await kite.whole(id);
+	assert.equal((await kite.listed(id)).objectsUnchecked, 0);
+	const copy = (await kite.keys("backups/objects/")).find(isCopyOf(27));
+	assert.equal(await (await kite.files.get(copy)).text(), `mail ${mailKey(27)}`);
+	const parts = (await kite.keys("backups/objects/")).filter((key) => partKey.test(key));
+	const lists = await Promise.all(parts.map(async (key) => (await kite.files.get(key)).json()));
+	assert.deepEqual([...new Set(lists.flatMap(({ changed }) => changed ?? []))], [mailKey(27)]);
+});
+
+test(
+	"a file put back from a copy that contradicts its own note counts as unchecked when it is given up",
+	LIMIT,
+	async (t) => {
+		const kite = await fixture(t, openSqlite);
+		const id = await kite.backUp();
+		const copy = (await kite.keys("backups/objects/")).find(isCopyOf(27));
+		const { customMetadata } = await kite.files.head(copy);
+		assert.ok(customMetadata["kite-md5"]);
+		await kite.files.put(copy, `MAIL ${mailKey(27)}`, { customMetadata });
+		await kite.files.delete(await kite.keys("inbound/"));
+		finishesLate(kite, (key) => key === mailKey(27));
+		assert.equal(await lib.startBackupObjectsRestore(kite.env, id), "started");
+		await kite.work();
+		const { restored, present, failed, unchecked } = JSON.parse((await kite.row(id)).objects_restore);
+		assert.deepEqual([restored + present, failed, unchecked], [MAILS, 0, 1]);
+	},
+);
 
 test("a copy of another size than its original does not count when a file is given up", LIMIT, async (t) => {
 	const kite = await fixture(t, openSqlite);

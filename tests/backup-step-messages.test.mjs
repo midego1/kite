@@ -165,6 +165,8 @@ test("test files a restore left behind go with a nightly run, the old name too",
 	kite.wait(DAY);
 	const busy = "healthcheck/kite-backup-restore-bak_2";
 	await kite.files.put(busy, "test");
+	// Its restore is still at it.
+	kite.wait(5 * MINUTE);
 	await lib.runScheduledDatabaseBackup(kite.env, new Date());
 	assert.deepEqual((await kite.keys("healthcheck/")).sort(), [busy, other]);
 	kite.wait(2 * HOUR);

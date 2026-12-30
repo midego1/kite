@@ -22,7 +22,8 @@ import { fixture, LIMIT, RESTORE_JOB, restoreHalfway } from "./support/backup-se
 
 /**
  * Uploads in parts that nobody ends stay in `.multipart` on a self-hosted server. The maintenance clears the old ones,
- * and nothing that is still written, that Drive goes on with, or that is not such an upload.
+ * and nothing that is still written, that Drive goes on with, or that is not such an upload. The same for the files that
+ * are written beside their target until they are whole.
  */
 const scratch = mkdtempSync(join(tmpdir(), "kite-unfinished-uploads-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -274,4 +275,237 @@ test("no uploads, no folder: nothing to do", LIMIT, async (t) => {
 	const { clear, clearTwice } = await server(t);
 	assert.equal(await clear(), 0);
 	assert.equal(await clearTwice(), 0);
+});
+
+const PARTIAL = /\.[\da-f-]{36}\.partial$/;
+const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+/** The same server, with files that were being written when their process was stopped. */
+async function halfWritten(t) {
+	const all = await server(t);
+	const { env, root, open, age, wait } = all;
+	const partials = () =>
+		readdirSync(root, { recursive: true })
+			.filter((name) => PARTIAL.test(name))
+			.sort();
+	/** Begins to write `key` and stops halfway, `ms` ago. `goOn` is for a process that is not gone after all. */
+	const cutOff = async (key, ms, bucket = open()) => {
+		const before = new Set(partials());
+		let line;
+		const body = new ReadableStream({ start: (it) => ((line = it), it.enqueue(Buffer.from("half "))) });
+		const written = bucket.put(key, body);
+		written.catch(() => {});
+		const path = () => partials().find((name) => !before.has(name));
+		await all.kite.until(() => path() && readFileSync(join(root, path()), "utf8") === "half ");
+		const file = join(root, path());
+		age(file, ms);
+		const more = async (text) => {
+			const size = readFileSync(file).length;
+			line.enqueue(Buffer.from(text));
+			await all.kite.until(() => readFileSync(file).length > size);
+		};
+		return { file, name: path(), more, goOn: async (text) => (line.enqueue(Buffer.from(text)), line.close(), written) };
+	};
+	const find = () => lib.findHalfWrittenFiles(env, new Date());
+	const clear = () => lib.clearHalfWrittenFiles(env, new Date());
+	/** What the walk of a night and two looks an hour apart clear. */
+	const night = async () => {
+		await find();
+		assert.equal(await clear(), 0, "one look is never enough");
+		wait(HOUR);
+		return clear();
+	};
+	return { ...all, partials, cutOff, find, clear, night };
+}
+
+test("a file that was cut off is cleared after a week, a younger one and whole ones stay", LIMIT, async (t) => {
+	const { cutOff, night, partials, open, root, age, folder } = await halfWritten(t);
+	const bucket = open();
+	await bucket.put("inbound/a.eml", "old mail");
+	await cutOff("inbound/a.eml", 8 * DAY);
+	await cutOff("backups/objects/bak_1/files/inbound/b.eml", 30 * DAY);
+	const young = await cutOff("inbound/c.eml", 6 * DAY);
+	for (const name of ["inbound/a.eml", "inbound/a.eml.meta.json"]) age(join(root, name), 90 * DAY);
+	// In an upload in parts it is for the other clean-up.
+	const part = join(folder, UUID, `part-1.${UUID}.partial`);
+	mkdirSync(join(folder, UUID), { recursive: true });
+	writeFileSync(part, "x");
+	age(part, 90 * DAY);
+	assert.equal(await night(), 2);
+	assert.deepEqual(partials(), [join(".multipart", UUID, `part-1.${UUID}.partial`), young.name]);
+	assert.equal(await (await bucket.get("inbound/a.eml")).text(), "old mail");
+});
+
+test("completing an upload that was cut off leaves such a file too", LIMIT, async (t) => {
+	const { upload, open, night, partials, root, age } = await halfWritten(t);
+	const made = await upload("drive/item-1", 0);
+	// The process stops between the last byte and the new name.
+	const stopped = t.mock.method(fsPromises, "rename", () => new Promise(() => {}));
+	syncBuiltinESMExports();
+	void open().resumeMultipartUpload("drive/item-1", made.uploadId).complete([made.part]);
+	for (let turn = 0; turn < 500 && !stopped.mock.callCount(); turn++)
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	stopped.mock.restore();
+	syncBuiltinESMExports();
+	const [left] = partials();
+	age(join(root, left), 8 * DAY);
+	assert.equal(await night(), 1);
+	assert.deepEqual(partials(), []);
+});
+
+test("the maintenance of the server clears a half written file, and walks once a day", LIMIT, async (t) => {
+	const { kite, root, cutOff } = await halfWritten(t);
+	const { file } = await cutOff("inbound/a.eml", 8 * DAY);
+	let ahead = 0;
+	const real = performance.now.bind(performance);
+	t.mock.method(performance, "now", () => real() + ahead);
+	const { opendir } = fsPromises;
+	let walks = 0;
+	t.mock.method(fsPromises, "opendir", (path, ...args) => (path === root && walks++, opendir(path, ...args)));
+	syncBuiltinESMExports();
+	t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
+	const env = { ...kite.env, DB: kite.DB, BUCKET: new lib.FileBucket(root) };
+	let tick;
+	t.mock.method(globalThis, "setInterval", (run) => ((tick = run), 0));
+	lib.startScheduler(env)();
+	// Two o'clock at night, and every five minutes after it.
+	for (let minutes = 0; minutes <= 80 && existsSync(file); minutes += 5) {
+		tick();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		if (minutes < 60) assert.ok(existsSync(file), `after ${minutes} minutes`);
+		ahead += 5 * MINUTE;
+		kite.wait(5 * MINUTE);
+	}
+	assert.deepEqual([existsSync(file), walks], [false, 1]);
+});
+
+test(
+	"a file this process still writes is left alone, however slow it is and whatever the clock says",
+	LIMIT,
+	async (t) => {
+		const { env, cutOff, age, wait, night, kite } = await halfWritten(t);
+		const slow = await cutOff("backups/large.json", 0, env.BUCKET);
+		kite.wait(30 * DAY);
+		assert.equal(await night(), 0);
+		wait(20 * DAY);
+		age(slow.file, 9 * DAY);
+		assert.equal(await night(), 0);
+		await slow.goOn("and whole");
+		assert.equal(await (await env.BUCKET.get("backups/large.json")).text(), "half and whole");
+	},
+);
+
+test("a file another process writes slowly is left alone when the clock jumps", LIMIT, async (t) => {
+	const { cutOff, open, find, clear, wait, kite, clock } = await halfWritten(t);
+	const other = await cutOff("backups/large.json", 0);
+	kite.wait(30 * DAY);
+	await find();
+	assert.equal(await clear(), 0);
+	for (let piece = 0; piece < 3; piece++) {
+		wait(50 * MINUTE);
+		await other.more("more ");
+		assert.equal(await clear(), 0);
+	}
+	// Looks right after each other prove nothing, however far the clock was put, also with a walk between them.
+	kite.wait(30 * DAY);
+	clock.now += MINUTE;
+	await find();
+	assert.equal(await clear(), 0);
+	await other.goOn("done");
+	assert.equal(await (await open().get("backups/large.json")).text(), "half more more more done");
+	// The name is gone by the next look, and that is no error.
+	wait(HOUR);
+	assert.equal(await clear(), 0);
+});
+
+test("a half written file of the future, by a clock that was put back, stays", LIMIT, async (t) => {
+	const { cutOff, night, partials } = await halfWritten(t);
+	await cutOff("inbound/a.eml", -20 * DAY);
+	assert.equal(await night(), 0);
+	assert.equal(partials().length, 1);
+});
+
+test("only half written files of its own are touched: no link, no other name, no object", LIMIT, async (t) => {
+	const { cutOff, night, root, open, age, wait, find, clear } = await halfWritten(t);
+	const good = await cutOff("inbound/good.eml", 9 * DAY);
+	const outside = mkdtempSync(join(scratch, "outside-"));
+	const old = (path) => (writeFileSync(path, "precious"), age(path, 90 * DAY), path);
+	const kept = [
+		old(join(outside, `a.eml.${UUID}.partial`)),
+		old(join(root, "inbound", "a.partial")),
+		old(join(root, "inbound", "a.eml.123.partial")),
+		old(join(root, "inbound", `.${UUID}.partial`)),
+		old(join(root, "inbound", `a.eml.${UUID}.partial.txt`)),
+	];
+	symlinkSync(outside, join(root, "linked"));
+	symlinkSync(kept[0], join(root, "inbound", `b.eml.${UUID}.partial`));
+	mkdirSync(join(root, "inbound", `c.eml.${UUID}.partial`));
+	age(join(root, "inbound", `c.eml.${UUID}.partial`), 90 * DAY);
+	// An attachment that somebody named like this, in the keys of older releases.
+	const named = `attachments/m/notes.${UUID}.partial`;
+	await open().put(named, "mine");
+	for (const end of ["", ".meta.json"]) age(join(root, named + end), 90 * DAY);
+	assert.equal(await night(), 1);
+	assert.ok(!existsSync(good.file));
+	for (const path of kept) assert.equal(readFileSync(path, "utf8"), "precious", path);
+	assert.equal(await (await open().get(named)).text(), "mine");
+	assert.ok(existsSync(join(root, "inbound", `c.eml.${UUID}.partial`)));
+	// A folder that becomes a link after the walk.
+	const moved = await cutOff("moved/d.eml", 9 * DAY);
+	await find();
+	assert.equal(await clear(), 0);
+	renameSync(join(root, "moved"), join(outside, "moved"));
+	symlinkSync(join(outside, "moved"), join(root, "moved"));
+	wait(HOUR);
+	assert.equal(await clear(), 0);
+	assert.ok(existsSync(moved.file));
+});
+
+test("a folder that cannot be read keeps none of the others from being cleared", LIMIT, async (t) => {
+	const { cutOff, night, partials, root } = await halfWritten(t);
+	const closed = await cutOff("closed/a.eml", 9 * DAY);
+	await cutOff("inbound/b.eml", 9 * DAY);
+	const { opendir } = fsPromises;
+	t.mock.method(fsPromises, "opendir", async (path, ...args) => {
+		if (path === join(root, "closed")) throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+		return opendir(path, ...args);
+	});
+	syncBuiltinESMExports();
+	t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
+	const warn = t.mock.method(console, "warn", () => {});
+	assert.equal(await night(), 1);
+	assert.deepEqual(partials(), [closed.name]);
+	const said = warn.mock.calls.filter(({ arguments: [line] }) => String(line).includes("half_written_unreadable"));
+	assert.equal(said.length, 1);
+});
+
+test(
+	"no half written file is cleared while the database stands half restored, nor for a week after",
+	LIMIT,
+	async (t) => {
+		const { cutOff, env, night, wait, kite, partials } = await halfWritten(t);
+		const id = await kite.backUp();
+		await cutOff("inbound/a.eml", 9 * DAY);
+		await restoreHalfway(kite, id);
+		const { job } = await lib.readRestoreJob(kite.env.BUCKET);
+		const say = (patch) => env.BUCKET.put(RESTORE_JOB, JSON.stringify({ ...job, ...patch }));
+		await say({ status: "failed", needsRecovery: true, finishedAt: new Date(Date.now() - 30 * DAY).toISOString() });
+		assert.equal(await night(), 0);
+		await say({ status: "completed", needsRecovery: false, finishedAt: new Date().toISOString() });
+		assert.equal(await night(), 0);
+		assert.equal(partials().length, 1);
+		wait(7 * DAY);
+		assert.equal(await night(), 1);
+	},
+);
+
+test("a half written file is in no list, so in no backup and no size", LIMIT, async (t) => {
+	const { cutOff, open } = await halfWritten(t);
+	await open().put("inbound/whole.eml", "mail");
+	await cutOff("inbound/a.eml", 9 * DAY);
+	const { objects } = await open().list();
+	assert.deepEqual(
+		objects.map(({ key, size }) => [key, size]),
+		[["inbound/whole.eml", 4]],
+	);
 });

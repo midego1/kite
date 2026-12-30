@@ -290,9 +290,15 @@ test("the list stays and says so while the storage cannot be reached", async ({ 
 		const response = await route.fetch();
 		await route.fulfill({ response, json: { ...(await response.json()), storageUnreachable: true } });
 	});
-	await page.goto("/backups");
-	await expect(page.getByTestId("backups-storage-unreachable")).toContainText("cannot be reached right now", {
-		timeout: 60_000,
-	});
-	await expect(page.getByTitle("Restore this backup").first()).toBeVisible();
+	const id = "bak_e2e_storage_away";
+	insertFullBackups([{ id, daysAgo: "newest", objects: { count: 40, bytes: 2_000_000, failed: 0 } }]);
+	try {
+		await page.goto("/backups");
+		await expect(page.getByTestId("backups-storage-unreachable")).toContainText("cannot be reached right now", {
+			timeout: 60_000,
+		});
+		await expect(page.getByTitle("Restore this backup").first()).toBeVisible();
+	} finally {
+		removeBackupRows([id]);
+	}
 });

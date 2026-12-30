@@ -681,6 +681,9 @@ export function ComposeForm({
 				deleted = false;
 			}
 			if (!deleted) {
+				// The message stays, so its words are saved, or said to be unsaved, like any other's.
+				takeUp();
+				if (draftSnapshot && agentRevision === null) void save(draftSnapshot);
 				setDeletingDraft(false);
 				setToast({ type: "error", message: t("Could not delete draft") });
 				return;

@@ -314,6 +314,30 @@ test("a reply closed before a save that fails is said to be unsaved, and comes b
 	await context.close();
 });
 
+test("a reply that could not be deleted is still looked after when it is closed", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const message = await receivedMail();
+	const { context, page } = await openPage(browser);
+	await page.goto(`/inbox/${message.id}`);
+	await page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first().click();
+	const docked = dockedComposer(page);
+	await expect(docked.getByRole("button", { name: /^Remove .*noor@example\.org/ })).toBeVisible({ timeout: 60_000 });
+	// Neither saving nor deleting reaches the server.
+	await page.route(draftRoute, (route) =>
+		["PATCH", "POST", "DELETE"].includes(route.request().method())
+			? route.fulfill({ status: 503, json: { error: "Try later" } })
+			: route.fallback(),
+	);
+	await docked.getByRole("textbox", { name: "Message body" }).click();
+	await page.keyboard.type("Kept after all");
+	await docked.getByRole("button", { name: "Delete draft" }).click();
+	await expect(docked.getByRole("alert").filter({ hasText: NOT_SAVED })).toBeVisible({ timeout: 30_000 });
+	await docked.getByRole("button", { name: "Close composer" }).click();
+	const kept = page.getByRole("alert").filter({ hasText: "It is kept on this page only." });
+	await expect(kept).toBeVisible({ timeout: 30_000 });
+	await context.close();
+});
+
 test("new messages closed before their save fails are kept, each until it is opened or given up", async ({
 	browser,
 }) => {

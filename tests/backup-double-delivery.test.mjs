@@ -1,47 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { getPlatformProxy } from "wrangler";
+import { openD1, openSqlite } from "./support/backup-databases.mjs";
 import { lib, MINUTE, START } from "./support/backup-outage.mjs";
-import { root } from "./support/modules-bundle.mjs";
 
 /**
  * A queue delivers at least once, so the message that starts a backup can come twice, also at the same moment. Each
  * test holds the exports at the write of their file and lets them go in a fixed order. They run on the database class
  * of the Node server and on D1 as wrangler runs it locally (its own process, in memory, no account).
  */
-const migrations = join(root, "drizzle/migrations");
 const scratch = mkdtempSync(join(tmpdir(), "kite-backup-double-"));
-let platform;
-after(async () => {
-	await platform?.dispose();
-	rmSync(scratch, { recursive: true, force: true });
-});
-
-async function openD1() {
-	if (!platform) {
-		const configPath = join(scratch, "wrangler.json");
-		const d1 = { binding: "DB", database_name: "test", database_id: "test" };
-		writeFileSync(configPath, JSON.stringify({ name: "test", compatibility_date: "2026-01-01", d1_databases: [d1] }));
-		platform = await getPlatformProxy({ configPath, persist: false, envFiles: [], remoteBindings: false });
-		const files = readdirSync(migrations).filter((name) => name.endsWith(".sql"));
-		for (const name of files.sort()) {
-			const statements = readFileSync(join(migrations, name), "utf8").split("--> statement-breakpoint");
-			const { DB } = platform.env;
-			await DB.batch(statements.filter((sql) => sql.trim()).map((sql) => DB.prepare(sql)));
-		}
-	}
-	return platform.env.DB;
-}
-
-async function openSqlite(t) {
-	const db = new lib.SqliteDatabase(":memory:");
-	t.after(() => db.db.close());
-	await lib.applyMigrations(db, migrations);
-	return db;
-}
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const FILES = 3;
 /** A delivery that exports where it should not waits at its file for ever. */
@@ -296,7 +267,8 @@ for (const [runtime, open] of [
 		kite.exports[0].finish();
 		assert.equal(await slow, "ok");
 		assert.deepEqual(await kite.exported(), []);
-		assert.deepEqual(kite.queue, []);
+		await kite.work();
+		assert.deepEqual(await kite.exported(), []);
 	});
 
 	test(`the nightly trigger that fires twice at once makes one backup (${runtime})`, LIMIT, async (t) => {

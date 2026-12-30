@@ -32,7 +32,7 @@ async function copySample(env: CloudflareEnv, backup: Backup): Promise<MissingFi
 		for (let part = 1; part <= Math.min(parts, SEARCHED_PARTS) && !sample.length; part++)
 			sample = addToSample(
 				sample,
-				missingFilesOf(await readManifestPart(env, backup.objectsPrefix, part), !!mark.exact),
+				missingFilesOf(await readManifestPart(env, backup.objectsPrefix, part, mark.partNames), !!mark.exact),
 			);
 	} catch (error) {
 		// The counts are known without it; only the names stay out.

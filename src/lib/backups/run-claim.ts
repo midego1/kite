@@ -1,7 +1,8 @@
 import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { changed, seconds } from "./objects-store";
 import { backupRunMessage } from "./queue-utils";
-import { BACKUP_LEASE_MS, backupRunAction, MAX_BACKUP_WAITS } from "./utils";
+import { BACKUP_LEASE_MS, backupIdFromR2Key, backupRunAction, MAX_BACKUP_WAITS } from "./utils";
 
 const log = createLogger("backups");
 
@@ -18,8 +19,13 @@ type ClaimRow = { status: string; r2Key: string | null; startedAt: number | null
  * so two deliveries never export it both. One that finds it held comes back once the lease runs out, since the holder
  * may have died; null then, and when there is nothing left to do. It comes back `MAX_BACKUP_WAITS` times (`waits` so
  * far): an export that ends its worker every time must not be taken over for ever, so the check fails it at last.
+ * "exported" when the backup has its file already and only its status is wrong (`completeExportedBackup`).
  */
-export async function claimBackupRun(env: CloudflareEnv, backupId: string, waits: number): Promise<BackupRun | null> {
+export async function claimBackupRun(
+	env: CloudflareEnv,
+	backupId: string,
+	waits: number,
+): Promise<BackupRun | "exported" | null> {
 	const row = await env.DB.prepare(
 		"SELECT status, r2_key AS r2Key, started_at AS startedAt, created_at AS createdAt FROM backups WHERE id = ?",
 	)
@@ -31,6 +37,7 @@ export async function claimBackupRun(env: CloudflareEnv, backupId: string, waits
 	const heldSince = since === null ? null : since * 1000;
 	const action = backupRunAction({ status: row.status, r2Key: row.r2Key, since: heldSince }, now);
 	if (action === "done") return null;
+	if (action === "exported") return action;
 	if (action === "run") {
 		// Whole seconds, so one that follows a failure in the same second still gets a claim of its own.
 		const startedAt = Math.max(seconds(now), (row.startedAt ?? 0) + 1);
@@ -79,6 +86,52 @@ export async function completeBackupRun(
 		seconds(run.startedAt.getTime()),
 	);
 	return saved > 0;
+}
+
+type ExportedRow = {
+	status: string;
+	r2Key: string | null;
+	size: number | null;
+	startedAt: number | null;
+	createdAt: number;
+};
+
+/**
+ * Completes a failed or running backup that has its file: the row names a file only once it was written whole, and
+ * it noted its size. Its mail files are marked as in `completeBackupRun`, unless their copy got further than that:
+ * whoever wrote the wrong status took that mark away too. Answers when the backup started. Null, with nothing changed,
+ * when that file is not there, has another size or cannot be looked at, or the row says too little to tell.
+ */
+export async function completeExportedBackup(
+	env: CloudflareEnv,
+	backupId: string,
+	includeObjects: boolean,
+): Promise<Date | null> {
+	const row = await env.DB.prepare(
+		"SELECT status, r2_key AS r2Key, size, started_at AS startedAt, created_at AS createdAt FROM backups WHERE id = ?",
+	)
+		.bind(backupId)
+		.first<ExportedRow>();
+	const key = row?.r2Key;
+	if (!row || !key || !row.size || backupIdFromR2Key(key) !== backupId) return null;
+	const file = await foundOrGone(env, key, () => env.BUCKET.head(key));
+	if (file?.size !== row.size) {
+		log.warn("backup.exported_file_differs", { backupId, found: !!file });
+		return null;
+	}
+	const saved = await changed(
+		env,
+		`UPDATE backups SET status = 'completed', completed_at = coalesce(completed_at, ?), error = NULL
+		 ${includeObjects ? ", objects_status = coalesce(objects_status, 'pending')" : ""}
+		 WHERE id = ? AND status IN ('running', 'failed') AND r2_key = ? AND size = ?`,
+		seconds(Date.now()),
+		backupId,
+		key,
+		row.size,
+	);
+	if (!saved) return null;
+	log.info("backup.exported_completed", { backupId, status: row.status });
+	return new Date((row.startedAt ?? row.createdAt) * 1000);
 }
 
 /** Records that this run failed. A backup that finished, or that another delivery works on, stays as it is. */

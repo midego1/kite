@@ -30,6 +30,9 @@ await build({
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
+			export { InProcessQueue } from "./server/runtime/queue.ts";
+			export { whenAlone } from "./server/runtime/data-lock.ts";
+			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";

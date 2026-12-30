@@ -6,7 +6,17 @@ export type BackupObjectSource = "messages" | "attachments" | "bodies";
  * the step it is for, so a duplicate or late message for a step already done is ignored, and `leaseUntil` keeps
  * two deliveries of the same step from running at once.
  */
-type RunBase = { step: number; leaseUntil?: number };
+type RunBase = {
+	step: number;
+	leaseUntil?: number;
+	/** Names the delivery that holds the step, so no two of them ever save the same cursor. */
+	claim?: string;
+	/**
+	 * How often a step was taken over from a delivery that stopped. It holds only for its own step: an older release
+	 * keeps what it does not know in the cursor and only raises the step.
+	 */
+	takenOver?: { step: number; times: number };
+};
 
 /**
  * Why a file is not in a backup, or did not come back from one: `unreachable` (the storage was out of reach, so the
@@ -46,7 +56,16 @@ export type BackupObjectsMark = {
 	searchUnfinished?: true;
 	/** Where the search stopped, so that Retry goes on from there. */
 	search?: BackupObjectsSearch;
+	/**
+	 * A delivery that lost its step may still write one of the parts up to this number, so none of them is written in
+	 * its own place any more: each new version gets a name of its own (`partNames`).
+	 */
+	contested?: number;
+	/** The parts whose file is not the one their number gives, with what is added to its name. */
+	partNames?: PartNames;
 } & ContentTotals;
+
+export type PartNames = Record<string, string>;
 
 /** What is known of the content of copies; absent for none, and in what an older release wrote. */
 type ContentTotals = {
@@ -161,6 +180,8 @@ export type BackupObjectsRestoreRun = RunBase & {
 	run: "restore";
 	/** The manifest part to restore next. */
 	part: number;
+	/** How many files of that part are done, after a delivery that took the step over and did only some of them. */
+	within?: { part: number; done: number };
 	restored: number;
 	present: number;
 	failed: number;

@@ -7,23 +7,29 @@ import { newId } from "@/lib/ids";
 import { getStorage } from "@/lib/storage";
 import { isActiveStoreAway } from "@/lib/storage/config-utils";
 import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
-import { changed, seconds } from "./objects-store";
-import { queueBackupObjectsDelete, startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
+import { changed, endInterruptedRun, seconds } from "./objects-store";
+import { removeBackup } from "./backup-delete";
+import { startPendingBackupObjectsCopies, stopTryingAgain } from "./objects";
 import type { BackupObjectsRestoreResult, BackupObjectsView } from "./objects-types";
 import {
 	backupCompleteness,
 	copyMark,
-	endSearch,
 	isListUnfinished,
 	isObjectsRunActive,
 	isStaleObjectsRun,
 	isTryingAgain,
 	parseObjectsRun,
-	restoreResult,
 	STALE_OBJECTS_ERROR,
 } from "./objects-utils";
 import type { BackupScheduleType, BackupTableGroupId } from "./types";
-import { BACKUP_SETTINGS_ID, STALE_BACKUP_ERROR, getUtcDayBounds, isBackupDue, isStaleBackup } from "./utils";
+import {
+	BACKUP_SETTINGS_ID,
+	GIVEN_UP_BACKUP_ERROR,
+	STALE_BACKUP_ERROR,
+	getUtcDayBounds,
+	isBackupDue,
+	isStaleBackup,
+} from "./utils";
 import { parseExcludedBackupTableGroups } from "./table-groups";
 import type { BackupHealth } from "./health-types";
 import { summarizeBackupHealth } from "./health-utils";
@@ -117,12 +123,7 @@ export async function failStaleBackups(env: CloudflareEnv, now = new Date()): Pr
 	return failed + (await failStaleObjectRuns(env, now)) + (await startPendingBackupObjectsCopies(env, now));
 }
 
-/**
- * The same for copies and restores of a full backup's mail objects. An interrupted copy is failed (its database
- * backup stays usable, and Retry resumes it from its saved position); an interrupted restore goes back to completed
- * with what it did so far, so it can be started again. A copy that only waited to try some files again did look at
- * every file, so it is completed without them.
- */
+/** The same for copies and restores of a full backup's mail objects. */
 async function failStaleObjectRuns(env: CloudflareEnv, now: Date): Promise<number> {
 	let running;
 	try {
@@ -141,28 +142,7 @@ async function failStaleObjectRuns(env: CloudflareEnv, now: Date): Promise<numbe
 		throw error;
 	}
 	const stale = running.filter((backup) => isStaleObjectsRun(backup, now));
-	for (const backup of stale) {
-		const run = parseObjectsRun(backup.objectsCursor);
-		const result = run?.run === "restore" ? restoreResult(run, now, true) : null;
-		const failed = backup.objectsStatus === "copying" && !isTryingAgain(backup);
-		const cursor = backup.objectsCursor;
-		const ended = run?.run === "copy" && run.search ? endSearch(run) : null;
-		await env.DB.prepare(
-			`UPDATE backups SET objects_status = ?, error = coalesce(?, error), objects_restore = coalesce(?, objects_restore),
-			 objects_updated_at = ?, objects_cursor = ? WHERE id = ? AND objects_status = ? AND coalesce(objects_cursor, '') = ?`,
-		)
-			.bind(
-				failed ? "failed" : "completed",
-				failed ? STALE_OBJECTS_ERROR : null,
-				result ? JSON.stringify(result) : null,
-				Math.floor(now.getTime() / 1000),
-				ended ? JSON.stringify(ended) : cursor,
-				backup.id,
-				backup.objectsStatus,
-				cursor ?? "",
-			)
-			.run();
-	}
+	for (const backup of stale) await endInterruptedRun(env, backup, now, STALE_OBJECTS_ERROR);
 	return stale.length;
 }
 
@@ -190,15 +170,18 @@ export async function createScheduledBackupIfDue(env: CloudflareEnv, now: Date):
 	const { start, end } = getUtcDayBounds(now);
 	const id = newId("bak");
 	// One statement asks and writes, so a trigger that fires twice at once makes one backup. The columns as in
-	// `createBackupRecord`.
+	// `createBackupRecord`. One that was given up after three interruptions counts too: on Node a restart in the same hour
+	// asks again, and an export that ends the process each time must not begin again from nothing.
 	const created = await changed(
 		env,
 		`INSERT INTO backups (id, status, \`trigger\`, created_at)
 		 SELECT ?, 'queued', 'scheduled', ? WHERE NOT EXISTS (
-			SELECT 1 FROM backups WHERE \`trigger\` = 'scheduled' AND status IN ('queued', 'running', 'completed')
+			SELECT 1 FROM backups WHERE \`trigger\` = 'scheduled'
+			 AND (status IN ('queued', 'running', 'completed') OR (status = 'failed' AND error = ?))
 			 AND created_at >= ? AND created_at < ?)`,
 		id,
 		seconds(Date.now()),
+		GIVEN_UP_BACKUP_ERROR,
 		seconds(start),
 		seconds(end),
 	);
@@ -257,9 +240,7 @@ export async function deleteBackup(env: CloudflareEnv, id: string): Promise<bool
 	}
 	if (isObjectsRunActive(backup) && !isStaleObjectsRun(backup, new Date()))
 		throw new BackupBusyError("Wait until the mail files of this backup are copied or restored");
-	if (backup.r2Key) await env.BUCKET.delete(backup.r2Key);
-	await db.delete(backups).where(eq(backups.id, id));
-	await queueBackupObjectsDelete(env, backup.objectsPrefix);
+	await removeBackup(env, backup);
 	return true;
 }
 

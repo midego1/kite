@@ -226,9 +226,20 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
 - **Updates.** Pull the new image and recreate the container; migrations run
   at start.
 - **Logs.** `docker compose logs -f kite`.
-- **Queues.** Jobs are held in memory. Inbound mail is written to the volume
-  before it is queued, so a restart never loses a message; at worst one
-  stays unparsed until it is re-imported.
+- **Queues.** Jobs are kept in the database on the volume until they are done,
+  so a restart loses none: one that was running starts again.
+- **Restarts.** A backup whose export a restart cut off starts again as soon as
+  Kite is up, the nightly one too; after three interruptions it is marked
+  failed. Kite is made to run as one process per data directory. To be sure
+  that no other one is still making that backup, it holds a lock on
+  `/data/process.lock` for as long as it runs. If a second one does start, or
+  the old one is not gone yet during an update, a backup you started yourself
+  waits 15 minutes and then starts again. A nightly one does not: it is marked
+  failed after 30 minutes. A nightly backup that was interrupted three times is
+  not made again that night; the next one comes at its next time. One that was
+  marked failed after 30 minutes is made again if Kite starts once more before
+  03:00 UTC, else at its next time.
+  The lock file holds nothing and can stay out of your own copies of the volume.
 
 ## Email assistant and MCP
 

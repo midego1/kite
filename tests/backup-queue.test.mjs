@@ -81,6 +81,6 @@ test("a delivery exports a waiting, failed or abandoned backup, and leaves a hel
 	assert.equal(action("running"), "run", "one without a time is held by nobody");
 	assert.equal(action("completed", 1000), "done");
 	for (const status of ["failed", "running"])
-		assert.equal(action(status, 86_400_000, "backups/x.json"), "done", status);
+		assert.equal(action(status, 86_400_000, "backups/x.json"), "exported", status);
 	assert.ok(BACKUP_LEASE_MS < STALE_BACKUP_AFTER_MS, "a waiting message takes over before the check gives up");
 });

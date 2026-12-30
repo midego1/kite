@@ -1,5 +1,4 @@
-import { readRestoreJob } from "@/lib/backups/restore-job-store";
-import { isActiveRestore } from "@/lib/backups/restore-job-utils";
+import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
 import { messageIdFromHtmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import {
@@ -104,15 +103,6 @@ async function namedKeys(env: CloudflareEnv, keys: string[]): Promise<Set<string
 			: [],
 	];
 	return new Set(found.flat());
-}
-
-/**
- * Whether the rows cannot be trusted to say what is in use: a restore empties the tables before it fills them again,
- * and one that stopped half way leaves them so until it is recovered.
- */
-async function restoreIsUnderWay(env: CloudflareEnv): Promise<boolean> {
-	const stored = await readRestoreJob(env.BUCKET);
-	return !!stored && (isActiveRestore(stored.job) || stored.job.needsRecovery);
 }
 
 type Round = { left: LeftBehind; lost: LeftBehind; error?: unknown };

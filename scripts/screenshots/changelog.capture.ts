@@ -43,7 +43,7 @@ import {
 	THAI_MAIL_TRANSLATED,
 	THREAD,
 } from "./demo-data";
-import { mockBackupsDuringRestore, seedBackupDemo, seedFoundCopiesDemo } from "./backup-demo-data";
+import { mockBackupsDuringRestore, mockRestoreHealth, seedBackupDemo, seedFoundCopiesDemo } from "./backup-demo-data";
 import { mockConnectedAccountAuthRecheck, mockForYou, mockForYouPreview } from "./demo-mocks";
 import { sampleMessage, startFakeImap } from "../../tests/support/fake-imap.mjs";
 import { startFakeGoogleOAuth } from "../../tests/support/fake-google-oauth.mjs";
@@ -692,6 +692,19 @@ const SHOTS: Shot[] = [
 			await expect(page.getByText("this backup starts.", { exact: false })).toBeVisible();
 			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
 			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
+			return page;
+		},
+	},
+	{
+		// Admin → Backups: while the database is restored, the page says that arriving mail is kept.
+		name: "2026-12-30-mail-waits-for-restore-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await mockRestoreHealth(page, "running");
+			await page.goto("/backups?inbox=classic");
+			await expect(page.getByTestId("restore-running")).toContainText("Mail that arrives meanwhile");
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
 			return page;
 		},
 	},

@@ -264,11 +264,19 @@ test("a Resend notice during a restore is checked and its mail fetched after it"
 		};
 		return lib.resendRoute.POST(new Request("https://kite.test/api/inbound/resend", { method: "POST", body, headers }));
 	};
+	const unsigned = () =>
+		lib.resendRoute.POST(new Request("https://kite.test/api/inbound/resend", { method: "POST", body: "{}" }));
+	await kite.run("UPDATE app_settings SET resend_webhook_secret = NULL");
+	assert.equal((await unsigned()).status, 503, "not set up here");
+	await kite.run("UPDATE app_settings SET resend_webhook_secret = ?", `whsec_${secret}`);
+	assert.equal((await unsigned()).status, 401);
 	const forged = Buffer.from("made up").toString("base64");
 	assert.equal((await notify(forged)).status, 401);
 	await restoreUntil(kite, id, async () => !(await kite.DB.prepare("SELECT 1 FROM users").first()));
 	assert.equal((await notify(secret)).status, 200);
 	assert.equal((await notify(forged)).status, 200);
+	assert.equal((await unsigned()).status, 401);
+	assert.equal(kite.queue.filter(isMail).length, 2);
 	// Longer than a signature is good for.
 	const [hook, forgery] = kite.queue.filter(isMail);
 	kite.queue.splice(0, kite.queue.length, ...kite.queue.filter((message) => !isMail(message)));

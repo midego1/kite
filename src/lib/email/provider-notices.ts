@@ -35,6 +35,9 @@ export async function receiveProviderNotice(env: CloudflareEnv, notice: Provider
 			throw failure;
 		}
 	}
+	// Without a signature it can never be proven, so it is not worth a place in the queue.
+	if (notice.provider === "resend" && Object.values(notice.signature).some((part) => !part))
+		return { status: 401, body: { error: "Invalid signature" } };
 	const held: ProviderNotice = { ...notice, heldSince: since };
 	if (inboundQueuePayloadTooLarge(held))
 		return { status: 503, body: { error: INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON } };

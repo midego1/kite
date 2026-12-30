@@ -26,8 +26,6 @@ export async function POST(request: Request) {
 			return NextResponse.json({ error: "Body too large" }, { status: 413 });
 		throw error;
 	}
-	if (!signature.id || !signature.timestamp || !signature.signature)
-		return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
 	const notice = {
 		kind: "inbound.provider_notice",
 		provider: "resend",

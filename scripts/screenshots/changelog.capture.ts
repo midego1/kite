@@ -43,7 +43,7 @@ import {
 	THAI_MAIL_TRANSLATED,
 	THREAD,
 } from "./demo-data";
-import { seedBackupDemo, seedFoundCopiesDemo } from "./backup-demo-data";
+import { mockBackupsDuringRestore, seedBackupDemo, seedFoundCopiesDemo } from "./backup-demo-data";
 import { mockConnectedAccountAuthRecheck, mockForYou, mockForYouPreview } from "./demo-mocks";
 import { sampleMessage, startFakeImap } from "../../tests/support/fake-imap.mjs";
 import { startFakeGoogleOAuth } from "../../tests/support/fake-google-oauth.mjs";
@@ -675,6 +675,21 @@ const SHOTS: Shot[] = [
 			await expect(
 				page.getByText("Retry copying does not always help. If a file keeps failing, make a new backup.").first(),
 			).toBeVisible();
+			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
+			return page;
+		},
+	},
+	{
+		// Admin → Backups: backups and copies of mail files that wait while the database is restored.
+		name: "2026-12-30-backup-waits-for-restore-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: async (page) => {
+			await mockBackupsDuringRestore(page);
+			await page.goto("/backups?inbox=classic");
+			const heading = page.getByRole("heading", { name: "Backup history" });
+			await expect(page.getByText("this backup starts.", { exact: false })).toBeVisible();
 			await expect(page.locator("[data-startup-status]")).toHaveCount(0);
 			await heading.evaluate((node) => node.scrollIntoView({ block: "start" }));
 			return page;

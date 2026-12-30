@@ -30,7 +30,7 @@ async function arrive(kite, id, to = "alex@example.com") {
 	const refused = [];
 	const input = { from: "sam@outside.test", to, raw: mime(id, to), headers: { "message-id": `<${id}@outside.test>` } };
 	const result = await lib.intakeIncomingMail(kite.env, input, { reject: (reason) => refused.push(reason) });
-	return { refused, key: result.rawR2Key };
+	return { refused, original: result.rawR2Key };
 }
 const stored = async (kite, id) =>
 	(await kite.DB.prepare("SELECT * FROM messages WHERE provider_message_id LIKE ?").bind(`%${id}@outside.test%`).all())
@@ -73,12 +73,12 @@ for (const [runtime, open] of [
 					const id = await kite.backUp();
 					await (there ? restoreUntil(kite, id, () => there(kite)) : restoreHalfway(kite, id));
 					const cameIn = nowSeconds();
-					const { refused, key } = await arrive(kite, "during");
+					const { refused, original } = await arrive(kite, "during");
 					assert.deepEqual(refused, []);
 					// Its first look finds the restore running.
 					const at = kite.queue.findIndex(isMail);
 					await kite.deliver(kite.queue.splice(at, 1)[0].body);
-					assert.ok(await kite.files.get(key), "the original is gone");
+					assert.ok(await kite.files.get(original), "the original is gone");
 					if (fails) await spoil(kite, id);
 					await kite.work({ end: Date.now() + 2 * HOUR });
 					assert.equal((await jobOf(kite)).status, fails ? "rolled_back" : "completed");
@@ -156,12 +156,12 @@ for (const [runtime, open] of [
 		const kite = await small(t);
 		const id = await kite.backUp();
 		const before = await arrive(kite, "nobody", "nobody@example.com");
-		assert.deepEqual([before.refused.length, before.key], [1, undefined]);
+		assert.deepEqual([before.refused.length, before.original], [1, undefined]);
 		await restoreHalfway(kite, id);
-		const { refused, key } = await arrive(kite, "nobody", "nobody@example.com");
+		const { refused, original } = await arrive(kite, "nobody", "nobody@example.com");
 		assert.deepEqual(refused, []);
 		await kite.work({ end: Date.now() + 2 * HOUR });
-		assert.equal(await kite.files.get(key), null, "nobody gets it, so nothing keeps it");
+		assert.equal(await kite.files.get(original), null, "nobody gets it, so nothing keeps it");
 		kite.wait(MINUTE);
 		assert.equal((await arrive(kite, "nobody", "nobody@example.com")).refused.length, 1);
 	});

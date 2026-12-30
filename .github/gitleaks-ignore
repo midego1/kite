@@ -19,3 +19,5 @@ c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtua
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:55
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:76
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:84
+# The storage key of an invented test message (`key: result.rawR2Key`), no credential; later commits name it otherwise.
+28fc2c81679493e6e292a7c080e415cf54b00614:tests/mail-during-restore.test.mjs:generic-api-key:33

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { fetchOriginalMessage, sayFormattingIsGone } from "@/components/message-actions/original-message";
 import { buildForwardHtml, buildReplyQuoteHtml } from "@/components/message-actions/utils";
 import type { Message } from "@/hooks/types";
@@ -37,6 +37,11 @@ export function useTextOnlyQuote({
 }) {
 	const [asking, setAsking] = useState(false);
 	const mark = readTextOnlyQuote(quotedHtml);
+	// A file can be removed while the message is on its way, so the answer goes through the filter of that moment.
+	const filter = useRef(withoutRemovedFiles);
+	useEffect(() => {
+		filter.current = withoutRemovedFiles;
+	});
 
 	async function retry() {
 		if (!mark || asking) return;
@@ -50,7 +55,7 @@ export function useTextOnlyQuote({
 		setQuotedHtml((current) => {
 			// Sent, deleted or replaced by another draft while the answer was on its way.
 			if (!current || readTextOnlyQuote(current)?.messageId !== mark.messageId) return current;
-			return whole === null ? withoutTextOnlyMark(current) : withoutRemovedFiles(whole);
+			return whole === null ? withoutTextOnlyMark(current) : filter.current(whole);
 		});
 	}
 

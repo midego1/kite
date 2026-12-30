@@ -19,13 +19,14 @@ for (const key of ["document", "HTMLElement", "Element", "Node", "Event", "local
 	globalThis[key] = dom.window[key];
 globalThis.window = dom.window;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// Without a source map: it bundles a wide part of the composer, whose gated files have tests of their own (see
+// `bundleModules`).
 await build({
 	stdin: {
 		contents: `
 			export { createForwardDraft, createReplyDraft } from "./src/components/message-actions/utils.ts";
 			export { useTextOnlyQuote } from "./src/components/compose/use-text-only-quote.ts";
 			export { readTextOnlyQuote, withoutTextOnlyMark } from "./src/components/compose/text-only-quote-utils.ts";
-			export { withoutGonePictures } from "./src/components/compose/composer-picture-utils.ts";
 			export { joinQuotedHtml, splitStoredDraftHtml } from "./src/components/compose/rich-text-utils.ts";
 			export { composeTitle } from "./src/components/compose/compose-header.tsx";
 			export { keptConversation } from "./src/components/messages/reader-thread-copy-utils.ts";
@@ -164,11 +165,12 @@ async function notice(t, kind) {
 	const now = {};
 	function Harness() {
 		const [quotedHtml, setQuotedHtml] = useState(stored);
-		Object.assign(now, { quotedHtml, setQuotedHtml });
+		const [removed, setRemoved] = useState(false);
+		Object.assign(now, { quotedHtml, setQuotedHtml, setRemoved });
 		now.quote = composer.useTextOnlyQuote({
 			quotedHtml,
 			setQuotedHtml,
-			withoutRemovedFiles: (html) => composer.withoutGonePictures(html, null, new Set()),
+			withoutRemovedFiles: (html) => (removed ? html.replace(/<img[^>]*>/, "") : html),
 			report: (report) => reports.push(report.message),
 		});
 		return null;
@@ -202,6 +204,17 @@ test("Try again when the HTML turns out to be gone keeps the text and stops aski
 	assert.equal(now.quote.message, null);
 	assert.match(now.quotedHtml, /the plan follows/);
 	assert.match(state.said.join(), /no longer stored/);
+});
+
+test("a picture whose file is removed while Try again waits does not come back with the quote", async (t) => {
+	const { state, now } = await notice(t, "forward");
+	let answer;
+	state.answer = () => new Promise((resolve) => (answer = resolve));
+	await act(async () => now.quote.retry());
+	await act(async () => now.setRemoved(true));
+	await act(async () => answer(whole()));
+	assert.match(now.quotedHtml, /<b>Sam<\/b>/);
+	assert.doesNotMatch(now.quotedHtml, /cid:plan@x/);
 });
 
 test("an answer that comes after the quote was sent or replaced changes nothing", async (t) => {

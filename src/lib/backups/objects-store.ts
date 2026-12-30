@@ -11,6 +11,7 @@ import type { Digest } from "@/lib/storage/copy-digest";
 import { copyObject, CopyMismatchError, locationAwareSources } from "@/lib/storage/migration";
 import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { withoutProgress } from "@/lib/storage/progress";
 import type { ObjectStore } from "@/lib/storage/types";
 import type { FoundObject } from "./objects-check";
 import { databaseState } from "./restore-job-store";
@@ -29,6 +30,7 @@ import {
 	backupObjectsManifestKey,
 	backupObjectsManifestPartKey,
 	endSearch,
+	heldUntil,
 	isTryingAgain,
 	isStuckStep,
 	leftBehind,
@@ -41,6 +43,7 @@ import {
 	takenOver,
 	takeovers,
 } from "./objects-utils";
+import { holdStep, signOfLife, StepLetGoError } from "./objects-watch";
 
 /** What copying, restoring and deleting a full backup's mail files share: the row's steps, the stores, the manifest. */
 
@@ -124,10 +127,10 @@ export async function claimStep<T extends BackupObjectsRun>(
 	if (backup.objectsStatus !== expected.status) return null;
 	const run = parseObjectsRun(backup.objectsCursor);
 	const now = Date.now();
-	const action = objectsStepAction(run, expected.run, message.step, now);
+	const action = objectsStepAction(run, expected.run, message.step, now, backup.objectsUpdatedAt);
 	if (action === "done") return null;
 	if (action === "leased") {
-		await enqueue(env, message, Math.max(30, seconds(run!.leaseUntil! - now) + 5));
+		await enqueue(env, message, Math.max(30, seconds(heldUntil(run!, backup.objectsUpdatedAt) - now) + 5));
 		return null;
 	}
 	// Every delivery that gets anywhere frees the step when it saves, so this one stopped, or is very slow.
@@ -152,7 +155,9 @@ export async function claimStep<T extends BackupObjectsRun>(
 		expected.status,
 		backup.objectsCursor,
 	);
-	return taken ? claimed : null;
+	if (!taken) return null;
+	holdStep(backup.id, claimed.claim!);
+	return claimed;
 }
 
 /** The first of `stores` that has `key`. One that fails is passed over, unless no other has it: then its error counts. */
@@ -232,7 +237,8 @@ export async function copyVerified(
 		if (!(error instanceof CopyMismatchError)) throw error;
 		const { etag, unread } = error;
 		if (unread && !removeUnread) throw new RefusedCopyError(false);
-		throw new RefusedCopyError(await removeRefused(target, targetKey, etag), unread ? undefined : etag);
+		const removed = await withoutProgress(() => removeRefused(target, targetKey, etag));
+		throw new RefusedCopyError(removed, unread ? undefined : etag);
 	}
 }
 
@@ -256,6 +262,7 @@ export async function putManifestFile(
 		if (!neverWritten && isActiveStoreAway(storage.config, "backups")) throw new StorageOutOfReachError();
 		const { bucket } = storage.storeForKey(key);
 		await bucket.put(key, JSON.stringify(value), { httpMetadata: { contentType: "application/json" } });
+		signOfLife();
 	} catch (cause) {
 		throw new ManifestWriteError("The list of copied files could not be written", { cause });
 	}
@@ -263,6 +270,9 @@ export async function putManifestFile(
 
 /** Another delivery took the step over, or the backup is gone: nothing this one does may count any more. */
 export class ClaimLostError extends Error {}
+
+/** The next delivery has the step, or gets it: this one saves nothing of it. */
+export const isStepLost = (error: unknown) => error instanceof ClaimLostError || error instanceof StepLetGoError;
 
 /** Throws unless the step is still this delivery's. */
 export async function assertClaim(env: CloudflareEnv, backupId: string, run: BackupObjectsCopyRun): Promise<void> {
@@ -312,6 +322,7 @@ async function readJson(env: CloudflareEnv, key: string): Promise<unknown> {
 	const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
 	if (!object) return null;
 	const text = await object.text();
+	signOfLife();
 	try {
 		return JSON.parse(text);
 	} catch {

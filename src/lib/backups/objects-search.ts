@@ -16,6 +16,7 @@ import {
 	OBJECTS_BATCH_SIZE,
 } from "./objects-utils";
 import { putManifestPart, readManifestPart, type HeldCopy } from "./objects-store";
+import { signOfLife } from "./objects-watch";
 
 const log = createLogger("backups");
 
@@ -71,6 +72,7 @@ async function listStep(
 			const store = storage.store(left[0]!);
 			if (!store?.bucket.list) throw new StorageOutOfReachError();
 			const page = await nextPage(store.bucket, folder, after, cursor);
+			signOfLife();
 			cursor = undefined;
 			const files = page.objects.map((object) => object.key.slice(folder.length)).filter(isRestorableKey);
 			const named = files.length ? await namedInDatabase(env, files) : new Set<string>();

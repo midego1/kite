@@ -224,7 +224,7 @@ test("only uploads of its own are touched: no link, no strange name, nothing out
 });
 
 test("an upload that cannot be read does not hold up the others", LIMIT, async (t) => {
-	const { upload, clearTwice, left } = await server(t);
+	const { upload, clear, clearTwice, left, wait } = await server(t);
 	const closed = await upload("backups/closed.json", 9 * DAY);
 	await upload("backups/open.json", 9 * DAY);
 	const { readdir } = fsPromises;
@@ -236,6 +236,15 @@ test("an upload that cannot be read does not hold up the others", LIMIT, async (
 	t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
 	assert.equal(await clearTwice(), 1);
 	assert.deepEqual(left(), [closed.uploadId]);
+	// It is said once a day, not at every look.
+	const warn = t.mock.method(console, "warn", () => {});
+	const said = () =>
+		warn.mock.calls.filter(({ arguments: [line] }) => String(line).includes("upload_unreadable")).length;
+	for (let looks = 0; looks < 24 * 12; looks++) {
+		wait(5 * MINUTE);
+		await clear();
+	}
+	assert.equal(said(), 1);
 });
 
 test("a folder that is a link itself is left alone", LIMIT, async (t) => {

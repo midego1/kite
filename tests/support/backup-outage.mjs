@@ -36,6 +36,9 @@ await build({
 			export { whenAlone } from "./server/runtime/data-lock.ts";
 			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";
 			export { withStorage } from "./src/lib/storage/router.ts";
+			export { withProgress } from "./src/lib/storage/progress.ts";
+			export { copyObject } from "./src/lib/storage/migration.ts";
+			export { S3Bucket } from "./src/lib/storage/s3-bucket.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
 			export { startSafetyRecovery, startStoredRestore, startUploadedRestore } from "./src/lib/backups/restore.ts";

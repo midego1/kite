@@ -94,6 +94,19 @@ export function backupObjectCopyKey(prefix: string, key: string): string {
 	return `${prefix}files/${key}`;
 }
 
+/**
+ * A small file that shows whether the backup's folder can be written. It is outside `files/`, so no list, count or
+ * restore meets it, and it goes with the folder when the backup is deleted.
+ */
+export function backupTestKey(prefix: string): string {
+	return `${prefix}healthcheck`;
+}
+
+/**
+ * The same for mail that is put back. Not in a folder of mail: whoever lists one takes each file in it for mail.
+ */
+export const RESTORE_TEST_KEY = "healthcheck/kite-backup-restore";
+
 export function backupObjectsManifestKey(prefix: string): string {
 	return `${prefix}manifest.json`;
 }
@@ -209,8 +222,8 @@ export function addToSample(sample: MissingFile[] | undefined, more: MissingFile
  */
 export function nextAgain(run: BackupObjectsCopyRun, stuck: string[] = []): BackupObjectsAgain | null {
 	const tries = run.again?.tries ?? 0;
-	// `failed` counts those that are `kept` as well.
-	const open = run.failed > stuck.length || !!run.unchecked || (!isExactCopy(run) && run.missing > 0);
+	// `failed` counts those that are `kept` as well. A file in `stuck` is in one of the two.
+	const open = run.failed + (run.unchecked ?? 0) > stuck.length || (!isExactCopy(run) && run.missing > 0);
 	return open && tries < COPY_AGAIN_DELAYS_SECONDS.length ? startAgain(isExactCopy(run), tries + 1) : null;
 }
 
@@ -487,6 +500,12 @@ export function parseObjectsRun(value: string | null): BackupObjectsRun | null {
 	}
 }
 
+/** Until when a step is held: its lease counts from the last sign of life of the delivery that has it. */
+export function heldUntil(run: BackupObjectsRun, updatedAt: Date | null): number {
+	if (!run.leaseUntil) return 0;
+	return updatedAt ? Math.max(run.leaseUntil, updatedAt.getTime() + OBJECTS_LEASE_MS) : run.leaseUntil;
+}
+
 /**
  * What a delivery of `step` may do: run it, wait for the delivery holding it, or drop it because the step is done
  * (or the run was replaced by a retry or a restore).
@@ -496,9 +515,10 @@ export function objectsStepAction(
 	expected: BackupObjectsRun["run"],
 	step: number,
 	now: number,
+	updatedAt: Date | null = null,
 ): "run" | "leased" | "done" {
 	if (!run || run.run !== expected || run.step !== step) return "done";
-	return run.leaseUntil && run.leaseUntil > now ? "leased" : "run";
+	return heldUntil(run, updatedAt) > now ? "leased" : "run";
 }
 
 /**

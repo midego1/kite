@@ -21,20 +21,24 @@ export const mailKey = (index) => `inbound/${String(index).padStart(2, "0")}.eml
 const never = new Promise(() => {});
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function fixture(t, open, { mails = MAILS } = {}) {
+/** `runtime` "node" for what only a self-hosted server does; `clock` for one that `slow-line.mjs` puts forward. */
+export async function fixture(t, open, { mails = MAILS, runtime, clock = false } = {}) {
 	const DB = await open(t);
-	t.mock.timers.enable({ apis: ["Date"], now: START });
+	t.mock.timers.enable({ apis: clock ? ["Date", "setTimeout", "setInterval"] : ["Date"], now: START });
 	const files = new lib.FileBucket(mkdtempSync(join(scratch, "files-")));
 	const queue = [];
 	/** `on[method](key, value)`, awaited before the storage does what it is asked. */
 	const on = {};
+	/** `answer[method](result, key)`: what the storage gives instead. */
+	const answer = {};
 	const bucket = new Proxy(files, {
 		get(target, name) {
 			const value = Reflect.get(target, name);
 			if (typeof value !== "function") return value;
 			return async (...args) => {
 				await on[name]?.(...args);
-				return value.apply(target, args);
+				const result = await value.apply(target, args);
+				return (await answer[name]?.(result, ...args)) ?? result;
 			};
 		},
 	});
@@ -67,7 +71,13 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 			return typeof value === "function" ? value.bind(target) : value;
 		},
 	});
-	const env = lib.withStorage({ DB: database, BUCKET: bucket, OUTBOUND_QUEUE: { send }, INBOUND_QUEUE: { send } });
+	const env = lib.withStorage({
+		DB: database,
+		BUCKET: bucket,
+		OUTBOUND_QUEUE: { send },
+		INBOUND_QUEUE: { send },
+		KITE_RUNTIME: runtime,
+	});
 	lib.clearStorageConfigCache();
 	const run = (sql, ...params) =>
 		DB.prepare(sql)
@@ -102,8 +112,6 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 		"UPDATE backup_settings SET include_objects = 1, enabled = 1, schedule_type = 'daily', retention_enabled = 1, retention_days = 5",
 	);
 
-	/** `limits.step`: how long a step of a copy or restore may take, in real ms. */
-	const limits = {};
 	let die = null;
 	/** Stops the delivery that is running, for a hook to await. */
 	const dies = () => (die?.(), never);
@@ -125,7 +133,7 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 		if (body.kind === "backup.restore") return lib.processRestoreMessage(env, body);
 		if (body.kind === "mail.delete_objects") return lib.runDeleteObjectsMessage(env, body, { final: false });
 		if (body.kind === "mailbox.purge") return lib.processMailboxPurge(env, body);
-		return lib.processBackupObjectsMessage(env, body, limits.step);
+		return lib.processBackupObjectsMessage(env, body);
 	};
 	/** One delivery: "died" when a hook stopped it, else once it is over. */
 	const deliver = (body) => {
@@ -201,7 +209,8 @@ export async function fixture(t, open, { mails = MAILS } = {}) {
 			files,
 			queue,
 			on,
-			limits,
+			answer,
+			mails,
 			run,
 			dies,
 			deliver,

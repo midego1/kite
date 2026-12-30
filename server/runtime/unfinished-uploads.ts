@@ -16,6 +16,8 @@ const HOUR_MS = 60 * 60_000;
 const UNFINISHED_UPLOAD_MS = 7 * 24 * HOUR_MS;
 /** How long it has to look the same to this process, by a clock that nobody can set. */
 const SAME_FOR_MS = HOUR_MS;
+/** The maintenance looks every five minutes; a folder that stays unreadable is said once a day. */
+const SAY_AGAIN_MS = 24 * HOUR_MS;
 
 /** As `FileBucket` names them. Anything else in the folder is not its own, and is left alone. */
 const UPLOAD_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
@@ -28,6 +30,8 @@ const isGone = (error: unknown) => (error as NodeJS.ErrnoException).code === "EN
 /** The uploads in parts that `FileBucket` has under way, each a folder in `directory`, and which of them nobody ends. */
 export class UnfinishedUploads {
 	private readonly used = new Map<string, number>();
+	/** When it was last said of an upload that it cannot be read. */
+	private readonly said = new Map<string, number>();
 	private looks = new Map<string, { newest: number; since: number }>();
 
 	/** `elapsed` is a clock in ms that only runs on, so not the time of day. */
@@ -74,10 +78,12 @@ export class UnfinishedUploads {
 	async abandoned(now: Date): Promise<string[]> {
 		const looks: typeof this.looks = new Map();
 		const found: string[] = [];
-		for (const uploadId of await this.folders()) {
+		const folders = await this.folders();
+		for (const uploadId of this.said.keys()) if (!folders.includes(uploadId)) this.said.delete(uploadId);
+		for (const uploadId of folders) {
 			// One that ends meanwhile is gone, and one that cannot be read stays, without holding up the others.
 			const upload = await this.read(uploadId).catch((error: unknown) => {
-				if (!isGone(error)) logger.warn("storage.unfinished_upload_unreadable", { uploadId, error });
+				if (!isGone(error)) this.sayUnreadable(uploadId, error);
 				return null;
 			});
 			if (!upload || this.isUsed(uploadId) || now.getTime() - upload.newest < UNFINISHED_UPLOAD_MS) continue;
@@ -88,6 +94,13 @@ export class UnfinishedUploads {
 		}
 		this.looks = looks;
 		return found;
+	}
+
+	private sayUnreadable(uploadId: string, error: unknown) {
+		const before = this.said.get(uploadId);
+		if (before !== undefined && this.elapsed() - before < SAY_AGAIN_MS) return;
+		this.said.set(uploadId, this.elapsed());
+		logger.warn("storage.unfinished_upload_unreadable", { uploadId, error });
 	}
 
 	private async folders(): Promise<string[]> {

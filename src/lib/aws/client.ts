@@ -59,6 +59,8 @@ export type AwsRequest = {
 	region?: string;
 	/** Aborts the request (and reading its answer) after this many milliseconds; none by default. */
 	timeoutMs?: number;
+	/** Aborts it as well, whenever it says so. */
+	signal?: AbortSignal;
 	/** Statuses answered without throwing (a HEAD probe's 404). */
 	allowStatuses?: number[];
 	fetch?: typeof fetch;
@@ -129,11 +131,14 @@ export async function awsRequest(request: AwsRequest): Promise<Response> {
 	});
 	// A redirect is never followed: the signed request would go to a host nobody checked (the store endpoint guard
 	// only vets the configured one). A 3xx is not ok, so it throws like any other refusal.
+	const signals = [request.timeoutMs ? AbortSignal.timeout(request.timeoutMs) : undefined, request.signal].filter(
+		(signal) => signal !== undefined,
+	);
 	const init: RequestInit & { duplex?: "half" } = {
 		method,
 		headers,
 		redirect: "manual",
-		...(request.timeoutMs ? { signal: AbortSignal.timeout(request.timeoutMs) } : {}),
+		...(signals.length ? { signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] } : {}),
 		...body.init,
 	};
 	const response = await (request.fetch ?? fetch)(url, init);

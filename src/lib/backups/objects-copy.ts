@@ -27,6 +27,7 @@ import {
 	endSearch,
 	filterPart,
 	giveUpCopy,
+	heldUntil,
 	initialCopyRun,
 	isExactCopy,
 	isListUnfinished,
@@ -54,9 +55,9 @@ import {
 	BODY_KEY_COLUMN,
 	changed,
 	claimStep,
-	ClaimLostError,
 	endInterruptedRun,
 	enqueue,
+	isStepLost,
 	loadBackup,
 	ManifestDamagedError,
 	ManifestWriteError,
@@ -249,7 +250,7 @@ async function nextStepOrWait(
 	try {
 		return await nextStep(env, backup, run, ledger);
 	} catch (error) {
-		if (error instanceof ClaimLostError) return null;
+		if (isStepLost(error)) return null;
 		const waits = run.waits ?? 0;
 		log.warn("backup.objects_step_failed", { backupId: backup.id, waits, error });
 		const current =
@@ -463,7 +464,7 @@ export async function stopTryingAgain(env: CloudflareEnv, backupId: string): Pro
 	const backup = await loadBackup(env, backupId);
 	if (!backup || !isTryingAgain(backup)) return;
 	const run = parseObjectsRun(backup.objectsCursor) as BackupObjectsCopyRun;
-	if (run.leaseUntil && run.leaseUntil > Date.now()) return;
+	if (heldUntil(run, backup.objectsUpdatedAt) > Date.now()) return;
 	const stopped = { ...moveCopyRun(leftBehind(run), run.step + 1), again: undefined };
 	const next = run.search ? endSearch(stopped) : stopped;
 	await saveCopy(env, backup, backup.objectsCursor ?? "", next, "completed");

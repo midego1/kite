@@ -1,13 +1,15 @@
 import { createLogger } from "@/lib/logger.mjs";
 import { getStorage } from "@/lib/storage";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { withinTime } from "@/lib/storage/time-limit-utils";
 import type { ObjectStore, Storage } from "@/lib/storage/types";
-import { forBackup, isProven, judgeCopy, type FoundObject } from "./objects-check";
+import { forBackup, isProven, isProvenByHead, judgeCopy, type FoundObject } from "./objects-check";
 import type { BackupObjectsManifestPart, PartNames, RefusedCopies } from "./objects-types";
 import {
 	acceptCopy,
 	atOnce,
 	backupObjectCopyKey,
+	backupTestKey,
 	isRefusedCopy,
 	noteRefusal,
 	OBJECTS_BATCH_BYTES,
@@ -15,7 +17,7 @@ import {
 	refuseCopy,
 } from "./objects-utils";
 import { copyVerified, findObject, RefusedCopyError, type HeldCopy } from "./objects-store";
-import { giveUpFile, tryFile } from "./objects-stuck";
+import { ANSWER_WITHIN_MS, giveUpFile, tryFile, type Tried } from "./objects-stuck";
 
 /** Copying mail files into a backup's folder, one by one, and what becomes of a copy that is already there. */
 
@@ -149,15 +151,38 @@ function record(part: Required<BackupObjectsManifestPart>, key: string, held: He
 
 type HeldLedger = HeldCopy & { ledger: Ledger };
 
+/**
+ * What an earlier try left of a file that is to be given up, by its head alone: null when there is no copy, or one that
+ * does not count. It is `unchecked` unless the stores' checksums show that it is right.
+ */
+async function finishedCopy(
+	env: CloudflareEnv,
+	{ prefix, ledger }: HeldLedger,
+	key: string,
+	recorded: number | undefined,
+): Promise<Held | null> {
+	const copyKey = backupObjectCopyKey(prefix, key);
+	if (isRefusedCopy(ledger.refused, key, false)) return null;
+	const { bucket } = (await getStorage(env)).storeForKey(copyKey);
+	const copy = await withinTime(ANSWER_WITHIN_MS, () => bucket.head(copyKey));
+	if (!copy) return null;
+	const original = await withinTime(ANSWER_WITHIN_MS, () => findObject(env, key)).catch(() => null);
+	const size = original?.head.size ?? recorded;
+	if (size !== undefined && size !== copy.size) return null;
+	return { size: copy.size, unchecked: !isProvenByHead(copy, original?.head ?? null) };
+}
+
+type Doing = { copy: () => Promise<void>; finished: () => Promise<boolean> };
+
 /** Does one file, unless it was given up in this run or has to be now, because it stops every worker (`tryFile`). */
-async function doFile(env: CloudflareEnv, held: HeldLedger, key: string, copy: () => Promise<void>): Promise<boolean> {
+async function doFile(env: CloudflareEnv, held: HeldLedger, key: string, doing: Doing): Promise<Tried> {
 	const { prefix, ledger } = held;
-	if (ledger.stuck?.includes(key)) return false;
+	if (ledger.stuck?.includes(key)) return "givenUp";
+	const copyKey = backupObjectCopyKey(prefix, key);
 	const from = { key, folder: key.slice(0, key.indexOf("/") + 1) };
-	const to = (storage: Storage) => storage.storeForKey(backupObjectCopyKey(prefix, key));
-	const done = await tryFile(env, held, { key, from, to }, copy);
-	if (!done) ledger.stuck = giveUpFile(ledger.stuck, key);
-	return done;
+	const store = (storage: Storage) => storage.storeForKey(copyKey);
+	const to = { key: copyKey, testKey: backupTestKey(prefix), store };
+	return tryFile(env, held, { key, from, to, finished: doing.finished }, doing.copy);
 }
 
 /** Leaves out the kinds that name no file and that older releases do not know. */
@@ -203,18 +228,27 @@ export async function copyBatch(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const lost = found.has(key) ? part.kept : part.failed;
-		const done = await doFile(env, held, key, async () => {
+		const copy = async () => {
 			try {
-				const copy = await copyFile(env, prefix, key, ledger, sizes?.get(key));
-				record(part, key, copy, found.has(key));
-				bytes += copy?.size ?? 0;
+				const copied = await copyFile(env, prefix, key, ledger, sizes?.get(key));
+				record(part, key, copied, found.has(key));
+				bytes += copied?.size ?? 0;
 			} catch (error) {
 				lost.push(key);
 				if (!(error instanceof StorageOutOfReachError)) log.warn("backup.object_copy_failed", { prefix, error });
 				else if (!found.has(key)) part.unreachable.push(key);
 			}
-		});
-		if (!done) lost.push(key);
+		};
+		const finished = async () => {
+			const left = await finishedCopy(env, held, key, sizes?.get(key));
+			if (left) record(part, key, left, found.has(key));
+			return !!left;
+		};
+		const tried = await doFile(env, held, key, { copy, finished });
+		if (tried === "givenUp") lost.push(key);
+		// This run leaves it as it is now; the next one, or Retry, looks at it again.
+		if (tried !== "done" && [...lost, ...part.unchecked].includes(key) && !ledger.stuck?.includes(key))
+			ledger.stuck = giveUpFile(ledger.stuck, key);
 	}
 	if (part.unreachable.length) log.warn("backup.objects_unreachable", { prefix, count: part.unreachable.length });
 	return {

@@ -57,6 +57,14 @@ function sameByEtag(one: R2Object, other: R2Object): boolean {
 	return !!md5 && md5 === contentMd5(other) && [one, other].every((head) => head.etag.toLowerCase() === md5);
 }
 
+/** Whether what the stores tell of a copy shows that it is right, without reading a byte. */
+export function isProvenByHead(copy: R2Object, original: R2Object | null): boolean {
+	const md5 = contentMd5(copy);
+	return (
+		!!md5 && (md5 === statedMd5(copy) || (!!original && [contentMd5(original), statedMd5(original)].includes(md5)))
+	);
+}
+
 /**
  * `same`: the bytes of the original. `changed`: what the original held when it was copied, and it holds something else
  * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unknown`: anything else, also when

@@ -492,9 +492,9 @@ test("a duplicate or late delivery never runs a step twice, and a held step come
 	assert.equal(queue.length, 1);
 	assert.ok(sent.at(-1).options.delaySeconds >= 30);
 
-	// Once the lease ran out the step is taken over and the copy finishes.
+	// Once the lease ran out, which counts from the last sign of life, the step is taken over and the copy finishes.
 	db.db
-		.prepare("UPDATE backups SET objects_cursor = ? WHERE id = 'bak_dup'")
+		.prepare("UPDATE backups SET objects_cursor = ?, objects_updated_at = 1 WHERE id = 'bak_dup'")
 		.run(JSON.stringify({ ...run, leaseUntil: 1 }));
 	await drain();
 	assert.equal(backupRow(db, "bak_dup").objects_status, "completed");

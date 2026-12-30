@@ -35,6 +35,7 @@ import { objectClassOf } from "./object-classes-utils";
 import { dropStaleLocationUnderLease, lookupObjectLocation, markOrphanCandidate } from "./object-locations";
 import { purgeOldCopy } from "./migration-purge";
 import { ATTACHMENT_OBJECT_ROWS_SQL } from "@/lib/email/attachment-storage-utils";
+import { watchBody, withoutProgress } from "./progress";
 import type { ObjectStore, RoutableClass, Storage } from "./types";
 
 const log = createLogger("storage");
@@ -201,7 +202,7 @@ export async function copyObject(
 				parts.push(
 					await upload.uploadPart(
 						part.partNumber,
-						sized(range.body, part.length, target),
+						sized(watchBody(range.body), part.length, target),
 						lengthOption(target, part.length),
 					),
 				);
@@ -211,14 +212,14 @@ export async function copyObject(
 			}
 			await upload.complete(parts);
 		} catch (error) {
-			await upload.abort().catch(() => undefined);
+			await withoutProgress(() => upload.abort()).catch(() => undefined);
 			throw error;
 		}
 		return head.size;
 	}
 	const object = await source.bucket.get(key);
 	if (!object) return null;
-	const hashed = digestBody(object.body);
+	const hashed = digestBody(watchBody(object.body));
 	const body = object.size === 0 ? new Uint8Array(0) : sized(hashed.body, object.size, target);
 	const written = await target.bucket.put(targetKey, body, { ...metadata, ...lengthOption(target, object.size) });
 	const sent = hashed.digest();

@@ -26,7 +26,7 @@ export type MessageActionsProps = {
 	/** Recipient and threading headers of the message being acted on. */
 	message?: ReplyableMessage;
 	/** Needed by Forward, which quotes the original header block. */
-	messageMeta?: Pick<Message, "id" | "subject" | "createdAt">;
+	messageMeta?: Pick<Message, "id" | "subject" | "createdAt" | "htmlBodyMissing">;
 	bodyHtml?: string | null;
 	/** The command palette's "Summarize this message", where the message can be summarised. */
 	onSummarizeMessage?: () => void;
@@ -39,7 +39,7 @@ export type MessageActionsProps = {
 export type ForwardDraftInput = {
 	mailboxId: string | null;
 	ownAddress?: string | null;
-	message: ReplyableMessage & Pick<Message, "id" | "subject" | "createdAt">;
+	message: ReplyableMessage & Pick<Message, "id" | "subject" | "createdAt" | "htmlBodyMissing">;
 	bodyText?: string | null;
 	bodyHtml?: string | null;
 };
@@ -59,6 +59,8 @@ export type ReplyRecipients = {
 };
 
 export type ReplyDraftInput = {
+	/** The message that is answered, which says whether its HTML could be read. */
+	original?: Pick<Message, "id" | "htmlBodyMissing"> | null;
 	mailboxId: string | null;
 	senderAddress: string;
 	ownAddress?: string | null;

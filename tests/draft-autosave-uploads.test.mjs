@@ -124,7 +124,10 @@ for (const status of [400, 413]) {
 	});
 }
 
-test("a draft too large to save says so until a save works, whatever else goes wrong meanwhile", async (t) => {
+const stored = () => Response.json({ draft: { id: "draft_1" } });
+
+/** A composer whose text is saved as it is typed; `state.answer` is what the server says to the next saves. */
+function typing(t) {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const reactRoot = createRoot(document.createElement("div"));
 	const fetchBefore = globalThis.fetch;
@@ -132,17 +135,14 @@ test("a draft too large to save says so until a save works, whatever else goes w
 		await act(async () => reactRoot.unmount());
 		globalThis.fetch = fetchBefore;
 	});
-	let answer = () => Response.json({ draft: { id: "draft_1" } });
-	globalThis.fetch = async () => answer();
-	const tooLarge = () => Response.json({ error: "Invalid draft request" }, { status: 413 });
-	let unsaved = null;
-	const errors = [];
+	const state = { answer: stored, unsaved: null, errors: [] };
+	globalThis.fetch = async () => state.answer();
 	const setters = {
 		setDraftId: () => {},
 		setAttachments: () => {},
 		setStoredAttachments: () => {},
-		reportError: (error) => errors.push(error),
-		setUnsaved: (message) => (unsaved = message),
+		reportError: (error) => state.errors.push(error),
+		setUnsaved: (next) => (state.unsaved = typeof next === "function" ? next(state.unsaved) : next),
 	};
 	let autosave;
 	function Harness({ snapshot }) {
@@ -159,24 +159,48 @@ test("a draft too large to save says so until a save works, whatever else goes w
 			await autosave.draftSaves.idle();
 		});
 	}
-	await type("short");
-	assert.equal(unsaved, null);
+	return { state, type };
+}
 
-	answer = tooLarge;
+test("a draft too large to save says so until a save works, whatever else goes wrong meanwhile", async (t) => {
+	const { state, type } = typing(t);
+	const tooLarge = () => Response.json({ error: "Invalid draft request" }, { status: 413 });
+	await type("short");
+	assert.equal(state.unsaved, null);
+
+	state.answer = tooLarge;
 	await type("long");
-	assert.match(unsaved, /too large to save.*only in this window/);
+	assert.match(state.unsaved.message, /too large to save.*only in this window/);
 	await type("longer");
-	assert.match(unsaved, /too large to save/);
+	assert.match(state.unsaved.message, /too large to save/);
 	// Another failure stores nothing either, so the message stays.
-	answer = () => Response.json({ error: "Try later" }, { status: 503 });
+	state.answer = () => Response.json({ error: "Try later" }, { status: 503 });
 	await type("longer still");
-	answer = () => Promise.reject(new TypeError("Failed to fetch"));
+	state.answer = () => Promise.reject(new TypeError("Failed to fetch"));
 	await type("and longer");
-	assert.match(unsaved, /too large to save/);
+	assert.match(state.unsaved.message, /too large to save/);
 
 	// Back to what was stored before: that too is saved, and only that ends the message.
-	answer = () => Response.json({ draft: { id: "draft_1" } });
+	state.answer = stored;
 	await type("short");
-	assert.equal(unsaved, null);
-	assert.deepEqual(errors, []);
+	assert.equal(state.unsaved, null);
+	assert.deepEqual(state.errors, []);
 });
+
+for (const [name, answer] of [
+	["the server answers 503", () => Response.json({ error: "Try later" }, { status: 503 })],
+	["the server answers 500", () => new Response("no", { status: 500 })],
+	["there is no connection", () => Promise.reject(new TypeError("Failed to fetch"))],
+])
+	test(`changes that are not saved because ${name} are said so, with a try again, until a save works`, async (t) => {
+		const { state, type } = typing(t);
+		await type("first");
+		assert.equal(state.unsaved, null);
+		state.answer = answer;
+		await type("second");
+		assert.match(state.unsaved.message, /latest changes are not saved.*only in this window/);
+		assert.equal(state.unsaved.again, true);
+		state.answer = stored;
+		await type("third");
+		assert.equal(state.unsaved, null);
+	});

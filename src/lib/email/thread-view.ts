@@ -7,7 +7,7 @@ import { messageAttachments, messages } from "@/db/schema";
 import { getContactAvatarMap, getContactDisplayNameMap } from "@/lib/contacts/service";
 import { getPartyDisplayName } from "@/lib/contacts/utils";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
-import { loadMessageBodies, offloadedMessageIds } from "@/lib/email/bodies";
+import { loadBodiesForReader, offloadedMessageIds } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
@@ -238,7 +238,7 @@ export async function getMessageThreadForUser(
 	]);
 	// Objects are read only now, once the check has passed: the bodies, and the opened message's list headers.
 	const [rows, listHeaders] = await Promise.all([
-		loadMessageBodies(env, stored, { offloaded }),
+		loadBodiesForReader(env, stored, { offloaded }),
 		detail ? getMailingListHeadersFromRawR2Key(env, message.rawR2Key) : null,
 	]);
 	const [sendStates, spoofedMatch] = (await openedLoad) ?? [null, null];

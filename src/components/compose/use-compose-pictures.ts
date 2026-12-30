@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { listedAttachments } from "./compose-attachment-utils";
-import { composerPictures, picturesInText, withoutPicture } from "./composer-picture-utils";
+import { composerPictures, picturesInText, withoutGonePictures, withoutPicture } from "./composer-picture-utils";
 import type { EditorPictures } from "./composer-picture-types";
 import type { ComposeStoredAttachment } from "./types";
 
@@ -66,5 +66,8 @@ export function useComposePictures({
 		return (value: string) => withoutPicture(value, pictures, file.id);
 	};
 
-	return { editor, listed, forget, markLost };
+	/** HTML that names the draft's files, put in after some of them were removed. */
+	const withoutRemoved = (value: string) => withoutGonePictures(value, pictures, gone);
+
+	return { editor, listed, forget, markLost, withoutRemoved };
 }

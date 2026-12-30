@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.30.0] - 2026-12-30
+
+### Fixed
+
+- A copy or restore of mail files that keeps stopping at the same place now ends as failed, so you are warned and can try it again, instead of staying busy for ever.
+- When copying mail files was slow, one of its workers could finish late and take mail off the list of a full backup that Kite called complete, so a restore left that mail out. That can no longer happen. A backup made earlier does not show it, so make a new full backup to be sure.
+- Deleting a backup now also removes files that an interrupted backup left in storage.
+- A backup marked as failed or running although its file is good is completed when Kite looks at it again.
+- Self-hosted: a backup that a restart interrupted, the nightly one included, starts again as soon as Kite is up.
+- A backup you delete while the database is being restored keeps its files until the restore is over. If the restore puts that backup back on the list, it is still whole.
+- A reply or forward made while the mail storage cannot be reached no longer loses the formatting of the original without a word. The composer says that only the text is quoted, and Try again puts the formatting back beside what you wrote.
+- When a draft cannot be saved, the composer says so until it is, also in replies and forwards and when it is minimized. Opening a reply in its own window waits for a save that works, so your last words stay.
+- Write with Kite waits until a draft has loaded.
+
 ## [2026.12.29.2] - 2026-12-29
 
 ### Fixed

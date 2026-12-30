@@ -2,7 +2,7 @@ import { and, eq, gte, lt } from "drizzle-orm";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { listMessageAttachments, loadMessageAttachmentContents } from "@/lib/email/attachments";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
-import { loadMessageBody, offloadedMessageIds } from "@/lib/email/bodies";
+import { loadMessageBody, offloadedBodies } from "@/lib/email/bodies";
 import { MissingAttachmentError } from "@/lib/email/missing-attachment";
 import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
 import {
@@ -104,8 +104,9 @@ async function nextSentId(ctx: JmapContext, draftId: string): Promise<string> {
 /** What a send takes from the draft and which files it has; the reads before it can take long, and the draft may be edited meanwhile. */
 async function sentParts(ctx: JmapContext, draft: DraftRow): Promise<string> {
 	const files = await listMessageAttachments(ctx.env, draft.id);
-	// A save that takes only the HTML away changes nothing else in the row than where the HTML is.
-	const htmlOutside = await offloadedMessageIds(ctx.env, [draft.id]);
+	// A save that takes only the HTML away changes nothing else in the row than where the HTML is, and removing a picture
+	// from HTML that stays there may change only its size.
+	const htmlOutside = await offloadedBodies(ctx.env, [draft.id]);
 	return JSON.stringify([
 		draft.toAddr,
 		draft.ccAddr,

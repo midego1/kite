@@ -12,7 +12,8 @@ import { useT } from "@/lib/i18n/use-t";
 type QuickReplyProps = {
 	/** The sender as the reader's header names them; mail you sent shows a plain "Reply…". */
 	name: string;
-	message: ReplyableMessage & Pick<Message, "id" | "mailboxId" | "subject" | "status" | "createdAt">;
+	message: ReplyableMessage &
+		Pick<Message, "id" | "mailboxId" | "subject" | "status" | "createdAt" | "htmlBodyMissing">;
 	body?: { textBody?: string | null; htmlBody?: string | null } | null;
 	ownAddress?: string | null;
 	ownAddresses: string[];

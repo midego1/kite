@@ -128,8 +128,17 @@ function mountAutosave(t) {
 				await settle();
 			});
 		},
-		/** Starts a flush; it resolves once every save has finished, so it is not awaited. */
-		flush: () => act(async () => void autosave.flush()),
+		/** Saves everything now; it resolves once every save has finished, so it is not awaited. */
+		flush: () => act(async () => void autosave.saveAll()),
+		/** Pop out: `saved` is whether the new window may open the draft. */
+		async saveAll() {
+			const tried = {};
+			await act(async () => {
+				void autosave.saveAll().then((saved) => (tried.saved = saved));
+				await settle();
+			});
+			return tried;
+		},
 		async close() {
 			mounted = false;
 			await act(async () => reactRoot.unmount());
@@ -174,6 +183,22 @@ test("flush saves a revert made while a save is in flight", async (t) => {
 	await composer.answer(1);
 	assert.deepEqual(composer.sent(), ["A", "B", "A"]);
 });
+
+for (const [name, failedBefore] of [
+	["the retry of a failed save", true],
+	["a save", false],
+])
+	test(`what is typed during ${name} is saved too before the draft counts as whole`, async (t) => {
+		const composer = await saveAThenSendB(t);
+		if (failedBefore) await composer.answer(1, 500);
+		const tried = await composer.saveAll();
+		await composer.show("C");
+		await composer.answer(failedBefore ? 2 : 1);
+		assert.equal(tried.saved, undefined, "the draft lacks C");
+		assert.equal(composer.sent().at(-1), "C");
+		await composer.answer(composer.sent().length - 1);
+		assert.equal(tried.saved, true);
+	});
 
 test("equal content is saved again after a failed save", async (t) => {
 	const composer = await saveAThenSendB(t);

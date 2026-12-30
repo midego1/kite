@@ -141,6 +141,7 @@ export function ThreadMessageActions({
 		setError(null);
 		try {
 			const draftId = await createReplyDraft({
+				original: message,
 				mailboxId,
 				senderAddress: message.fromAddr,
 				ownAddress: replyFromAddress,

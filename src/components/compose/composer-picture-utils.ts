@@ -161,6 +161,18 @@ export function withoutPicture(html: string, pictures: ComposerPictures | null, 
 	return template.innerHTML;
 }
 
+/** `removeGonePictures` for HTML that is not on screen. */
+export function withoutGonePictures(
+	html: string,
+	pictures: ComposerPictures | null,
+	gone: ReadonlySet<string>,
+): string {
+	if (!gone.size || !HAS_IMAGE.test(html)) return html;
+	const template = inertContent(document, html);
+	removeGonePictures(template.content, pictures, gone);
+	return template.innerHTML;
+}
+
 /**
  * Takes out the images whose file was removed from the message, which undo can bring back to the editor. One that
  * another file answers stays.

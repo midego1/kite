@@ -134,6 +134,17 @@ export async function completeExportedBackup(
 	return new Date((row.startedAt ?? row.createdAt) * 1000);
 }
 
+/** Puts a run whose database was restored meanwhile back in the queue; false when it is someone else's by now. */
+export async function requeueBackupRun(env: CloudflareEnv, run: BackupRun): Promise<boolean> {
+	const requeued = await changed(
+		env,
+		"UPDATE backups SET status = 'queued', error = NULL, completed_at = NULL WHERE id = ? AND status IN ('running', 'failed') AND started_at = ? AND r2_key IS NULL",
+		run.id,
+		seconds(run.startedAt.getTime()),
+	);
+	return requeued > 0;
+}
+
 /** Records that this run failed. A backup that finished, or that another delivery works on, stays as it is. */
 export async function failBackupRun(env: CloudflareEnv, run: BackupRun, error: string): Promise<void> {
 	await changed(

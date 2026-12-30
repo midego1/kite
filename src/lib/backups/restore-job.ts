@@ -107,11 +107,13 @@ async function validate(run: RestoreRun): Promise<void> {
 		if (status.pending.length || status.unknown.length)
 			throw new Error("Apply pending database migrations in the admin overview before restoring a backup.");
 		const schema = await schemaFingerprint(run.env.DB);
-		const prepared = await prepareDatabaseRestore(run.env.DB, await storedBackupSource(run.env, run.job.source.key));
+		const { recoveryOf } = run.job;
+		const source = await storedBackupSource(run.env, run.job.source.key);
+		const list = recoveryOf ? (recoveryOf.list ?? "replaced") : undefined;
+		const prepared = await prepareDatabaseRestore(run.env.DB, source, { list });
 		const plan = { plan: strip(prepared), rowCount: prepared.rowCount, interruptions: 0, schema };
 		// A recovery restores the snapshot it carries and takes none of its own: the data now is the broken half.
-		if (run.job.recoveryOf)
-			await save(run, { ...plan, status: "restoring", cursor: { at: RESTORE_START, pending: null } });
+		if (recoveryOf) await save(run, { ...plan, status: "restoring", cursor: { at: RESTORE_START, pending: null } });
 		else await save(run, { ...plan, status: "snapshot" });
 	} catch (error) {
 		if (error instanceof RestoreLeaseLostError) throw error;
@@ -145,7 +147,8 @@ async function writeChunk(run: RestoreRun, plan: RestorePlan, key: string): Prom
 		save(run, { cursor: { at: writer.committed ?? from, pending: to ? { to, probe } : null }, changed: true }),
 	);
 	run.writer = writer;
-	const keep = [run.job.safety!, ...run.job.kept].map(createKeptBackupRecordStatement);
+	const replaced = plan.tables.some((table) => table.name === "backups" && !table.merge);
+	const keep = [run.job.safety!, ...run.job.kept].map((backup) => createKeptBackupRecordStatement(backup, replaced));
 	const source = await storedBackupSource(env, key);
 	return executeDatabaseRestore(env.DB, { ...plan, source }, { writer, keep, from, deadline: run.deadline });
 }

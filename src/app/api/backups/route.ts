@@ -11,8 +11,12 @@ import {
 	listBackups,
 	updateBackupSettings,
 } from "@/lib/backups/service";
+import { databaseState } from "@/lib/backups/restore-job-store";
 import { getEnv } from "@/lib/cloudflare";
+import { createLogger } from "@/lib/logger.mjs";
 import { parseBackupSettingsInput } from "./utils";
+
+const log = createLogger("backups");
 
 function requireAdmin(env: CloudflareEnv, request: Request) {
 	return requireSessionAdmin(env, request, isPrimaryAdmin);
@@ -25,15 +29,22 @@ export async function GET(request: Request) {
 	try {
 		// A backup whose invocation was killed would otherwise stay "running" here
 		// forever; listing is where the admin page notices and heals it.
-		await failStaleBackups(env);
-		const [settings, backupList] = await Promise.all([getBackupSettings(env), listBackups(env)]);
+		// What a restore is at is in the storage; when that cannot be read, nobody can tell what is interrupted.
+		const database = await databaseState(env).catch((error: unknown) => {
+			log.warn("backup.list_without_storage", { error });
+			return null;
+		});
+		if (database) await failStaleBackups(env);
+		const [settings, backupList] = await Promise.all([getBackupSettings(env), listBackups(env, database)]);
 		return NextResponse.json({
 			settings,
 			backups: backupList,
 			configuration: getBackupConfigurationStatus(env),
+			storageUnreachable: !database,
 		});
-	} catch {
-		return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+	} catch (error) {
+		log.error("backup.list_failed", { error });
+		return NextResponse.json({ error: "Could not read the backups" }, { status: 500 });
 	}
 }
 

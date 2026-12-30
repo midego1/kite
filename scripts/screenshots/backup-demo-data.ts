@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { insertFullBackups, removeBackupRows } from "../../e2e/support/backups";
 import { STORAGE_STATE } from "../../e2e/support/constants";
 import { apiContext } from "../../e2e/support/helpers";
@@ -58,4 +59,34 @@ export async function seedBackupDemo(): Promise<void> {
 			restore: { restored: 12, present: 1516, failed: 0, unreachable: 312, finishedAt: "2026-12-24T09:00:00.000Z" },
 		},
 	]);
+}
+
+/** The list of an invented install while its database is restored: a real restore would sign the demo admin out. */
+export async function mockBackupsDuringRestore(page: Page): Promise<void> {
+	await turnOnFullBackups();
+	insertFullBackups([
+		{ id: "bak_demo_0", daysAgo: 0, objects: { count: 1210, bytes: 141 * MB } },
+		{ id: "bak_demo_1", daysAgo: 1, objects: { count: 1838, bytes: 213 * MB } },
+		{ id: "bak_demo_2", daysAgo: 2, objects: { count: 1836, bytes: 213 * MB } },
+	]);
+	await page.route("**/api/backups", async (route) => {
+		if (route.request().method() !== "GET") return route.fallback();
+		const response = await route.fetch();
+		const data = (await response.json()) as { backups: ({ id: string } & Record<string, unknown>)[] };
+		const demo = (day: string) => data.backups.find((backup) => backup.id === `bak_demo_${day}`)!;
+		const empty = { filename: null, size: null, objectsStatus: null, completeness: "unfinished" };
+		const backups = [
+			{ ...demo("0"), ...empty, id: "bak_demo_manual", trigger: "manual", status: "queued", waitsForRestore: true },
+			{ ...demo("0"), objectsStatus: "copying", completeness: "unfinished", waitsForRestore: true },
+			demo("1"),
+			{
+				...demo("2"),
+				...empty,
+				status: "failed",
+				error:
+					"The last restore did not finish, so the database is not complete. Restore the previous data from the admin overview, then make a new backup.",
+			},
+		];
+		await route.fulfill({ response, json: { ...data, backups } });
+	});
 }

@@ -353,11 +353,11 @@ test("a restore keeps a bounced address's report message when it restores that m
 	const { db, bytes } = await backupWithReports(t);
 	const prepared = await lib.prepareDatabaseRestore(db, bytes);
 	assert.deepEqual(prepared.reportMessageIds.sort(), ["report-7", "report-missing"]);
-	// The deletes and the kept rows have batches of their own; every restored row goes in one batch between them, so
-	// the messages are not committed yet when the bounced addresses are written.
+	// The deletes have a batch of their own; every restored row goes in one batch after them, so the messages are not
+	// committed yet when the bounced addresses are written. This restore keeps no rows, or they would be a third.
 	const writer = new lib.RestoreBatchWriter(db);
 	assert.equal(await lib.executeDatabaseRestore(db, prepared, { writer }), null);
-	assert.equal(writer.committedBatches, 3);
+	assert.equal(writer.committedBatches, 2);
 	assert.deepEqual(reportLinks(db), [...KEPT_LINKS]);
 });
 
@@ -655,7 +655,7 @@ test("the rollback leaves the storage tables as they were when the install had n
 
 	const job = await restoreJob(env);
 	assert.equal(job.status, "rolled_back", job.error);
-	assert.deepEqual(job.plan.preserved, []);
+	assert.deepEqual(job.plan.preserved, ["backups", "backup_settings"]);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_stores").get().count, 0);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_routes").get().count, 0);
 	assert.deepEqual(messageDigest(db), before);
@@ -1316,7 +1316,7 @@ test("a restore whose rollback fails too is recovered from its safety backup, an
 	assert.equal(failed.status, "failed");
 	assert.equal(failed.needsRecovery, true);
 	assert.equal(failed.safety.id, job.safety.id);
-	assert.deepEqual(failed.recoveryOf, { id: original.id, error: job.error });
+	assert.deepEqual(failed.recoveryOf, { id: original.id, error: job.error, list: "stays" });
 	assert.equal(failed.rollbackPlan, null, "a recovery never rolls back");
 	assert.equal(await snapshots(), 1, "a recovery takes no snapshot of the broken data");
 	await assert.rejects(
@@ -1326,7 +1326,7 @@ test("a restore whose rollback fails too is recovered from its safety backup, an
 
 	const recovery = jobEnv(db, files);
 	const second = await lib.startSafetyRecovery(recovery, "owner");
-	assert.deepEqual(second.recoveryOf, { id: original.id, error: job.error });
+	assert.deepEqual(second.recoveryOf, { id: original.id, error: job.error, list: "stays" });
 	await drain(recovery, SMALL_BATCHES);
 	const done = await restoreJob(recovery);
 	assert.equal(done.status, "completed", done.error);

@@ -645,7 +645,9 @@ test("a normal send reads each file once and asks the bucket for nothing else", 
 	const head = t.mock.method(bucket, "head");
 	assert.deepEqual((await submit(id)).notCreated, {});
 	assert.equal(sent[0].attachments.length, 2);
-	assert.deepEqual([get.mock.callCount(), head.mock.callCount()], [2, 0]);
+	// Taking the draft away asks once whether a database restore is under way.
+	const files = get.mock.calls.filter(({ arguments: [key] }) => key !== "system/backup-restore.json");
+	assert.deepEqual([files.length, get.mock.callCount(), head.mock.callCount()], [2, 3, 0]);
 });
 
 test("a send that waited stops when its file is lost, says which, and goes back to Drafts: schedule and Send now", async (t) => {

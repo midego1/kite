@@ -2,9 +2,11 @@ import { eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { getDb } from "@/db";
 import { domains, mailboxes, messages } from "@/db/schema";
+import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import { messageAttachmentKeys } from "@/lib/email/attachments";
 import { deleteUnreferencedObjects } from "@/lib/email/attachment-storage";
+import { createLogger } from "@/lib/logger.mjs";
 import type { MailboxDeletionResult, MailboxPurgeMessage } from "./delete-types";
 import {
 	MAILBOX_PURGE_BATCH_SIZE,
@@ -128,7 +130,22 @@ export async function deleteEmptyMailbox(env: CloudflareEnv, mailboxId: string):
 	return result.meta.changes > 0;
 }
 
+const log = createLogger("mailboxes");
+
+/** How long a deletion waits before it looks again whether a restore of the database is over. */
+const RESTORE_WAIT_SECONDS = 10 * 60;
+
 export async function processMailboxPurge(env: CloudflareEnv, payload: MailboxPurgeMessage): Promise<void> {
+	// A restore empties the mailbox and fills it again: one with nothing in it now is not done, and may not be there.
+	// While the storage cannot say, it waits as well: the queue would give this message up after a few errors.
+	const wait = await restoreIsUnderWay(env).catch((error: unknown) => {
+		log.warn("mailbox.purge_waiting", { mailboxId: payload.mailboxId, error });
+		return true;
+	});
+	if (wait) {
+		await env.OUTBOUND_QUEUE.send(payload, { delaySeconds: RESTORE_WAIT_SECONDS });
+		return;
+	}
 	const [mailbox] = await getDb(env)
 		.select({ disabled: mailboxes.disabled })
 		.from(mailboxes)

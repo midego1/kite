@@ -13,8 +13,8 @@ import { objectClassOf } from "@/lib/storage/object-classes-utils";
 import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { ObjectStore } from "@/lib/storage/types";
 import type { FoundObject } from "./objects-check";
-import { readRestoreJob } from "./restore-job-store";
-import { isActiveRestore } from "./restore-job-utils";
+import { databaseState } from "./restore-job-store";
+import type { DatabaseState } from "./restore-job-types";
 import type {
 	BackupObjectsCopyMessage,
 	BackupObjectsCopyRun,
@@ -334,13 +334,14 @@ export async function readManifest(env: CloudflareEnv, prefix: string): Promise<
 }
 
 /**
- * A restore of the database writes the row of the backup it restores back as it was when it started, so a copy or
- * restore of mail files started meanwhile would be lost halfway.
+ * A copy goes by the rows of the database, and a restore puts files back that those rows name, so neither is started
+ * while the database is restored.
  */
-export async function assertNoDatabaseRestore(env: CloudflareEnv): Promise<void> {
-	const restore = await readRestoreJob(env.BUCKET);
-	if (restore && isActiveRestore(restore.job))
+export async function assertNoDatabaseRestore(env: CloudflareEnv): Promise<DatabaseState> {
+	const database = await databaseState(env);
+	if (database.state === "restoring")
 		throw new Error("The database is being restored. Wait for it to finish, then try again.");
+	return database;
 }
 
 export type ReadManifestPart = ReturnType<typeof parseBackupObjectsManifestPart>;

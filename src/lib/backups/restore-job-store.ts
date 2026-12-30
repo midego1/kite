@@ -1,5 +1,5 @@
-import type { RestoreJob } from "./restore-job-types";
-import { isActiveRestore, RESTORE_JOB_KEY } from "./restore-job-utils";
+import type { DatabaseState, RestoreJob } from "./restore-job-types";
+import { databaseStateOf, RESTORE_JOB_KEY } from "./restore-job-utils";
 
 /** Another invocation changed the job since it was read, so this one must stop writing. */
 export class RestoreLeaseLostError extends Error {
@@ -33,20 +33,20 @@ export async function writeRestoreJob(bucket: R2Bucket, job: RestoreJob, etag: s
 	return written.etag;
 }
 
+/** Whether the database can be read as it is now (`databaseStateOf`). */
+export async function databaseState(env: Pick<CloudflareEnv, "BUCKET">): Promise<DatabaseState> {
+	return databaseStateOf((await readRestoreJob(env.BUCKET))?.job ?? null);
+}
+
 /**
  * Whether database migrations must wait: a restore (or a recovery) is running, and a schema that changes under
  * it would no longer match its plan. Automatic and manual migrations both check this.
  */
 export async function restoreBlocksMigrations(bucket: R2Bucket): Promise<boolean> {
-	const stored = await readRestoreJob(bucket);
-	return !!stored && isActiveRestore(stored.job);
+	return (await databaseState({ BUCKET: bucket })).state === "restoring";
 }
 
-/**
- * Whether the rows cannot be trusted to say what is in use: a restore empties the tables before it fills them again,
- * and one that stopped half way leaves them so until it is recovered.
- */
+/** Whether the rows cannot be trusted to say what is in use, also when a restore stopped half way. */
 export async function restoreIsUnderWay(env: CloudflareEnv): Promise<boolean> {
-	const stored = await readRestoreJob(env.BUCKET);
-	return !!stored && (isActiveRestore(stored.job) || stored.job.needsRecovery);
+	return (await databaseState(env)).state !== "whole";
 }

@@ -36,12 +36,16 @@ await build({
 			export { withStorage } from "./src/lib/storage/router.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
-			export { startStoredRestore } from "./src/lib/backups/restore.ts";
+			export { startSafetyRecovery, startStoredRestore, startUploadedRestore } from "./src/lib/backups/restore.ts";
+			export { createSafetyBackup } from "./src/lib/backups/safety.ts";
 			export { readRestoreJob } from "./src/lib/backups/restore-job-store.ts";
 			export { processRestoreMessage, runRestoreMaintenance } from "./src/lib/backups/restore-job.ts";
 			export { processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
-			export { deleteExpiredBackups, runDatabaseBackup, runScheduledDatabaseBackup } from "./src/lib/backups/runner.ts";
-			export { createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
+			import { processBackupRunMessage } from "./src/lib/backups/runner.ts";
+			export const runDatabaseBackup = (env, backupId, waits) =>
+				processBackupRunMessage(env, { kind: "backup.run", backupId, waits });
+			export { deleteExpiredBackups, processBackupRunMessage, runScheduledDatabaseBackup } from "./src/lib/backups/runner.ts";
+			export { BackupBusyError, createBackupRecord, deleteBackup, failStaleBackups, getBackupHealth, listBackups } from "./src/lib/backups/service.ts";
 			export { collectAlertSnapshot } from "./src/lib/alerts/snapshot.ts";
 			export { ALERT_POLICY, evaluateAlertRules, renderAlertEmail } from "./src/lib/alerts/rules-utils.ts";
 			export { refuseCopy } from "./src/lib/backups/objects-utils.ts";
@@ -52,6 +56,11 @@ await build({
 			export { externalRawKey } from "./src/lib/external-accounts/sync-utils.ts";
 			export { attachmentObjectKey } from "./src/lib/email/attachment-name-utils.ts";
 			export { htmlBodyObjectKey } from "./src/lib/email/bodies-utils.ts";
+			export { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper.ts";
+			export { runTrashRetention } from "./src/lib/email/trash-retention.ts";
+			export { runDeleteObjectsMessage } from "./src/lib/email/object-deletes.ts";
+			export { processMailboxPurge } from "./src/lib/mailboxes/delete.ts";
+			export { purgeDrive } from "./src/lib/drive/retention.ts";
 			export { createSession } from "./src/lib/auth/session.ts";
 			export * as objectsRoute from "./src/app/api/backups/[id]/objects/route.ts";
 			export * as backupRoute from "./src/app/api/backups/[id]/route.ts";

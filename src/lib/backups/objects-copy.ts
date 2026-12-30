@@ -20,6 +20,7 @@ import {
 	COPY_WAIT_SECONDS,
 	COPY_AGAIN_DELAYS_SECONDS,
 	copyMark,
+	copyStopError,
 	countAgainPart,
 	endSearch,
 	filterPart,
@@ -51,6 +52,7 @@ import {
 	changed,
 	claimStep,
 	ClaimLostError,
+	endInterruptedRun,
 	enqueue,
 	loadBackup,
 	ManifestDamagedError,
@@ -66,6 +68,10 @@ import {
 import { copyBatch, type Ledger } from "./objects-files";
 import { mergeStep } from "./objects-rebuild";
 import { EmptyPagesError, searchStep } from "./objects-search";
+import { databaseState } from "./restore-job-store";
+import type { DatabaseState } from "./restore-job-types";
+import { isSameDatabase } from "./restore-job-utils";
+import { RESTORE_POLL_SECONDS } from "./utils";
 
 const log = createLogger("backups");
 
@@ -250,18 +256,34 @@ async function nextStepOrWait(
 	}
 }
 
-/** One step of a copy: a batch of files, then the next step, a wait to try the failed ones again, or the end. */
+/** The same step again, once the database is whole: what this one read may be half of it. Its copies stay. */
+function repeatStep(run: BackupObjectsCopyRun): Progress {
+	const next = { ...moveCopyRun(run, run.step + 1), freshAt: undefined, waits: run.waits };
+	return { next, done: false, delaySeconds: RESTORE_POLL_SECONDS };
+}
+
+/**
+ * One step of a copy: a batch of files, then the next step, a wait to try the failed ones again, or the end. It goes by
+ * the rows of the database, so it waits while that is restored.
+ */
 export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopyMessage): Promise<boolean> {
+	const before = await databaseState(env);
+	if (before.state === "restoring") {
+		await enqueue(env, message, RESTORE_POLL_SECONDS);
+		return false;
+	}
 	const backup = await loadBackup(env, message.backupId);
 	if (!backup?.objectsPrefix) return false;
+	if (await stopCopy(env, backup, before)) return false;
 	const run = await claimStep<BackupObjectsCopyRun>(env, backup, message, { run: "copy", status: "copying" });
 	if (!run) return false;
 	// A copy of the sizes: they are added to, and `run` must stay as it was read for `saveCopy` to find it.
 	const oddSizes = run.oddSizes && { ...run.oddSizes };
 	const { refused, refusedFrom, partNames } = run;
 	const ledger: Ledger = { refused, refusedFrom, oddSizes, partNames };
-	const progress = await nextStepOrWait(env, backup, run, ledger);
-	if (!progress) return loseStep(backup);
+	const stepped = await nextStepOrWait(env, backup, run, ledger);
+	if (!stepped) return loseStep(backup);
+	const progress = isSameDatabase(before, await databaseState(env)) ? stepped : repeatStep(run);
 	const { next: after, done, delaySeconds, error } = progress;
 	const next = { ...after, ...ledger };
 	const status = error ? "failed" : done ? "completed" : "copying";
@@ -278,6 +300,17 @@ export async function processCopy(env: CloudflareEnv, message: BackupObjectsCopy
 			kept: next.kept ?? 0,
 		});
 	return done;
+}
+
+/** Ends a copy that cannot go on with the database as it is now. */
+async function stopCopy(env: CloudflareEnv, backup: Backup, database: DatabaseState): Promise<boolean> {
+	const run = parseObjectsRun(backup.objectsCursor);
+	if (backup.objectsStatus !== "copying" || run?.run !== "copy") return false;
+	const error = copyStopError(run, backup.startedAt ?? backup.createdAt, database);
+	if (!error) return false;
+	const ended = await endInterruptedRun(env, backup, new Date(), error);
+	if (ended) log.warn("backup.objects_stopped_by_restore", { backupId: backup.id, restoreId: database.restoreId });
+	return true;
 }
 
 /**
@@ -395,7 +428,9 @@ export async function retryBackupObjectsCopy(env: CloudflareEnv, backupId: strin
 	const backup = await loadBackup(env, backupId);
 	const next = backup ? await retryRun(env, backup) : null;
 	if (!backup || !next) return false;
-	await assertNoDatabaseRestore(env);
+	const database = await assertNoDatabaseRestore(env);
+	const error = copyStopError(next, backup.startedAt ?? backup.createdAt, database);
+	if (error) throw new Error(error);
 	// A copy that failed before it started has no folder yet: it gets the one it would have had.
 	const prefix =
 		backup.objectsPrefix ?? backupObjectsPrefix(backup.id, backup.startedAt ?? backup.createdAt ?? new Date());

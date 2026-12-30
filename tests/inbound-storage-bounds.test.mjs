@@ -460,6 +460,8 @@ test("the sweeper waits while a Mail storage migration or a restore runs", async
 	database.db.exec("UPDATE storage_migrations SET status = 'completed'");
 	await bucket.put("system/backup-restore.json", JSON.stringify({ status: "restoring" }));
 	assert.deepEqual(await sweepOrphanedRawMail(env, later), { skipped: "restore" });
+	await bucket.put("system/backup-restore.json", JSON.stringify({ status: "failed", needsRecovery: true }));
+	assert.deepEqual(await sweepOrphanedRawMail(env, later), { skipped: "restore" });
 	assert.equal(await exists(key), true);
 	await bucket.put("system/backup-restore.json", JSON.stringify({ status: "completed" }));
 	assert.equal((await sweepOrphanedRawMail(env, later)).removed, 1);

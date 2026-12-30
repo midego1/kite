@@ -45,4 +45,6 @@ export type BackupsResponse = {
 		configured: boolean;
 		missing: string[];
 	};
+	/** The storage did not answer, so the list may not say what waits for a restore or was interrupted. */
+	storageUnreachable?: boolean;
 };

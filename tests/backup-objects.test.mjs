@@ -42,7 +42,10 @@ await build({
 			export { processRestoreMessage } from "./src/lib/backups/restore-job.ts";
 			export { parseBackupSettingsInput } from "./src/app/api/backups/utils.ts";
 			export { estimateBackupObjects, processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
-			export { runDatabaseBackup, deleteExpiredBackups } from "./src/lib/backups/runner.ts";
+			import { processBackupRunMessage } from "./src/lib/backups/runner.ts";
+			export const runDatabaseBackup = (env, backupId, waits) =>
+				processBackupRunMessage(env, { kind: "backup.run", backupId, waits });
+			export { deleteExpiredBackups } from "./src/lib/backups/runner.ts";
 			export { createBackupRecord, createScheduledBackupIfDue, deleteBackup, failStaleBackups, getBackupSettings, listBackups, updateBackupSettings } from "./src/lib/backups/service.ts";
 		`,
 		resolveDir: root,
@@ -581,12 +584,13 @@ test("an interrupted copy is failed and resumable, an interrupted restore keeps 
 
 	assert.equal(await lib.deleteExpiredBackups(env), 1);
 	assert.equal(backupRow(db, "bak_copy"), undefined);
-	// Each folder twice: soon, and once more for what a late step still writes.
+	// Each folder once; a removal that emptied one queues the later look for what a late step still writes.
 	assert.deepEqual(
 		queue.map(({ kind, prefix }) => [kind, prefix]),
-		["backups/database/bak_copy/", "backups/objects/2026-09-01-bak_copy/"].flatMap((prefix) =>
-			Array(2).fill(["backup.objects.delete", prefix]),
-		),
+		["backups/database/bak_copy/", "backups/objects/2026-09-01-bak_copy/"].map((prefix) => [
+			"backup.objects.delete",
+			prefix,
+		]),
 	);
 });
 
@@ -782,6 +786,13 @@ test("deleting a backup's copies reaches every store the Backups class may hold 
 	await storage.lib.objects.processBackupObjectsMessage(routed, { kind: "backup.objects.delete", prefix });
 	assert.equal((await env.BUCKET.list({ prefix })).objects.length, 0, "default store emptied");
 	assert.equal(storage.fake.object("kite-backups", `${prefix}manifest.json`), null, "new store emptied");
+	// One more look, half a day later, for what a late step still writes; after that it is done.
+	const [{ message, options }, ...others] = queue.splice(0);
+	assert.deepEqual(
+		[message, options, others],
+		[{ kind: "backup.objects.delete", prefix, late: true }, { delaySeconds: 12 * 3600 }, []],
+	);
+	await storage.lib.objects.processBackupObjectsMessage(routed, message);
 	assert.deepEqual(queue, []);
 });
 

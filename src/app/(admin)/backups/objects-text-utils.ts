@@ -97,8 +97,16 @@ function shortfall(backup: BackupItem): BackupLine[] {
 	return [...lines, ...searchLines(backup)];
 }
 
-/** What a backup holds besides the database. */
+/** What a backup waits with while the database is being restored. */
+function restoreWaitText(backup: BackupItem): string {
+	if (backup.status === "queued") return "Waiting for the restore to finish, then this backup starts.";
+	if (backup.status === "running") return "Waiting for the restore to finish, then this backup starts again.";
+	return "Waiting for the restore to finish, then copying the mail files goes on.";
+}
+
+/** What a backup holds besides the database, and what it waits for. */
 export function copyLines(backup: BackupItem): BackupLine[] {
+	if (backup.waitsForRestore) return [{ text: restoreWaitText(backup), tone: "neutral" }];
 	const files = `${mailFiles(backup.objectsCount ?? 0)}, ${formatBackupSize(backup.objectsSize ?? 0)}`;
 	const line = (text: string): BackupLine => ({ text, tone: "neutral" });
 	switch (backup.objectsStatus) {

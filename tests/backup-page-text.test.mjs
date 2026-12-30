@@ -40,6 +40,7 @@ const backup = (overrides = {}) => ({
 	kept: null,
 	objectsStatus: "completed",
 	objectsWaiting: false,
+	waitsForRestore: false,
 	objectsCount: 40,
 	objectsSize: 2048,
 	objectsMissing: 0,
@@ -70,6 +71,15 @@ test("a complete backup, a database backup and one still at work say only that",
 	]);
 	assert.deepEqual(lines({ objectsStatus: "restoring" }), ["neutral: Restoring mail files (40 mail files, 2.0 KB)"]);
 	assert.equal(badge({ status: "failed", completeness: "unfinished", objectsStatus: null }), "failed");
+});
+
+test("what waits for a restore of the database says so, and what it does after it", () => {
+	const waits = { waitsForRestore: true };
+	const wait = "neutral: Waiting for the restore to finish, then";
+	assert.deepEqual(lines({ ...waits, status: "queued", objectsStatus: null }), [`${wait} this backup starts.`]);
+	assert.deepEqual(lines({ ...waits, status: "running", objectsStatus: null }), [`${wait} this backup starts again.`]);
+	for (const objectsStatus of ["pending", "copying"])
+		assert.deepEqual(lines({ ...waits, objectsStatus }), [`${wait} copying the mail files goes on.`]);
 });
 
 test("an incomplete backup says so in its badge, with how many files and why", () => {

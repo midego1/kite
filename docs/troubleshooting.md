@@ -88,6 +88,7 @@ Confirm that:
 - Email Routing is enabled for the domain in Cloudflare.
 - The mailbox has an Email Routing rule pointing to the Worker.
 - If the domain receives through Resend or Amazon SES instead, its receiving checklist is all green, the MX record points at that provider, and `APP_URL` is a public HTTPS address.
+- No backup is being restored, and no restore stopped half way: mail that arrives then waits and is delivered once the data is back ([details](operations.md#mail-that-arrives-during-a-restore)). **Admin → Overview** says so and offers **Restore previous data** when it stopped half way.
 
 ## "Another account is signed in now"
 

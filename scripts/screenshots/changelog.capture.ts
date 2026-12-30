@@ -662,7 +662,31 @@ function demoCalendarWeek() {
 	}));
 }
 
+async function openClosedUnsaved(page: Page): Promise<Page> {
+	await page.goto("/inbox?inbox=classic");
+	await expect(page.getByTestId("reading-pane-empty")).toBeVisible({ timeout: 60_000 });
+	await waitForStartupScreen(page);
+	await page.route(/\/api\/drafts(\/[^/?]+)?$/, (route) =>
+		["PATCH", "POST"].includes(route.request().method())
+			? route.fulfill({ status: 503, json: { error: "Try later" } })
+			: route.fallback(),
+	);
+	await page.keyboard.press("c");
+	const composer = page.locator('[data-compose-sheet="popup"]');
+	await composer.getByRole("textbox", { name: "Subject" }).fill("Quote for the spring order");
+	await composer.getByRole("button", { name: "Close composer" }).click();
+	await expect(page.getByRole("alert").filter({ hasText: "It is kept on this page only." })).toBeVisible();
+	return page;
+}
+
 const SHOTS: Shot[] = [
+	{
+		// A reply closed just before a save that failed: Kite says it is not saved and offers to open it again.
+		name: "2026-12-30-closed-message-unsaved-light",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openClosedUnsaved,
+	},
 	{
 		// Admin → Backups: a file that keeps failing says that Retry may not help and a new backup does.
 		name: "2026-12-29-backup-retry-hint-light",

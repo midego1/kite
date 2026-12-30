@@ -1,11 +1,19 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { chooseWindowOption, dockedComposer } from "./support/composer";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForMessage } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	setSendingSettings,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
 
-// Writing mail while the mail storage is away for a moment: what is quoted without its formatting, what is not saved and
-// what does not work until the draft is there is said in the composer, and nothing that was typed is lost. The answers
+// Writing mail while the mail storage is away or does not answer: what is quoted without its formatting, what is not saved
+// and what does not work until the draft is there is said on screen, and nothing that was typed is lost. The answers
 // of a server without its storage are tests/reader-storage-outage.test.mjs; here the browser gets the same ones.
 
 const TEXT_ONLY = "only the text of the original message is quoted";
@@ -90,10 +98,11 @@ for (const [design, kind] of [
 		await body.click();
 		await page.keyboard.type("Typed while it was away");
 
-		// Still away: the notice stays, and so does what was typed.
+		// Still away: the notice stays and counts the tries, and so does what was typed.
 		await notice.getByRole("button", { name: "Try again" }).click();
-		await expect(page.getByText("The mail storage still cannot be reached. Try again in a moment.")).toBeVisible();
-		await expect(notice).toBeVisible();
+		await expect(notice).toContainText("Tried again, without success.");
+		await notice.getByRole("button", { name: "Try again" }).click();
+		await expect(notice).toContainText("Tried again 2 times, without success.");
 
 		// Closed and opened again, the draft still knows.
 		const stored = async () => {
@@ -210,5 +219,199 @@ test("Write with Kite waits, like the fields, until the draft is there", async (
 	await expect(page.getByRole("textbox", { name: "Message body" })).toContainText("Stored text");
 	await expect(writer).toBeEnabled();
 	await user.api.delete(`/api/drafts/${draft.id}`);
+	await context.close();
+});
+
+const draftRoute = /\/api\/drafts(\/[^/?]+)?$/;
+
+/** Draft saves fail until the returned function is called. */
+async function savesFail(page: Page) {
+	await page.route(draftRoute, (route) =>
+		["PATCH", "POST"].includes(route.request().method())
+			? route.fulfill({ status: 503, json: { error: "Try later" } })
+			: route.fallback(),
+	);
+	return () => page.unroute(draftRoute);
+}
+
+async function draftsHolding(words: string) {
+	const { drafts } = (await (await user.api.get("/api/drafts")).json()) as {
+		drafts: { id: string; htmlBody: string | null }[];
+	};
+	return drafts.filter((draft) => draft.htmlBody?.includes(words));
+}
+
+async function openPage(browser: Browser) {
+	const context = await browser.newContext({ storageState });
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	return { context, page };
+}
+
+test("a reply opens with the text of the original when the storage never answers", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const message = await receivedMail();
+	const { context, page } = await openPage(browser);
+	await storageAway(page);
+	await page.goto(`/inbox/${message.id}`);
+	const reply = page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first();
+	await expect(reply).toBeVisible({ timeout: 60_000 });
+	// From here the message's own address takes the request and says nothing.
+	await page.route(new RegExp(`/api/messages/${message.id}$`), () => {});
+	const asked = Date.now();
+	await reply.click();
+	const docked = dockedComposer(page);
+	await expect(docked.getByRole("alert").filter({ hasText: TEXT_ONLY })).toBeVisible({ timeout: 40_000 });
+	expect(Date.now() - asked).toBeGreaterThan(9_000);
+	await context.close();
+});
+
+test("a reply closed before a save that fails is said to be unsaved, and comes back with its words", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const message = await receivedMail();
+	const { context, page } = await openPage(browser);
+	await page.goto(`/inbox/${message.id}`);
+	const reply = page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first();
+	await reply.click();
+	const docked = dockedComposer(page);
+	await expect(docked.getByRole("button", { name: /^Remove .*noor@example\.org/ })).toBeVisible({ timeout: 60_000 });
+	const heal = await savesFail(page);
+	const kept = page.getByRole("alert").filter({ hasText: "It is kept on this page only." });
+	const body = docked.getByRole("textbox", { name: "Message body" });
+	await body.click();
+	await page.keyboard.type("The last words");
+	await page.keyboard.press("Escape");
+	await expect(docked).toHaveCount(0);
+	await expect(kept).toBeVisible({ timeout: 30_000 });
+	// Leaving the page asks first.
+	const asks = () =>
+		page.evaluate(() => {
+			const event = new Event("beforeunload", { cancelable: true });
+			window.dispatchEvent(event);
+			return event.defaultPrevented;
+		});
+	expect(await asks()).toBe(true);
+
+	// Resumed from the message while saving still fails: the words are there, not the older draft.
+	await reply.click();
+	await expect(body).toContainText("The last words", { timeout: 30_000 });
+	await expect(kept).toHaveCount(0);
+	await page.keyboard.press("Escape");
+	await expect(kept).toBeVisible({ timeout: 30_000 });
+
+	await heal();
+	await kept.getByRole("button", { name: "Open again" }).click();
+	const popup = page.locator('[data-compose-sheet="popup"]');
+	await expect(popup.getByRole("textbox", { name: "Message body" })).toContainText("The last words", {
+		timeout: 30_000,
+	});
+	await expect(kept).toHaveCount(0);
+	await expect.poll(async () => (await draftsHolding("The last words")).length, { timeout: 30_000 }).toBe(1);
+	expect(await asks()).toBe(false);
+	for (const draft of await draftsHolding("The last words")) await user.api.delete(`/api/drafts/${draft.id}`);
+	await context.close();
+});
+
+test("new messages closed before their save fails are kept, each until it is opened or given up", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const { context, page } = await openPage(browser);
+	await page.goto("/inbox");
+	await expect(page.getByTestId("reading-pane-empty")).toBeVisible({ timeout: 60_000 });
+	// Keys pressed under the startup screen are held.
+	await waitForStartupScreen(page);
+	const heal = await savesFail(page);
+	const popup = page.locator('[data-compose-sheet="popup"]');
+	const kept = page.getByRole("alert").filter({ hasText: "is not saved. It is kept on this page only." });
+	for (const subject of ["First closed", "Second closed"]) {
+		await page.keyboard.press("c");
+		await popup.getByRole("textbox", { name: "Subject" }).fill(subject);
+		await popup.getByRole("button", { name: "Close composer" }).click();
+		await expect(kept.filter({ hasText: subject })).toBeVisible({ timeout: 30_000 });
+	}
+	await expect(kept).toHaveCount(2);
+
+	await kept.filter({ hasText: "First closed" }).getByRole("button", { name: "Discard" }).click();
+	await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
+	await expect(kept).toHaveCount(1);
+
+	await kept.getByRole("button", { name: "Open again" }).click();
+	await expect(popup.getByRole("textbox", { name: "Subject" })).toHaveValue("Second closed");
+	await expect(kept).toHaveCount(0);
+	// The composer saves what it was given back, and says when that fails.
+	const unsaved = popup.getByRole("alert").filter({ hasText: NOT_SAVED });
+	await expect(unsaved).toBeVisible({ timeout: 30_000 });
+	await heal();
+	await unsaved.getByRole("button", { name: "Try again" }).click();
+	const stored = async () => {
+		const { drafts } = (await (await user.api.get("/api/drafts")).json()) as {
+			drafts: { id: string; subject: string }[];
+		};
+		return drafts.filter((draft) => draft.subject.endsWith(" closed"));
+	};
+	await expect.poll(async () => (await stored()).map((draft) => draft.subject)).toEqual(["Second closed"]);
+	await user.api.delete(`/api/drafts/${(await stored())[0].id}`);
+	await context.close();
+});
+
+test("after Undo the composer still says that its quote is text only, and keeps a changed quote", async ({
+	browser,
+}) => {
+	test.setTimeout(200_000);
+	await setSendingSettings(user.api, { previewEnabled: false, undoSeconds: 30 });
+	const message = await receivedMail();
+	const { context, page } = await openPage(browser);
+	await storageAway(page);
+	await page.goto(`/inbox/${message.id}`);
+	await page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first().click();
+	const docked = dockedComposer(page);
+	const notice = docked.getByRole("alert").filter({ hasText: TEXT_ONLY });
+	await expect(notice).toBeVisible({ timeout: 60_000 });
+	await docked.getByRole("textbox", { name: "Message body" }).click();
+	await page.keyboard.type("Sent and taken back");
+	const send = (scope: typeof docked) => scope.getByRole("button", { name: "Send", exact: true }).click();
+	const undo = () => page.getByRole("button", { name: "Undo", exact: true }).click();
+	await send(docked);
+	await undo();
+	await expect(notice).toBeVisible();
+
+	// The floating composer reads the draft back from the server.
+	await expect.poll(async () => (await draftsHolding("Sent and taken back")).length).toBe(1);
+	const [draft] = await draftsHolding("Sent and taken back");
+	await page.goto(`/drafts/${draft.id}`);
+	const sheet = page.locator("form[data-compose-sheet]");
+	const later = sheet.getByRole("alert").filter({ hasText: TEXT_ONLY });
+	await expect(later.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 60_000 });
+	await send(sheet);
+	await undo();
+	await expect(later.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 30_000 });
+
+	// Another mail app answers inside the quote: it stays, and there is nothing to try.
+	await page.goto("/inbox");
+	const [again] = await draftsHolding("Sent and taken back");
+	const changed = again.htmlBody?.replace("Dinner is at eight.", "Dinner is at eight.<br>Or at nine.");
+	const saved = await user.api.patch(`/api/drafts/${again.id}`, {
+		data: {
+			mailboxId: user.mailboxId,
+			from: `${username}@example.com`,
+			to: "noor@example.org",
+			subject: "Changed elsewhere",
+			html: changed,
+		},
+	});
+	expect(saved.ok(), await saved.text()).toBe(true);
+	await page.goto(`/drafts/${again.id}`);
+	const stays = sheet.getByRole("alert").filter({ hasText: "quoted text was changed" });
+	await expect(stays).toBeVisible({ timeout: 60_000 });
+	await expect(sheet.getByRole("button", { name: "Try again" })).toHaveCount(0);
+	await stays.getByRole("button", { name: "Dismiss" }).click();
+	await expect(stays).toHaveCount(0);
+	await sheet.getByRole("button", { name: "Show quoted text" }).click();
+	await expect(sheet.getByText("Or at nine.")).toBeVisible();
+	await user.api.delete(`/api/drafts/${again.id}`);
+	await setSendingSettings(user.api, { undoSeconds: 0 });
 	await context.close();
 });

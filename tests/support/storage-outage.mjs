@@ -32,6 +32,7 @@ await build({
 			export { runDatabasePruning } from "./src/lib/maintenance/pruning.ts";
 			export { POST as undoRoute } from "./src/app/api/send/undo/route.ts";
 			export { POST as sendRoute } from "./src/app/api/send/route.ts";
+			export { POST as draftCreateRoute } from "./src/app/api/drafts/route.ts";
 			export { POST as sendNowRoute } from "./src/app/api/messages/[messageId]/send-now/route.ts";
 			export { GET as originalRoute } from "./src/app/api/messages/[messageId]/original/route.ts";
 			export { GET as attachmentRoute } from "./src/app/api/messages/[messageId]/attachments/[attachmentId]/route.ts";
@@ -213,6 +214,8 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 		await breathe();
 		if (url.host === STORE_HOST) {
 			state.storeRequests += 1;
+			// A store that takes the request and never answers it.
+			if (state.outage === "hang") await new Promise(() => {});
 			if (state.outageFrom === url.pathname) state.outage = "network";
 			if (state.outage) throw new TypeError("fetch failed: secret detail");
 			const refused = state.fault?.(init.method ?? "GET", url.pathname) ?? state.refused.get(url.pathname);

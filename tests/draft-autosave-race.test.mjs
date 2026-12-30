@@ -84,12 +84,18 @@ function mountAutosave(t) {
 	};
 	let autosave;
 	let paused = false;
+	/** What a closed composer handed over as not saved. */
+	const lost = [];
+	const onLost = (snapshot, draftId) => lost.push([snapshot.payload.subject, draftId]);
 	function Harness({ subject }) {
 		const snapshot = { payload: { subject }, attachments: [], storeAttachments: false };
-		autosave = useDraftAutosave(snapshot, setters, { paused });
+		autosave = useDraftAutosave(snapshot, setters, { paused, onLost });
 		return null;
 	}
 	return {
+		lost,
+		/** A stored draft was put into the composer. */
+		markOpened: () => act(async () => autosave.markOpened()),
 		/** The subjects of the requests sent so far, in order. */
 		sent: () => requests.map((request) => request.subject),
 		/** Shows `subject` in the composer without waiting for the debounce. */
@@ -273,4 +279,62 @@ test("two tries that wait for the same failing save do not pass while its retry 
 	await composer.answer(2, 500);
 	assert.equal(await first.saved, false);
 	assert.equal(await second.saved, false);
+});
+
+test("closing just before a save that fails hands the last words over, after one more try", async (t) => {
+	const composer = mountAutosave(t);
+	await composer.type("A");
+	await composer.answer(0);
+	await composer.show("A and the last words");
+	await composer.close();
+	await composer.answer(1, 503);
+	assert.deepEqual(composer.lost, [["A and the last words", "draft_1"]]);
+});
+
+test("closing after a save that failed tries it once more, and hands over only when that fails too", async (t) => {
+	for (const [status, lost] of [
+		[200, []],
+		[503, [["A", null]]],
+	]) {
+		const composer = mountAutosave(t);
+		await composer.type("A");
+		await composer.answer(0, 503);
+		await composer.close();
+		assert.deepEqual(composer.sent(), ["A", "A"]);
+		await composer.answer(1, status);
+		assert.deepEqual(composer.lost, lost);
+		t.mock.timers.reset();
+	}
+});
+
+test("nothing is handed over that was saved, or that was sent or deleted", async (t) => {
+	const saved = mountAutosave(t);
+	await saved.show("A");
+	await saved.close();
+	await saved.answer(0);
+	assert.deepEqual(saved.lost, []);
+	t.mock.timers.reset();
+	const sent = mountAutosave(t);
+	await sent.type("A");
+	await sent.answer(0, 503);
+	await sent.cancelPendingSave();
+	await sent.close();
+	assert.deepEqual(sent.lost, []);
+});
+
+test("a stored draft closed as it was opened is not said to be unsaved, and one changed is", async (t) => {
+	for (const [typed, lost] of [
+		[null, []],
+		["Changed", [["Changed", null]]],
+	]) {
+		const composer = mountAutosave(t);
+		await composer.show("");
+		await composer.markOpened();
+		await composer.show("As stored");
+		if (typed) await composer.show(typed);
+		await composer.close();
+		await composer.answer(0, 503);
+		assert.deepEqual(composer.lost, lost);
+		t.mock.timers.reset();
+	}
 });

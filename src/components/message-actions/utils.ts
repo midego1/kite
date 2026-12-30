@@ -10,8 +10,18 @@ import { getEmailAddress, normalizeEmailAddress, splitEmailAddressList } from "@
 import { getLatestEmailContent } from "@/lib/email/reply-content-utils";
 import { formatUserDateText } from "@/lib/time/utils";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
-import { escapeHtml, htmlToPlainText, textToHtml, wrapQuotedHtml } from "@/components/compose/rich-text-utils";
-import { textOnlyQuoteMark, type TextOnlyQuote } from "@/components/compose/text-only-quote-utils";
+import {
+	escapeHtml,
+	htmlToPlainText,
+	splitStoredDraftHtml,
+	textToHtml,
+	wrapQuotedHtml,
+} from "@/components/compose/rich-text-utils";
+import {
+	noteTextOnlyQuoteAsMade,
+	textOnlyQuoteMark,
+	type TextOnlyQuote,
+} from "@/components/compose/text-only-quote-utils";
 import { bodiesToQuote } from "./original-message";
 import type {
 	BlockMessageContactInput,
@@ -267,6 +277,11 @@ export function buildForwardHtml(
 	return wrapQuotedHtml(`${header}${original ?? ""}`);
 }
 
+/** A marked quote also notes how it looks, as the composer will read it, so that a later change to it is seen. */
+function asMade(html: string, mark: TextOnlyQuote | null): string {
+	return mark ? noteTextOnlyQuoteAsMade(html, splitStoredDraftHtml(html, null).quoted ?? "") : html;
+}
+
 /**
  * A forward keeps the original's attachments (copied onto the draft server-side)
  * and references its Message-ID so recipients who already have it see the link.
@@ -274,7 +289,7 @@ export function buildForwardHtml(
 export async function createForwardDraft({ mailboxId, ownAddress, message, bodyText, bodyHtml }: ForwardDraftInput) {
 	const { textOnly, ...bodies } = await bodiesToQuote(message, { bodyText, bodyHtml });
 	const mark: TextOnlyQuote | null = textOnly ? { kind: "forward", messageId: message.id } : null;
-	const html = buildForwardHtml(message, bodies.bodyText, bodies.bodyHtml, mark);
+	const html = asMade(buildForwardHtml(message, bodies.bodyText, bodies.bodyHtml, mark), mark);
 	const response = await authFetch("/api/drafts", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -313,7 +328,7 @@ export async function createReplyDraft({
 	if (recipients.to.length === 0) throw new Error("Sender address is required");
 	const { textOnly, ...bodies } = await bodiesToQuote(original, { bodyText, bodyHtml });
 	const mark: TextOnlyQuote | null = original && textOnly ? { kind: "reply", messageId: original.id } : null;
-	const html = buildReplyQuoteHtml(senderAddress, sentAt, bodies.bodyText, bodies.bodyHtml, mark) ?? "";
+	const html = asMade(buildReplyQuoteHtml(senderAddress, sentAt, bodies.bodyText, bodies.bodyHtml, mark) ?? "", mark);
 
 	const response = await authFetch("/api/drafts", {
 		method: "POST",

@@ -2,13 +2,14 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { ClosedMessageHost } from "@/components/compose/closed-message-host";
 import { LazyComposeForm, preloadComposeForm } from "@/components/compose/compose-form-lazy";
 import { useCompose } from "@/components/compose/compose-context";
 import { InlineComposerPortal } from "@/components/compose/inline-reply-composer";
 import { UndoSendHost } from "@/components/compose/undo-send-host";
 
 export function FloatingComposer() {
-	const { open, draftId, placement, closeComposer } = useCompose();
+	const { open, draftId, placement, closedMessage, closeComposer } = useCompose();
 	const router = useRouter();
 
 	// Kept out of the first paint, then fetched while idle so opening Compose is still instant.
@@ -30,9 +31,10 @@ export function FloatingComposer() {
 				<InlineComposerPortal />
 			) : (
 				<LazyComposeForm
-					key={draftId ?? "new"}
+					key={closedMessage?.key ?? draftId ?? "new"}
 					mode="popup"
 					draftIdToLoad={draftId}
+					closedMessage={closedMessage}
 					onClose={() => {
 						closeComposer();
 						// Only the reader of this composer's own draft closes with it. A send answers late, by when the page may
@@ -43,6 +45,7 @@ export function FloatingComposer() {
 				/>
 			)}
 			<UndoSendHost />
+			<ClosedMessageHost />
 		</>
 	);
 }

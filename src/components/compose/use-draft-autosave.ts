@@ -40,7 +40,8 @@ type DraftUploads = { tried: Set<string>; stored: Set<string> };
  * any other edit, and nothing is saved while `paused` (a send review is open).
  *
  * A switch or a sign-out asks whether the draft holds everything (`saveAll`); after a failed save it saves once more
- * on the next try, unless a send review is open or the composer gave the message up (`cancelPendingSave`).
+ * on the next try, unless a send review is open or the composer gave the message up (`cancelPendingSave`). A composer
+ * that closes asks the same, and hands what the draft then does not hold to `onLost`.
  *
  * The setters must be stable (React state setters): the save queue keeps the
  * ones from the first render.
@@ -48,7 +49,10 @@ type DraftUploads = { tried: Set<string>; stored: Set<string> };
 export function useDraftAutosave(
 	snapshot: ComposeDraftSnapshot | null,
 	setters: AutosaveSetters,
-	{ paused = false }: { paused?: boolean } = {},
+	{
+		paused = false,
+		onLost,
+	}: { paused?: boolean; onLost?: (snapshot: ComposeDraftSnapshot, draftId: string | null) => void } = {},
 ) {
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// The debounced save not started yet; it still runs if the composer closes first.
@@ -58,6 +62,12 @@ export function useDraftAutosave(
 	const pausedNow = useRef(paused);
 	// What the composer held when it was sent or deleted: saving it again could bring the draft back.
 	const givenUp = useRef<ComposeDraftSnapshot | null>(null);
+	// A loaded draft as the composer first held it (`markOpened`): closed like that, nothing of the person's is unsaved.
+	const opened = useRef<{ payload: string | null } | null>(null);
+	const lost = useRef(onLost);
+	useEffect(() => {
+		lost.current = onLost;
+	});
 	const [{ account, draftSaves, uploads, requested }] = useState(() => {
 		const created: DraftUploads = { tried: new Set(), stored: new Set() };
 		// The draft and content the saves asked for so far leave on the server.
@@ -89,6 +99,7 @@ export function useDraftAutosave(
 	/** Queues a save and remembers what it will leave on the draft. */
 	const enqueueSave = useCallback(
 		(next: ComposeDraftSnapshot) => {
+			if (opened.current?.payload && opened.current.payload !== JSON.stringify(next.payload)) opened.current = null;
 			requested.request(next, autosaveKey(draftSaves.draftId, next));
 			return draftSaves.enqueue(next);
 		},
@@ -98,6 +109,8 @@ export function useDraftAutosave(
 	useEffect(() => {
 		latest.current = snapshot;
 		pausedNow.current = paused;
+		if (snapshot && opened.current && !opened.current.payload)
+			opened.current.payload = JSON.stringify(snapshot.payload);
 		// A save while a send review is open would change the draft under the review and void it.
 		const next =
 			snapshot && !paused && requested.needsSave(autosaveKey(draftSaves.draftId, snapshot)) ? snapshot : null;
@@ -148,11 +161,22 @@ export function useDraftAutosave(
 	// Closing the composer (or opening another draft) unmounts it; save what was typed in the last moment.
 	useEffect(() => {
 		return () => {
+			if (hasLeftAccount(account)) return void flush();
 			// Closed or not, a switch right after still waits for it.
-			const forget = hasLeftAccount(account) ? () => {} : saveBeforeSwitch(saveAll);
-			void flush().finally(forget);
+			const forget = saveBeforeSwitch(saveAll);
+			// The composer as it was when it closed, not as a later one is.
+			const keep = lost.current;
+			void saveAll()
+				.then((saved) => {
+					const last = latest.current;
+					// Sent or deleted, under review (which saves by itself), or a draft nobody changed.
+					if (saved || !last || last === givenUp.current || pausedNow.current) return;
+					if (opened.current?.payload === JSON.stringify(last.payload) && !last.attachments.length) return;
+					if (!hasLeftAccount(account)) keep?.(last, draftSaves.draftId);
+				})
+				.finally(forget);
 		};
-	}, [account, flush, saveAll]);
+	}, [account, draftSaves, flush, saveAll]);
 
 	return {
 		draftSaves,
@@ -161,6 +185,14 @@ export function useDraftAutosave(
 		saveAll,
 		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
 		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => holds(next)),
+		/** A stored draft was put into the composer: until it is changed, closing it loses nothing. */
+		markOpened() {
+			opened.current = { payload: null };
+		},
+		/** The message is the composer's again after `cancelPendingSave`, with nothing sent or deleted. */
+		takeUp() {
+			givenUp.current = null;
+		},
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */
 		cancelPendingSave() {
 			if (saveTimer.current) clearTimeout(saveTimer.current);

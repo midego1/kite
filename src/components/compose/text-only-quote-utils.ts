@@ -1,14 +1,20 @@
 /**
  * The mark on a quote that holds only the text of a message whose HTML could not be read. It stands on the quote's first
  * element, which Kite writes, so nothing in the quoted mail can bring one. A draft keeps it, so that the composer still
- * says so after closing and opening again, and can put the formatting back; the composer takes it out of what it sends.
+ * says so after closing and opening again, and can put the formatting back. It is taken out where the mail leaves Kite.
+ *
+ * Beside it stands how the quote looked when Kite made it. Another mail app can change the draft, and a quote that is no
+ * longer the one Kite made is not replaced.
  */
 export type TextOnlyQuote = { kind: "reply" | "forward"; messageId: string };
 
 const TEXT_ONLY_QUOTE_ATTRIBUTE = "data-kite-text-only";
+const QUOTE_AS_MADE_ATTRIBUTE = "data-kite-text-only-as";
 
 const FIRST_ELEMENT = /^\s*<div\b[^>]*>/i;
 const MARK = new RegExp(` ${TEXT_ONLY_QUOTE_ATTRIBUTE}="(reply|forward)-([\\w-]+)"`, "i");
+const AS_MADE = new RegExp(` ${QUOTE_AS_MADE_ATTRIBUTE}="([0-9a-f]+)"`, "i");
+const TAG = /<(\/?)([a-z0-9-]+)(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
 
 // A dash and no colon: with one the value reads as an address of an unknown kind, and the sanitizer drops it.
 /** The attribute, with its leading space, for the first element of the quote; nothing for a quote that is whole. */
@@ -22,5 +28,30 @@ export function readTextOnlyQuote(quotedHtml: string | null): TextOnlyQuote | nu
 }
 
 export function withoutTextOnlyMark(quotedHtml: string): string {
-	return quotedHtml.replace(FIRST_ELEMENT, (element) => element.replace(MARK, ""));
+	return quotedHtml.replace(FIRST_ELEMENT, (element) => element.replace(MARK, "").replace(AS_MADE, ""));
+}
+
+/**
+ * The quote's elements and words, as a number (FNV-1a). Attributes and white space are left out: saving a draft adds
+ * writing directions, and another program may lay the same HTML out differently.
+ */
+function fingerprint(quotedHtml: string): string {
+	const shape = quotedHtml.replace(TAG, "<$1$2>").replace(/&nbsp;|\s+/g, "");
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < shape.length; index += 1) hash = Math.imul(hash ^ shape.charCodeAt(index), 0x01000193);
+	return (hash >>> 0).toString(16);
+}
+
+/**
+ * Notes on a marked quote how it looks now. `html` is the new draft body that holds it, `quotedHtml` the quote as the
+ * composer reads it back from there.
+ */
+export function noteTextOnlyQuoteAsMade(html: string, quotedHtml: string): string {
+	return html.replace(MARK, (mark) => `${mark} ${QUOTE_AS_MADE_ATTRIBUTE}="${fingerprint(quotedHtml)}"`);
+}
+
+/** Whether the marked quote is another one than Kite made. False for a quote that says nothing about that. */
+export function isTextOnlyQuoteChanged(quotedHtml: string | null): boolean {
+	const made = AS_MADE.exec(FIRST_ELEMENT.exec(quotedHtml ?? "")?.[0] ?? "")?.[1];
+	return !!made && made !== fingerprint(quotedHtml ?? "");
 }

@@ -26,7 +26,12 @@ await build({
 		contents: `
 			export { createForwardDraft, createReplyDraft } from "./src/components/message-actions/utils.ts";
 			export { useTextOnlyQuote } from "./src/components/compose/use-text-only-quote.ts";
-			export { readTextOnlyQuote, withoutTextOnlyMark } from "./src/components/compose/text-only-quote-utils.ts";
+			export {
+				isTextOnlyQuoteChanged,
+				readTextOnlyQuote,
+				withoutTextOnlyMark,
+			} from "./src/components/compose/text-only-quote-utils.ts";
+			export { ComposeLastingNotices } from "./src/components/compose/compose-toast.tsx";
 			export { joinQuotedHtml, splitStoredDraftHtml } from "./src/components/compose/rich-text-utils.ts";
 			export { composeTitle } from "./src/components/compose/compose-header.tsx";
 			export { keptConversation } from "./src/components/messages/reader-thread-copy-utils.ts";
@@ -75,7 +80,7 @@ function server(t) {
 		}
 		assert.equal(String(url), "/api/messages/msg_1");
 		state.asked += 1;
-		return state.answer();
+		return state.answer(init);
 	});
 	t.mock.method(toast, "error", (message) => void state.said.push(message));
 	return state;
@@ -159,7 +164,6 @@ async function notice(t, kind) {
 	state.answer = textOnly("unavailable");
 	await make[kind]({ ...MESSAGE, htmlBodyMissing: "unavailable" }, held);
 	const stored = quoteOf(draftHtml(state));
-	const reports = [];
 	const reactRoot = createRoot(document.createElement("div"));
 	t.after(() => act(async () => reactRoot.unmount()));
 	const now = {};
@@ -171,28 +175,26 @@ async function notice(t, kind) {
 			quotedHtml,
 			setQuotedHtml,
 			withoutRemovedFiles: (html) => (removed ? html.replace(/<img[^>]*>/, "") : html),
-			report: (report) => reports.push(report.message),
 		});
 		return null;
 	}
 	await act(async () => reactRoot.render(createElement(Harness)));
-	const retry = () => act(async () => now.quote.retry());
-	return { state, now, reports, retry, stored };
+	const retry = () => act(async () => now.quote.notice.retry());
+	return { state, now, retry, stored };
 }
 
 for (const kind of ["reply", "forward"])
 	test(`Try again on a ${kind} leaves everything while the storage is away, then puts the formatting in the quote`, async (t) => {
-		const { state, now, reports, retry, stored } = await notice(t, kind);
-		assert.match(now.quote.message, /only the text of the original message is quoted/);
+		const { state, now, retry, stored } = await notice(t, kind);
+		assert.match(now.quote.notice.message, /only the text of the original message is quoted/);
 		await retry();
 		assert.equal(now.quotedHtml, stored);
-		assert.match(now.quote.message, /only the text/);
-		assert.match(reports.join(), /still cannot be reached/);
+		assert.match(now.quote.notice.message, /only the text/);
 		state.answer = whole;
 		await retry();
 		assert.match(now.quotedHtml, /<b>Sam<\/b>/);
 		assert.match(now.quotedHtml, kind === "reply" ? /wrote:/ : /Forwarded message/);
-		assert.equal(now.quote.message, null);
+		assert.equal(now.quote.notice, null);
 		// A forward names the pictures it brought along; a reply has none.
 		assert.equal(/cid:plan@x/.test(now.quotedHtml), kind === "forward");
 	});
@@ -201,7 +203,7 @@ test("Try again when the HTML turns out to be gone keeps the text and stops aski
 	const { state, now, retry } = await notice(t, "reply");
 	state.answer = textOnly("gone");
 	await retry();
-	assert.equal(now.quote.message, null);
+	assert.equal(now.quote.notice, null);
 	assert.match(now.quotedHtml, /the plan follows/);
 	assert.match(state.said.join(), /no longer stored/);
 });
@@ -210,7 +212,7 @@ test("a picture whose file is removed while Try again waits does not come back w
 	const { state, now } = await notice(t, "forward");
 	let answer;
 	state.answer = () => new Promise((resolve) => (answer = resolve));
-	await act(async () => now.quote.retry());
+	await act(async () => void now.quote.notice.retry());
 	await act(async () => now.setRemoved(true));
 	await act(async () => answer(whole()));
 	assert.match(now.quotedHtml, /<b>Sam<\/b>/);
@@ -221,10 +223,102 @@ test("an answer that comes after the quote was sent or replaced changes nothing"
 	const { state, now } = await notice(t, "reply");
 	let answer;
 	state.answer = () => new Promise((resolve) => (answer = resolve));
-	await act(async () => now.quote.retry());
+	await act(async () => void now.quote.notice.retry());
 	await act(async () => now.setQuotedHtml(null));
 	await act(async () => answer(whole()));
 	assert.equal(now.quotedHtml, null);
+});
+
+for (const kind of ["reply", "forward"])
+	test(`a ${kind} whose quote another mail app changed keeps it, and says so until dismissed`, async (t) => {
+		const { now, stored } = await notice(t, kind);
+		const changed = stored.replace("the plan follows.", "the plan follows.<br>Yes, on Monday.");
+		assert.notEqual(changed, stored);
+		await act(async () => now.setQuotedHtml(changed));
+		assert.match(now.quote.notice.message, /quoted text was changed/);
+		assert.equal(now.quote.notice.retry, undefined);
+		await act(async () => now.quote.notice.dismiss());
+		assert.equal(now.quote.notice, null);
+		assert.match(now.quotedHtml, /Yes, on Monday\./);
+		assert.doesNotMatch(now.quotedHtml, /text-only/);
+	});
+
+test("a quote changed while Try again waits is not replaced", async (t) => {
+	const { state, now, stored } = await notice(t, "reply");
+	let answer;
+	state.answer = () => new Promise((resolve) => (answer = resolve));
+	await act(async () => void now.quote.notice.retry());
+	const changed = stored.replace("</blockquote>", "<div>And a note</div></blockquote>");
+	await act(async () => now.setQuotedHtml(changed));
+	await act(async () => answer(whole()));
+	assert.equal(now.quotedHtml, changed);
+});
+
+test("saving a draft, another layout of its HTML and writing directions do not count as a change", async (t) => {
+	const state = server(t);
+	state.answer = textOnly("unavailable");
+	const bodyText = "שלום Sam,\n\n  the plan  follows & <more>.";
+	await make.reply({ ...MESSAGE, htmlBodyMissing: "unavailable" }, { bodyText, bodyHtml: null });
+	const opened = quoteOf(draftHtml(state));
+	const saved = quoteOf(composer.joinQuotedHtml("<p>Mine</p>", opened));
+	const elsewhere = saved.replaceAll("<br>", "<br/>\n\t").replace("<blockquote", '<blockquote dir="rtl" class="x>y"');
+	for (const quote of [opened, saved, quoteOf(composer.joinQuotedHtml("", elsewhere))])
+		assert.equal(composer.isTextOnlyQuoteChanged(quote), false, quote);
+	// A draft made before the quote noted how it looked: as before, it is replaced.
+	const older = opened.replace(/ data-kite-text-only-as="\w+"/, "").replace("follows", "changed");
+	assert.equal(composer.isTextOnlyQuoteChanged(older), false);
+});
+
+test("a storage that never answers counts as away after ten seconds, and a late answer changes nothing", async (t) => {
+	const state = server(t);
+	let late;
+	state.answer = (init) =>
+		new Promise((resolve, reject) => {
+			late = () => resolve(whole());
+			init?.signal?.addEventListener("abort", () => reject(init.signal.reason));
+		});
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const made = make.reply({ ...MESSAGE, htmlBodyMissing: "unavailable" }, held);
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
+	await settle();
+	t.mock.timers.tick(9_999);
+	await settle();
+	assert.equal(state.drafts.length, 0);
+	t.mock.timers.tick(1);
+	for (let turn = 0; turn < 20 && !state.drafts.length; turn += 1) await settle();
+	assert.equal(state.drafts.length, 1, "the reply is made with the text alone");
+	assert.deepEqual(composer.readTextOnlyQuote(quoteOf(draftHtml(state))), { kind: "reply", messageId: "msg_1" });
+	await made;
+	late();
+	await settle();
+	assert.equal(state.drafts.length, 1);
+});
+
+test("a Try again that fails is seen to be under way and to have failed, each time", async (t) => {
+	const container = document.createElement("div");
+	const reactRoot = createRoot(container);
+	t.after(() => act(async () => reactRoot.unmount()));
+	let answer;
+	const notices = [{ message: "Only text.", retry: () => new Promise((resolve) => (answer = resolve)) }];
+	await act(async () =>
+		reactRoot.render(createElement(composer.ComposeLastingNotices, { notices, onAction: () => {} })),
+	);
+	const alert = () => container.querySelector('[role="alert"]').textContent;
+	const button = () => container.querySelector("button");
+	const seen = [alert()];
+	for (let turn = 0; turn < 2; turn += 1) {
+		await act(async () => button().click());
+		assert.equal(button().textContent, "Trying…");
+		assert.equal(button().disabled, true);
+		await act(async () => answer(false));
+		assert.equal(button().disabled, false);
+		seen.push(alert());
+	}
+	assert.deepEqual(seen, [
+		"Only text.Try again",
+		"Only text. Tried again, without success.Try again",
+		"Only text. Tried again 2 times, without success.Try again",
+	]);
 });
 
 test("a composer that could not save says so in its title, also in a reply and a forward", () => {

@@ -4,6 +4,7 @@ import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
@@ -488,7 +489,8 @@ async function findReferencedKeys(
  * Deletes the objects of rows that are already gone, keeping every object a remaining row still names
  * (`docs/specs/attachments-once.md` §5.4). Callers delete their rows first: if storage fails afterwards the cost is an
  * orphaned object, never a missing file that another message still uses. It never throws, since the rows are gone
- * and the request has done its work; what could not be deleted now is deleted later (`object-deletes.ts`).
+ * and the request has done its work; what could not be deleted now is deleted later (`object-deletes.ts`). So is
+ * everything while the database is restored: the rows that name an object may be on their way back.
  */
 export async function deleteUnreferencedObjects(
 	env: CloudflareEnv,
@@ -497,11 +499,14 @@ export async function deleteUnreferencedObjects(
 	let keys: string[];
 	try {
 		keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
+		if (keys.length && (await restoreIsUnderWay(env))) return await rememberDeletes(env, { keys, stores: [] });
 	} catch (error) {
 		// Whether a row still names these is asked again before they are deleted.
-		const { attachmentKeys, rawKeys } = referenceCheckedKeys(candidates);
-		await rememberDeletes(env, { keys: [...attachmentKeys, ...rawKeys], stores: [] }, error);
-		keys = planObjectDeletion({ ownedKeys: candidates.ownedKeys }, { attachmentKeys: [], rawKeys: [] });
+		return rememberDeletes(
+			env,
+			{ keys: planObjectDeletion(candidates, { attachmentKeys: [], rawKeys: [] }), stores: [] },
+			error,
+		);
 	}
 	for (const batch of chunkArray(keys, R2_DELETE_BATCH)) await deleteObjectsOrLater(env, batch);
 }

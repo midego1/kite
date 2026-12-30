@@ -4,9 +4,13 @@ import { createLogger } from "../src/lib/logger.mjs";
 import { bundleModules } from "./support/modules-bundle.mjs";
 
 // worker-utils reads the module manifests, which Node cannot load as raw TypeScript.
-const { describeQueueMessage, queueMetric } = await bundleModules("kite-queue-log-context-", [
-	["describeQueueMessage, queueMetric", "worker-utils.ts"],
-]);
+const { describeQueueMessage, isInboundQueueMessage, isProviderNotice, queueMetric } = await bundleModules(
+	"kite-queue-log-context-",
+	[
+		["describeQueueMessage, isInboundQueueMessage, queueMetric", "worker-utils.ts"],
+		["isProviderNotice", "src/lib/email/provider-notice-utils.ts"],
+	],
+);
 
 const inbound = {
 	from: "sender@example.com",
@@ -34,6 +38,17 @@ test("queue messages are described by kind without addresses or headers", () => 
 	assert.deepEqual(describeQueueMessage({ kind: "backup.run", backupId: "bak_1" }), { kind: "backup" });
 	for (const value of [null, "text", 1, {}, { kind: "constructor" }, { kind: "private@example.com" }])
 		assert.deepEqual(describeQueueMessage(value), { kind: "unknown" });
+});
+
+test("a provider's notice that waited for a restore is work of the inbound queue, and its content stays out of the log", () => {
+	const notice = { kind: "inbound.provider_notice", provider: "ses", body: "private", token: "private", cameInAt: 1 };
+	assert.ok(isProviderNotice(notice));
+	assert.ok(isInboundQueueMessage(notice));
+	assert.deepEqual(describeQueueMessage(notice), { kind: "inbound" });
+	for (const value of [null, "text", {}, { kind: "email.scheduled" }, inbound])
+		assert.equal(isProviderNotice(value), false);
+	assert.ok(isInboundQueueMessage(inbound));
+	assert.equal(isInboundQueueMessage({ kind: "email.scheduled" }), false);
 });
 
 test("an unexpected raw key shape is left out of the context", () => {

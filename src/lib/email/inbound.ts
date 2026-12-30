@@ -84,16 +84,20 @@ export async function processInboundMessage(
 	// the queue retries it and needs the object. So does one that is held because a restore ran meanwhile.
 	const dropRaw = async () => {
 		await assertWholeSince(env, since);
+		const failed = (error: unknown) => console.error(`Raw cleanup failed for ${payload.rawR2Key}`, error);
 		try {
 			const [referenced] = await db
 				.select({ id: messages.id })
 				.from(messages)
 				.where(eq(messages.rawR2Key, payload.rawR2Key))
 				.limit(1);
-			if (!referenced) await env.BUCKET.delete(payload.rawR2Key);
+			if (referenced) return;
 		} catch (error) {
-			console.error(`Raw cleanup failed for ${payload.rawR2Key}`, error);
+			return failed(error);
 		}
+		// Again, because that lookup may have met the empty table as well.
+		await assertWholeSince(env, since);
+		await env.BUCKET.delete(payload.rawR2Key).catch(failed);
 	};
 
 	if (!decision) {

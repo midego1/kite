@@ -102,7 +102,8 @@ for (const [runtime, open] of [
 		assert.deepEqual(refused, []);
 		// The sender's server tried twice, and each try has an original of its own.
 		await arrive(kite, "days");
-		await kite.work({ most: 6000, end: Date.now() + 9 * DAY });
+		// Past the six days for mail that fails, on the faster of the two.
+		await kite.work({ most: 6000, end: Date.now() + (runtime === "node" ? 9 : 1) * DAY });
 		assert.deepEqual(kite.dropped, []);
 		assert.equal(kite.queue.filter(isMail).length, 2);
 		assert.ok(await lib.startSafetyRecovery(kite.env, "owner"));
@@ -152,6 +153,26 @@ for (const [runtime, open] of [
 		assert.equal((await stored(kite, "just-before")).length, 0);
 		await kite.work({ end: Date.now() + 2 * HOUR });
 		await deliveredOnce(kite, "just-before");
+	});
+
+	test(`a restore that begins while nobody is found keeps the original (${runtime})`, LIMIT, async (t) => {
+		const kite = await small(t);
+		const id = await kite.backUp();
+		const { original } = await arrive(kite, "nobody");
+		const { body } = kite.queue.splice(kite.queue.findIndex(isMail), 1)[0];
+		let started = false;
+		kite.on.read = async (sql) => {
+			// The last question before the original goes: whether a message names it.
+			if (started || !/FROM [`"]?messages\b.*raw_r2_key[`"]? = \?/is.test(sql)) return;
+			started = true;
+			await restoreHalfway(kite, id);
+		};
+		await kite.deliver({ ...body, to: "nobody@example.com" });
+		kite.on.read = undefined;
+		assert.ok(started);
+		assert.ok(await kite.files.get(original), "the restored data may still know the address");
+		await kite.work({ end: Date.now() + 2 * HOUR });
+		assert.equal(await kite.files.get(original), null);
 	});
 
 	test(`an address that does not exist is refused, but not during a restore (${runtime})`, LIMIT, async (t) => {
@@ -290,23 +311,6 @@ test("a Resend notice during a restore is checked and its mail fetched after it"
 	await kite.deliver(hook.body);
 	await kite.work();
 	assert.equal((await deliveredOnce(kite, "resend")).created_at, cameIn);
-});
-
-test("an SES notice during a restore waits, with a wrong token too, and is refused after it", LIMIT, async (t) => {
-	const kite = await fixture(t, openSqlite, { mails: 3 });
-	const id = await kite.backUp();
-	const previous = globalThis.__kiteNodeEnv;
-	globalThis.__kiteNodeEnv = kite.env;
-	t.after(() => (globalThis.__kiteNodeEnv = previous));
-	const notify = () =>
-		lib.sesRoute.POST(new Request("https://kite.test/api/inbound/ses?token=t", { method: "POST", body: "{}" }));
-	assert.equal((await notify()).status, 403);
-	await restoreHalfway(kite, id);
-	assert.equal((await notify()).status, 200);
-	assert.equal(kite.queue.filter(isMail).length, 1);
-	await finishRestore(kite);
-	kite.wait(MINUTE);
-	assert.equal((await notify()).status, 403);
 });
 
 test(

@@ -2,7 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { getDb } from "@/db";
 import { domains, mailboxes, messages } from "@/db/schema";
-import { databaseState, restoreIsUnderWay } from "@/lib/backups/restore-job-store";
+import { databaseState, DatabaseRestoringError, restoreIsUnderWay } from "@/lib/backups/restore-job-store";
 import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import { messageAttachmentKeys } from "@/lib/email/attachments";
@@ -181,7 +181,10 @@ export async function processMailboxPurge(env: CloudflareEnv, payload: MailboxPu
  */
 export async function deleteDomainWithMailboxes(env: CloudflareEnv, domainId: string): Promise<MailboxDeletionResult> {
 	const db = getDb(env);
+	const before = await databaseState(env);
 	const rows = await db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.domainId, domainId));
+	// No mailbox in tables that a restore empties does not mean that there is none.
+	if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env))) throw new DatabaseRestoringError();
 	if (rows.length) await db.update(mailboxes).set({ disabled: true }).where(eq(mailboxes.domainId, domainId));
 	const deadline = Date.now() + MAILBOX_PURGE_REQUEST_BUDGET_MS;
 	let completed = true;

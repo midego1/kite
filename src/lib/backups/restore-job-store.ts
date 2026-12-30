@@ -53,6 +53,13 @@ export async function restoreBlocksMigrations(bucket: R2Bucket): Promise<boolean
 	return (await databaseState({ BUCKET: bucket })).state === "restoring";
 }
 
+/** Refuses what a person asked for and cannot be taken back, while the database is restored or half restored. */
+export class DatabaseRestoringError extends Error {
+	constructor() {
+		super("The database is being restored, so nothing was deleted. Try again when that is done.");
+	}
+}
+
 /** Whether the rows cannot be trusted to say what is in use, also when a restore stopped half way. */
 export async function restoreIsUnderWay(env: CloudflareEnv): Promise<boolean> {
 	return (await databaseState(env)).state !== "whole";

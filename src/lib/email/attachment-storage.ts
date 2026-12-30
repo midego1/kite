@@ -20,7 +20,7 @@ import {
 	toRawLocation,
 } from "./attachment-storage-utils";
 import { createBase64DecodeStream } from "./mime-index-utils";
-import { deleteObjectsOrLater, rememberDeletes } from "./object-deletes";
+import { deleteObjectsOrLater, namedKeys, rememberDeletes } from "./object-deletes";
 import type {
 	AttachmentByteRange,
 	AttachmentRef,
@@ -504,7 +504,11 @@ export async function deleteUnreferencedObjects(
 		const before = keys.length ? await databaseState(env) : null;
 		if (before && !wasWholeSince(before, since)) {
 			// One that has just ended may have been putting rows back while they were read, so they are read again.
-			if (before.state === "whole") keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
+			// This time also the bodies: a mail that came back names those of its own too.
+			if (before.state === "whole") {
+				const named = await namedKeys(env, keys);
+				keys = keys.filter((key) => !named.has(key));
+			}
 			if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env)))
 				return await rememberDeletes(env, { keys, stores: [] });
 		}

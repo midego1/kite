@@ -142,6 +142,10 @@ for (const [runtime, open] of [
 
 	test(`files of mail deleted while a restore ends are kept when a row names them (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open, { mails: 2 });
+		const { id } = await kite.DB.prepare("SELECT id FROM messages WHERE raw_r2_key = ?").bind(mailKey(0)).first();
+		const body = `bodies/${id}.html`;
+		await kite.files.put(body, "<p>Hello</p>");
+		await kite.run("UPDATE messages SET html_body_key = ? WHERE id = ?", body, id);
 		const older = await kite.backUp();
 		await restoreHalfway(kite, older);
 		let ended = false;
@@ -160,17 +164,18 @@ for (const [runtime, open] of [
 				await kite.handle(kite.queue.splice(next, 1)[0].body);
 			}
 		};
-		const row = { id: "msg-gone", mailboxId: "mailbox-a", rawR2Key: mailKey(0), status: "trash" };
+		const row = { id, mailboxId: "mailbox-a", rawR2Key: mailKey(0), status: "trash" };
 		await lib.permanentlyDeleteMessages(kite.env, lib.getDb(kite.env), "owner", [row], "empty");
 		kite.on.read = undefined;
 		kite.on.get = get;
 		assert.equal((await jobOf(kite)).status, "completed");
 		assert.equal(await mailCount(kite), 2);
 		assert.equal((await kite.keys("inbound/")).length, 2, "a mail lost its original");
+		assert.deepEqual(await kite.keys("bodies/"), [body], "a mail lost its text with markup");
 		// Mail deleted right after a restore takes its files along at once.
-		const real = await kite.DB.prepare("SELECT id FROM messages WHERE raw_r2_key = ?").bind(mailKey(0)).first();
-		await lib.permanentlyDeleteMessages(kite.env, lib.getDb(kite.env), "owner", [{ ...row, id: real.id }], "empty");
+		await lib.permanentlyDeleteMessages(kite.env, lib.getDb(kite.env), "owner", [row], "empty");
 		assert.deepEqual(await kite.keys("inbound/"), [mailKey(1)]);
+		assert.deepEqual(await kite.keys("bodies/"), []);
 	});
 
 	test(`Drive deletes nothing for good during a restore (${runtime})`, LIMIT, async (t) => {

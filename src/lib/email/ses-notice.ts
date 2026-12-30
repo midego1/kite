@@ -46,7 +46,7 @@ const answer = (body: Record<string, unknown>, status = 200): NoticeAnswer => ({
  */
 export async function handleSesNotice(
 	env: CloudflareEnv,
-	{ token, body }: { token: string; body: string },
+	{ token, body, heldSince }: { token: string; body: string; heldSince?: number },
 ): Promise<NoticeAnswer> {
 	const state = await getSesReceivingState(env);
 	if (!state || !safeEqual(token, state.token)) return { ...answer({ error: "Forbidden" }, 403), notSetUp: !state };
@@ -88,6 +88,7 @@ export async function handleSesNotice(
 		raw,
 		headers: notification.headers,
 		authenticationResults: await trustedVerdicts(envelope, notification, state.region),
+		heldSince,
 	});
 	// Only after intake succeeded: a failure above returns 500 so SNS retries with the object intact.
 	await deleteObject(config, state.bucket, notification.key);

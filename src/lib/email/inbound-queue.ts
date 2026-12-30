@@ -84,8 +84,9 @@ export async function runInboundQueueMessage(
 	if (before && before.state !== "whole" && (await heldFor(before))) return;
 	let after: DatabaseState;
 	try {
-		if (isProviderNotice(payload)) await processHeldNotice(env, payload);
-		else
+		if (isProviderNotice(payload)) {
+			if (await processHeldNotice(env, payload)) return;
+		} else
 			await processInboundMessage(env, payload, {
 				finalAttempt: final && outOfTime,
 				waiting: final && firstRound,

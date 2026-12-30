@@ -100,9 +100,11 @@ for (const [runtime, open] of [
 		await kite.files.put(safety.r2Key, good);
 		const { refused } = await arrive(kite, "days");
 		assert.deepEqual(refused, []);
-		await kite.work({ most: 3000, end: Date.now() + 9 * DAY });
+		// The sender's server tried twice, and each try has an original of its own.
+		await arrive(kite, "days");
+		await kite.work({ most: 6000, end: Date.now() + 9 * DAY });
 		assert.deepEqual(kite.dropped, []);
-		assert.equal(kite.queue.filter(isMail).length, 1);
+		assert.equal(kite.queue.filter(isMail).length, 2);
 		assert.ok(await lib.startSafetyRecovery(kite.env, "owner"));
 		await kite.work({ end: Date.now() + 2 * HOUR });
 		await deliveredOnce(kite, "days");
@@ -273,6 +275,7 @@ test("a Resend notice during a restore is checked and its mail fetched after it"
 	const forged = Buffer.from("made up").toString("base64");
 	assert.equal((await notify(forged)).status, 401);
 	await restoreUntil(kite, id, async () => !(await kite.DB.prepare("SELECT 1 FROM users").first()));
+	const cameIn = nowSeconds();
 	assert.equal((await notify(secret)).status, 200);
 	assert.equal((await notify(forged)).status, 200);
 	assert.equal((await unsigned()).status, 401);
@@ -286,7 +289,7 @@ test("a Resend notice during a restore is checked and its mail fetched after it"
 	assert.equal(kite.queue.length, 0, "a forged notice brings nothing");
 	await kite.deliver(hook.body);
 	await kite.work();
-	await deliveredOnce(kite, "resend");
+	assert.equal((await deliveredOnce(kite, "resend")).created_at, cameIn);
 });
 
 test("an SES notice during a restore waits, with a wrong token too, and is refused after it", LIMIT, async (t) => {
@@ -305,3 +308,57 @@ test("an SES notice during a restore waits, with a wrong token too, and is refus
 	kite.wait(MINUTE);
 	assert.equal((await notify()).status, 403);
 });
+
+test(
+	"SES keeps a mail long enough for a restore, and its notice is done once the mail is in Kite",
+	LIMIT,
+	async (t) => {
+		const kite = await fixture(t, openSqlite, { mails: 3 });
+		const topicArn = "arn:aws:sns:eu-west-1:1:mailflare-inbound";
+		const receiving = { region: "eu-west-1", accountId: "1", bucket: "bucket-1", topicArn, ruleSet: "r", token: "t" };
+		const aws = { region: "eu-west-1", accessKeyId: "id", secretAccessKey: "made up" };
+		await kite.run(
+			"UPDATE app_settings SET ses_receiving = ?, aws_config = ?",
+			...[receiving, aws].map(JSON.stringify),
+		);
+		const id = await kite.backUp();
+		const previous = globalThis.__kiteNodeEnv;
+		globalThis.__kiteNodeEnv = kite.env;
+		t.after(() => (globalThis.__kiteNodeEnv = previous));
+		const asked = [];
+		let removed = async () => {};
+		t.mock.method(globalThis, "fetch", async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			const method = init?.method ?? input.method ?? "GET";
+			if (url.search.startsWith("?lifecycle")) {
+				const { value } = await kite.DB.prepare("SELECT ses_receiving AS value FROM app_settings").first();
+				asked.push([String(init.body).match(/<Days>(\d+)</)[1], !!value]);
+			}
+			if (method === "DELETE") await removed();
+			return new Response(method === "GET" ? mime("ses") : null);
+		});
+		await restoreUntil(kite, id, async () => !(await kite.DB.prepare("SELECT 1 FROM users").first()));
+		assert.deepEqual(asked, [["30", true]]);
+		const mail = { source: "sam@outside.test", messageId: "m1", commonHeaders: {}, headers: [] };
+		const action = { type: "S3", bucketName: "bucket-1", objectKey: "inbound/m1" };
+		const receipt = { recipients: ["alex@example.com"], action };
+		const Message = JSON.stringify({ notificationType: "Received", mail, receipt });
+		const body = JSON.stringify({ Type: "Notification", TopicArn: topicArn, Message });
+		const url = "https://kite.test/api/inbound/ses?token=t";
+		const cameIn = nowSeconds();
+		assert.equal((await lib.sesRoute.POST(new Request(url, { method: "POST", body }))).status, 200);
+		const [notice] = kite.queue.splice(kite.queue.findIndex(isMail), 1);
+		await finishRestore(kite);
+		kite.wait(HOUR);
+		// Another restore starts when the mail is Kite's and SES's copy goes.
+		removed = () => restoreHalfway(kite, id);
+		await kite.deliver(notice.body);
+		assert.deepEqual(
+			kite.queue.filter(isMail).map((message) => message.body.kind),
+			[undefined],
+			"only the mail itself waits",
+		);
+		await kite.work({ end: Date.now() + 2 * HOUR });
+		assert.equal((await deliveredOnce(kite, "ses")).created_at, cameIn);
+	},
+);

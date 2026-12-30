@@ -3,7 +3,7 @@ import { getDb, type AppDatabase } from "@/db";
 import { chunkArray, inJsonArray, runInChunks } from "@/db/chunk-utils";
 import { driveItems, driveShares } from "@/db/schema/drive";
 import { databaseState } from "@/lib/backups/restore-job-store";
-import { wasWholeSince } from "@/lib/backups/restore-job-utils";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { auditLogInserts } from "@/lib/mailboxes/audit";
 import { DEFAULT_STORE_ID } from "@/lib/storage";
@@ -170,9 +170,9 @@ export async function deleteDriveItems(
 	roots: DriveRow[],
 	options: { actorUserId: string; leaveFiles: boolean },
 ): Promise<number> {
-	const since = Date.now();
+	const before = await databaseState(env);
 	const check = async () => {
-		if (wasWholeSince(await databaseState(env), since)) return;
+		if (before.state === "whole" && isSameDatabase(before, await databaseState(env))) return;
 		throw new DriveRefusal(409, "The database is being restored, so nothing was deleted. Try again when that is done.");
 	};
 	const undeletable = options.leaveFiles ? "leave" : "refuse";

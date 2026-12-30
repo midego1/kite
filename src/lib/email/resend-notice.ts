@@ -22,7 +22,8 @@ export async function handleResendNotice(
 		signature,
 		body,
 		cameInAt,
-	}: Pick<Extract<ProviderNotice, { provider: "resend" }>, "signature" | "body" | "cameInAt">,
+		heldSince,
+	}: Pick<Extract<ProviderNotice, { provider: "resend" }>, "signature" | "body" | "cameInAt" | "heldSince">,
 ): Promise<NoticeAnswer> {
 	const secret = await getResendWebhookSecret(env);
 	if (!secret) return answer({ error: "Resend receiving is not set up" }, 503);
@@ -52,6 +53,7 @@ export async function handleResendNotice(
 		recipients: resendRecipients(email),
 		raw: await rawResponse.arrayBuffer(),
 		delivery: resendDelivery(email),
+		heldSince,
 	});
 	return answer(result);
 }

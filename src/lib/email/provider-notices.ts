@@ -49,11 +49,14 @@ export async function receiveProviderNotice(env: CloudflareEnv, notice: Provider
 /**
  * A notice that was held, once the database is back. Throws while the provider or the storage is in the way, and while
  * receiving through the provider is not set up in the data that was put back: then an administrator can still do it.
+ * Answers whether it is done for good. Its mail is on the queue as a message of its own then, and SES's copy is gone, so
+ * it must not be handled again; a refusal still may be, when another restore took the settings away.
  */
-export async function processHeldNotice(env: CloudflareEnv, notice: ProviderNotice): Promise<void> {
+export async function processHeldNotice(env: CloudflareEnv, notice: ProviderNotice): Promise<boolean> {
 	const { status, body, notSetUp } = await handle(env, notice);
-	if (status < 300) return;
+	if (status < 300) return true;
 	const reason = `${notice.provider} notice: ${String(body.error)}`;
 	if (status >= 500 || notSetUp) throw new Error(reason);
 	log.warn("inbound.notice_refused", { provider: notice.provider, status, reason });
+	return false;
 }

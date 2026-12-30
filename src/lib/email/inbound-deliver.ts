@@ -497,7 +497,7 @@ export async function deliverInboundMessage(env: CloudflareEnv, input: InboundDe
 	// delivery that the sender retried.
 	const duplicate = external
 		? await duplicateOf(env, target.mailboxId, external.accountId, parsed.messageId)
-		: await redeliveryOf(env, { ...input, mailboxId: target.mailboxId }, parsed.messageId);
+		: await redeliveryOf(env, { ...input, mailboxId: target.mailboxId }, parsed.messageId, input.heldSince);
 	if (duplicate) {
 		if (!external)
 			console.warn(`Inbound message for mailbox ${target.mailboxId} repeats ${duplicate}; not stored again`);

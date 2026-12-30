@@ -23,6 +23,7 @@ import {
 } from "./restore-job-utils";
 import type { PreparedRestore, RestoreBatchLimits, RestorePlan, RestorePosition } from "./restore-types";
 import { RestoreBatchWriter } from "./restore-writer";
+import { keepSesMailForRestore } from "@/lib/aws/ses-receiving";
 import { createKeptBackupRecordStatement, createSafetyBackup } from "./safety";
 import { BACKUP_UPLOAD_PREFIX } from "./utils";
 
@@ -130,6 +131,8 @@ async function snapshot(run: RestoreRun): Promise<void> {
 		await finish(run, { status: "failed", error: `The safety backup could not be saved: ${describe(error)}` });
 		return;
 	}
+	// The settings that reach it are gone from here on.
+	await keepSesMailForRestore(run.env);
 	await save(run, {
 		status: "restoring",
 		safety: { ...safety, startedAt: safety.createdAt },

@@ -120,6 +120,26 @@ for (const [runtime, open] of [
 		},
 	);
 
+	test(
+		`a mailbox is deleted later when the storage cannot say whether a restore runs (${runtime})`,
+		LIMIT,
+		async (t) => {
+			const kite = await fixture(t, open, { mails: 3 });
+			await kite.run("UPDATE mailboxes SET disabled = 1");
+			let looks = 0;
+			kite.on.get = async (key) => {
+				// The queue's own look works; the one of the deletion does not.
+				if (key === "system/backup-restore.json" && ++looks === 2) throw new Error("no answer");
+			};
+			await kite.deliver({ kind: "mailbox.purge", mailboxId: "mailbox-a" });
+			assert.equal(await mailCount(kite), 3);
+			kite.on.get = undefined;
+			await kite.work({ end: Date.now() + HOUR });
+			assert.equal(await mailCount(kite), 0);
+			assert.equal(await kite.DB.prepare("SELECT 1 FROM mailboxes").first(), null);
+		},
+	);
+
 	test(`files of mail deleted while a restore ends are kept when a row names them (${runtime})`, LIMIT, async (t) => {
 		const kite = await fixture(t, open, { mails: 2 });
 		const older = await kite.backUp();
@@ -147,6 +167,10 @@ for (const [runtime, open] of [
 		assert.equal((await jobOf(kite)).status, "completed");
 		assert.equal(await mailCount(kite), 2);
 		assert.equal((await kite.keys("inbound/")).length, 2, "a mail lost its original");
+		// Mail deleted right after a restore takes its files along at once.
+		const real = await kite.DB.prepare("SELECT id FROM messages WHERE raw_r2_key = ?").bind(mailKey(0)).first();
+		await lib.permanentlyDeleteMessages(kite.env, lib.getDb(kite.env), "owner", [{ ...row, id: real.id }], "empty");
+		assert.deepEqual(await kite.keys("inbound/"), [mailKey(1)]);
 	});
 
 	test(`Drive deletes nothing for good during a restore (${runtime})`, LIMIT, async (t) => {
@@ -164,7 +188,7 @@ for (const [runtime, open] of [
 		await assert.rejects(lib.bulkItems(kite.env, user, { ids: ["plan"], action: "delete" }), refused);
 		assert.deepEqual(await kite.keys("drive/"), ["drive/plan"]);
 		await kite.work({ end: Date.now() + 2 * HOUR });
-		kite.wait(HOUR);
+		// At once: it is over.
 		assert.equal((await lib.deleteItemForever(kite.env, user, "plan")).body.count, 1);
 		assert.deepEqual(await kite.keys("drive/"), []);
 	});

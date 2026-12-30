@@ -39,6 +39,8 @@ export async function intakeProviderMail(
 		headers?: Record<string, string>;
 		authenticationResults?: string | null;
 		delivery?: ProviderDelivery | null;
+		/** When it came in, for one whose notice waited for a restore. */
+		heldSince?: number;
 	},
 ): Promise<{ delivered: number; dropped: string | null }> {
 	if (input.raw.byteLength > MAX_PROVIDER_MESSAGE_BYTES)
@@ -77,6 +79,7 @@ export async function intakeProviderMail(
 				raw: input.raw,
 				headers,
 				authenticationResults: input.authenticationResults ?? null,
+				heldSince: input.heldSince,
 				...(input.delivery ? { rawR2Key: await providerRawKey(input.delivery, recipient) } : {}),
 			},
 			{},

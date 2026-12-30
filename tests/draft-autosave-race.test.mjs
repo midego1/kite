@@ -128,8 +128,8 @@ function mountAutosave(t) {
 				await settle();
 			});
 		},
-		/** Starts a flush; it resolves once every save has finished, so it is not awaited. */
-		flush: () => act(async () => void autosave.flush()),
+		/** Saves everything now; it resolves once every save has finished, so it is not awaited. */
+		flush: () => act(async () => void autosave.saveAll()),
 		async close() {
 			mounted = false;
 			await act(async () => reactRoot.unmount());

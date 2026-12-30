@@ -243,7 +243,7 @@ export function ComposeForm({
 			to,
 		],
 	);
-	const { draftSaves, storedUploads, cancelPendingSave, flush, save } = useDraftAutosave(
+	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save } = useDraftAutosave(
 		draftSnapshot,
 		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast, setUnsaved },
 		// Preparing or showing an assistant draft's send review: a save now would void the review.
@@ -267,6 +267,12 @@ export function ComposeForm({
 
 	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
+
+	/** The new window opens the stored draft, so what could not be saved would be lost in it: then this one stays. */
+	async function popOutSaved() {
+		if (await saveAll()) inline?.popOut(draftSaves.draftId ?? draftId);
+		else setToast({ type: "error", message: t("Could not save the draft") });
+	}
 
 	/** Puts the draft this composer was opened for into its fields. */
 	function applyDraft(draft: ComposeDraft) {
@@ -827,6 +833,7 @@ export function ComposeForm({
 				<ComposeHeader
 					mode={mode}
 					title={composeTitle({
+						minimized,
 						loadingDraft,
 						loadFailed: !!draftLoad.failure,
 						unsaved: !!unsaved,
@@ -845,7 +852,7 @@ export function ComposeForm({
 						if (minimized) setMinimized(false);
 						setModalMode((current) => !current);
 					}}
-					onPopOut={() => void flush().then(() => inline?.popOut(draftSaves.draftId ?? draftId))}
+					onPopOut={() => void popOutSaved()}
 					onClose={inline ? () => inline.collapse(draftSaves.draftId ?? draftId) : onClose}
 				/>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>

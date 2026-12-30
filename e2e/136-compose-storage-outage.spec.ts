@@ -77,7 +77,11 @@ for (const [design, kind] of [
 		await suppressMailboxTour(page);
 		await storageAway(page);
 		await page.goto(`/inbox/${message.id}`);
-		await page.getByRole("main").getByRole("button", { name: kind, exact: true }).first().click();
+		await page
+			.getByRole("main")
+			.getByRole("button", { name: new RegExp(`^${kind}( \\(\\w\\))?$`) })
+			.first()
+			.click();
 
 		const docked = dockedComposer(page);
 		const body = docked.getByRole("textbox", { name: "Message body" });
@@ -88,7 +92,7 @@ for (const [design, kind] of [
 
 		// Still away: the notice stays, and so does what was typed.
 		await notice.getByRole("button", { name: "Try again" }).click();
-		await expect(docked.getByText("The mail storage still cannot be reached. Try again in a moment.")).toBeVisible();
+		await expect(page.getByText("The mail storage still cannot be reached. Try again in a moment.")).toBeVisible();
 		await expect(notice).toBeVisible();
 
 		// Closed and opened again, the draft still knows.
@@ -127,33 +131,49 @@ test("a reply that is not saved says so, also in the title of its minimized wind
 	const page = await context.newPage();
 	await suppressMailboxTour(page);
 	await page.goto(`/inbox/${message.id}`);
-	await page.getByRole("main").getByRole("button", { name: "Reply", exact: true }).first().click();
+	await page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first().click();
 	await expect(dockedComposer(page)).toBeVisible({ timeout: 60_000 });
-	await chooseWindowOption(dockedComposer(page), "Pop out composer");
+	const draftRoute = /\/api\/drafts(\/[^/?]+)?$/;
+	const failSaves = () =>
+		page.route(draftRoute, (route) =>
+			["PATCH", "POST"].includes(route.request().method())
+				? route.fulfill({ status: 503, json: { error: "Try later" } })
+				: route.fallback(),
+		);
+	// The new window opens the stored draft, so it waits for a save that works.
+	await failSaves();
+	const docked = dockedComposer(page);
+	const dockedBody = docked.getByRole("textbox", { name: "Message body" });
+	await expect(dockedBody).toBeEditable();
+	await dockedBody.click();
+	await page.keyboard.type("First words");
+	await expect(dockedBody).toContainText("First words");
+	await chooseWindowOption(docked, "Pop out composer");
+	await expect(docked.getByRole("alert").filter({ hasText: NOT_SAVED })).toBeVisible();
+	await expect(dockedBody).toContainText("First words");
+	await page.unroute(draftRoute);
+	await chooseWindowOption(docked, "Pop out composer");
 	const popup = page.locator('[data-compose-sheet="popup"]');
 	const body = popup.getByRole("textbox", { name: "Message body" });
+	await expect(body).toContainText("First words");
 	await expect(popup.getByText("Reply", { exact: true })).toBeVisible();
 
-	const draftRoute = /\/api\/drafts(\/[^/?]+)?$/;
-	await page.route(draftRoute, (route) =>
-		["PATCH", "POST"].includes(route.request().method())
-			? route.fulfill({ status: 503, json: { error: "Try later" } })
-			: route.fallback(),
-	);
+	await failSaves();
+	await expect(body).toBeEditable();
 	await body.click();
-	await page.keyboard.type("Not saved yet");
+	await page.keyboard.type("Not stored yet");
 	const notice = popup.getByRole("alert").filter({ hasText: NOT_SAVED });
 	await expect(notice).toBeVisible({ timeout: 30_000 });
 	await popup.getByRole("button", { name: "Minimize composer" }).click();
 	await expect(notice).toBeHidden();
-	await expect(popup.getByText("Could not save the draft", { exact: true })).toBeVisible();
+	await expect(popup.getByText("Not saved", { exact: true })).toBeVisible();
 
 	await popup.getByRole("button", { name: "Restore composer" }).click();
 	await page.unroute(draftRoute);
 	await notice.getByRole("button", { name: "Try again" }).click();
 	await expect(notice).toHaveCount(0);
 	await expect(popup.getByText("Reply", { exact: true })).toBeVisible();
-	await expect(body).toContainText("Not saved yet");
+	await expect(body).toContainText("Not stored yet");
 	await context.close();
 });
 

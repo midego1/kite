@@ -154,7 +154,7 @@ export function useDraftAutosave(
 		draftSaves,
 		/** Composer files already stored on the draft, which a send must not upload again. */
 		storedUploads: uploads.stored as ReadonlySet<string>,
-		flush,
+		saveAll,
 		/** Saves `snapshot` now, whatever the composer shows, and says whether the draft then holds all of it. */
 		save: (next: ComposeDraftSnapshot) => enqueueSave(next).then(() => holds(next)),
 		/** Drops the debounced save that has not started; sending and deleting do not want it. */

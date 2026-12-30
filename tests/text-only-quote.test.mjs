@@ -228,4 +228,5 @@ test("a composer that could not save says so in its title, also in a reply and a
 	const forward = { subject: "Fwd: The plan" };
 	assert.deepEqual([title({ ...reply, unsaved: false }), title({ ...forward, unsaved: false })], ["Reply", "Forward"]);
 	for (const kind of [reply, forward, {}]) assert.equal(title({ ...kind, unsaved: true }), "Could not save the draft");
+	assert.equal(title({ ...reply, unsaved: true, minimized: true }), "Not saved");
 });

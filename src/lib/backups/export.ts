@@ -480,6 +480,12 @@ function rowChecker(targets: Map<string, Omit<PreparedRestoreTable, "range">>) {
 }
 
 /**
+ * What stays as it is when a backup of this install is restored: the list, which says what is in storage, and how long
+ * its backups are kept. With older settings beside it, the next night would delete backups that were to be kept.
+ */
+const LIST_TABLES = ["backups", "backup_settings"];
+
+/**
  * Validates a backup against the current database without writing anything,
  * so an unusable file fails before any data is touched. The file is read in
  * ranged pages and only its outer structure is kept: every row is parsed and
@@ -490,7 +496,7 @@ function rowChecker(targets: Map<string, Omit<PreparedRestoreTable, "range">>) {
  * decided on, because the half-restored database would no longer tell. `merge` overrides which tables are
  * merged instead of emptied and replaced (`MERGED_ON_RESTORE` normally; a rollback passes none, so undoing a
  * failed restore always replaces them outright instead of leaving a partial merge in place). `list` says what
- * becomes of the `backups` table when the database cannot tell (`RestoredBackupList`), for a recovery.
+ * becomes of `LIST_TABLES` when the database cannot tell (`RestoredBackupList`), for a recovery.
  */
 export async function prepareDatabaseRestore(
 	db: D1Database,
@@ -521,10 +527,11 @@ export async function prepareDatabaseRestore(
 		throw new Error(
 			"This backup contains selected table groups only. Restore requires a backup that includes every table group.",
 		);
-	if (own && merge.has("backups")) {
-		preserved.add("backups");
-		targets.delete("backups");
-	}
+	if (own && merge.has("backups"))
+		for (const table of LIST_TABLES) {
+			preserved.add(table);
+			targets.delete(table);
+		}
 	const tables: PreparedRestoreTable[] = [];
 	for (const table of BACKUP_TABLES) {
 		const range = ranges.get(table) ?? null;

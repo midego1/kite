@@ -655,7 +655,7 @@ test("the rollback leaves the storage tables as they were when the install had n
 
 	const job = await restoreJob(env);
 	assert.equal(job.status, "rolled_back", job.error);
-	assert.deepEqual(job.plan.preserved, ["backups"]);
+	assert.deepEqual(job.plan.preserved, ["backups", "backup_settings"]);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_stores").get().count, 0);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_routes").get().count, 0);
 	assert.deepEqual(messageDigest(db), before);

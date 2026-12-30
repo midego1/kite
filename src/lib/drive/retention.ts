@@ -62,10 +62,8 @@ async function purgeDue(env: CloudflareEnv, now: Date, result: PurgeResult, chec
 	const staleUpload = new Date(now.getTime() - DRIVE_UPLOAD_RESUME_MS);
 	const kept = new Set<string>();
 	const giveUpBefore = now.getTime() - GIVE_UP_AFTER_MS;
-	const purge = async (rows: DriveRow[], dueAt: (row: DriveRow) => number) => {
-		if (!rows.length) return 0;
+	const purge = async (rows: DriveRow[], dueAt: (row: DriveRow) => number, kind: keyof PurgeResult) => {
 		const gone = new Set<string>();
-		let count = 0;
 		for (const giveUp of [false, true]) {
 			const some = rows.filter((row) => !gone.has(row.id) && dueAt(row) <= giveUpBefore === giveUp);
 			if (!some.length) continue;
@@ -73,9 +71,8 @@ async function purgeDue(env: CloudflareEnv, now: Date, result: PurgeResult, chec
 			for (const id of removed.kept) kept.add(id);
 			// One may lie in a folder of the first group, which took it along.
 			for (const id of removed.removed) gone.add(id);
-			count += removed.count;
+			result[kind] += removed.count;
 		}
-		return count;
 	};
 	const retention = now.getTime() - cutoff.getTime();
 	const changedAt = await settingsChangedAt(db);
@@ -107,8 +104,8 @@ async function purgeDue(env: CloudflareEnv, now: Date, result: PurgeResult, chec
 			)
 			.orderBy(anyOrder)
 			.limit(BATCH_SIZE);
-		result.trashed += await purge(trashed, trashDue);
-		result.uploads += await purge(uploads, uploadDue);
+		await purge(trashed, trashDue, "trashed");
+		await purge(uploads, uploadDue, "uploads");
 		if (trashed.length < BATCH_SIZE && uploads.length < BATCH_SIZE) break;
 	}
 	if (kept.size) log.warn("drive.purge_waiting", { items: kept.size });

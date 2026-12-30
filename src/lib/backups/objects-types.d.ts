@@ -225,7 +225,13 @@ export type BackupObjectsRestoreResult = {
 
 export type BackupObjectsCopyMessage = { kind: "backup.objects.copy"; backupId: string; step: number };
 export type BackupObjectsRestoreMessage = { kind: "backup.objects.restore"; backupId: string; step: number };
-export type BackupObjectsDeleteMessage = { kind: "backup.objects.delete"; prefix: string; tries?: number };
+export type BackupObjectsDeleteMessage = {
+	kind: "backup.objects.delete";
+	prefix: string;
+	tries?: number;
+	/** The second look at a folder that was emptied, for files that came too late. */
+	late?: true;
+};
 export type BackupObjectsMessage = BackupObjectsCopyMessage | BackupObjectsRestoreMessage | BackupObjectsDeleteMessage;
 
 /** One manifest part: the objects of one batch, by their own key. */
@@ -285,6 +291,8 @@ export type BackupObjectsView = {
 	objectsMissingUnknown: boolean;
 	/** The copy waits to try the files again that it could not copy. */
 	objectsWaiting: boolean;
+	/** The database is being restored, and the rest of this backup is made when that is over. */
+	waitsForRestore: boolean;
 	/** Why retention keeps this backup although it is older than the limit; `database`: for its database alone. */
 	kept: "complete" | "unknown" | "database" | null;
 };

@@ -581,10 +581,13 @@ test("an interrupted copy is failed and resumable, an interrupted restore keeps 
 
 	assert.equal(await lib.deleteExpiredBackups(env), 1);
 	assert.equal(backupRow(db, "bak_copy"), undefined);
-	assert.deepEqual(queue, [
-		{ kind: "backup.objects.delete", prefix: "backups/database/bak_copy/" },
-		{ kind: "backup.objects.delete", prefix: "backups/objects/2026-09-01-bak_copy/" },
-	]);
+	// Each folder twice: soon, and once more for what a late step still writes.
+	assert.deepEqual(
+		queue.map(({ kind, prefix }) => [kind, prefix]),
+		["backups/database/bak_copy/", "backups/objects/2026-09-01-bak_copy/"].flatMap((prefix) =>
+			Array(2).fill(["backup.objects.delete", prefix]),
+		),
+	);
 });
 
 test("a full backup whose runner died before the copy started gets its copy from the five-minute check", async (t) => {

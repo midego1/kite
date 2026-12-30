@@ -123,6 +123,7 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 		waits: undefined,
 		claim: undefined,
 		takenOver: undefined,
+		trying: undefined,
 		step: 2,
 		source: "messages",
 		after: "m50",

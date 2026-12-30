@@ -27,7 +27,16 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 await build({
-	entryPoints: [join(root, "src/components/compose/use-draft-autosave.ts")],
+	stdin: {
+		contents: [
+			`export { useDraftAutosave } from "./src/components/compose/use-draft-autosave.ts";`,
+			`export { closedMessages, dropClosedMessage } from "./src/components/compose/closed-message-store.ts";`,
+			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
+		].join("\n"),
+		resolveDir: root,
+		sourcefile: "draft-autosave-uploads-entry.js",
+	},
+	absWorkingDir: root,
 	outfile: join(outDir, "autosave.mjs"),
 	bundle: true,
 	platform: "browser",
@@ -39,7 +48,9 @@ await build({
 
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useDraftAutosave } = await import(pathToFileURL(join(outDir, "autosave.mjs")).href);
+const { useDraftAutosave, closedMessages, dropClosedMessage, closedMessageOf } = await import(
+	pathToFileURL(join(outDir, "autosave.mjs")).href
+);
 
 async function autosaveUploads(t, failure) {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -149,17 +160,20 @@ test("a file stored after the composer closed is not handed over as one still to
 		reportError: nothing,
 		setUnsaved: nothing,
 	};
-	const lost = [];
+	t.after(() => closedMessages().forEach((message) => dropClosedMessage(message.key)));
+	const describe = (snapshot, draftId, rows) => ({
+		...closedMessageOf(snapshot, draftId, { account: null, attachments: rows, agent: null, scheduledAt: null }),
+		unstored: snapshot.attachments,
+	});
 	let autosave;
 	function Harness({ subject }) {
 		autosave = useDraftAutosave({ payload: { subject }, attachments: [file], storeAttachments: true }, setters, {
-			onLost: (...handed) => lost.push(handed),
+			describe,
 		});
 		return null;
 	}
 	const settle = () => act(() => new Promise((resolve) => setImmediate(resolve)));
 	await act(async () => reactRoot.render(createElement(Harness, { subject: "First" })));
-	assert.equal(autosave.lacks(), true, "nothing is saved yet");
 	await act(async () => t.mock.timers.tick(900));
 	await settle();
 	await act(async () => reactRoot.render(createElement(Harness, { subject: "Last words" })));
@@ -167,12 +181,13 @@ test("a file stored after the composer closed is not handed over as one still to
 	await act(async () => storeFile(Response.json({ attachments: [row] })));
 	await settle();
 	await settle();
-	assert.equal(lost.length, 1);
-	const [snapshot, draftId, { stored }] = lost[0];
-	assert.equal(snapshot.payload.subject, "Last words");
-	assert.deepEqual(snapshot.attachments, []);
-	assert.equal(draftId, "draft_1");
-	assert.deepEqual(stored, [row]);
+	assert.equal(closedMessages().length, 1);
+	const [kept] = closedMessages();
+	assert.equal(kept.saving, false);
+	assert.equal(kept.draft.subject, "Last words");
+	assert.deepEqual(kept.unstored, []);
+	assert.equal(kept.draftId, "draft_1");
+	assert.deepEqual(kept.draft.attachments, [row]);
 });
 
 const stored = () => Response.json({ draft: { id: "draft_1" } });

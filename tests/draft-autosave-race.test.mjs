@@ -31,6 +31,8 @@ await build({
 	stdin: {
 		contents: [
 			`export { useDraftAutosave } from "./src/components/compose/use-draft-autosave.ts";`,
+			`export { closedMessages, dropClosedMessage } from "./src/components/compose/closed-message-store.ts";`,
+			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
 			`export { leaveAccount } from "./src/lib/auth/tab-account.ts";`,
 		].join("\n"),
 		resolveDir: root,
@@ -46,9 +48,11 @@ await build({
 	logLevel: "silent",
 });
 
-const { createElement, act } = await import("react");
+const { createElement, act, useMemo } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useDraftAutosave, leaveAccount } = await import(pathToFileURL(join(outDir, "autosave.mjs")).href);
+const { useDraftAutosave, leaveAccount, closedMessages, dropClosedMessage, closedMessageOf } = await import(
+	pathToFileURL(join(outDir, "autosave.mjs")).href
+);
 
 /** Mounts the hook against a fetch whose requests stay open until the test answers them. */
 function mountAutosave(t) {
@@ -66,6 +70,7 @@ function mountAutosave(t) {
 				requests[index].resolve(Response.json({}, { status: 500 }));
 				await settle();
 			});
+		for (const message of closedMessages()) dropClosedMessage(message.key);
 		globalThis.fetch = fetchBefore;
 		container.remove();
 	});
@@ -84,16 +89,25 @@ function mountAutosave(t) {
 	};
 	let autosave;
 	let paused = false;
-	/** What a closed composer handed over as not saved. */
-	const lost = [];
-	const onLost = (snapshot, draftId) => lost.push([snapshot.payload.subject, draftId]);
+	const describe = (snapshot, draftId) =>
+		closedMessageOf(snapshot, draftId, {
+			account: null,
+			attachments: [],
+			agent: null,
+			scheduledAt: null,
+		});
 	function Harness({ subject }) {
-		const snapshot = { payload: { subject }, attachments: [], storeAttachments: false };
-		autosave = useDraftAutosave(snapshot, setters, { paused, onLost });
+		// Memoised as the composer's is: only other words make another snapshot.
+		const snapshot = useMemo(() => ({ payload: { subject }, attachments: [], storeAttachments: false }), [subject]);
+		autosave = useDraftAutosave(snapshot, setters, { paused, describe });
 		return null;
 	}
 	return {
-		lost,
+		/** What closed composers hold and have said is not saved. */
+		lost: () =>
+			closedMessages()
+				.filter((message) => !message.saving)
+				.map((message) => [message.draft.subject, message.draftId]),
 		/** A stored draft was put into the composer. */
 		markOpened: () => act(async () => autosave.markOpened()),
 		/** The subjects of the requests sent so far, in order. */
@@ -288,7 +302,7 @@ test("closing just before a save that fails hands the last words over, after one
 	await composer.show("A and the last words");
 	await composer.close();
 	await composer.answer(1, 503);
-	assert.deepEqual(composer.lost, [["A and the last words", "draft_1"]]);
+	assert.deepEqual(composer.lost(), [["A and the last words", "draft_1"]]);
 });
 
 test("closing after a save that failed tries it once more, and hands over only when that fails too", async (t) => {
@@ -302,7 +316,8 @@ test("closing after a save that failed tries it once more, and hands over only w
 		await composer.close();
 		assert.deepEqual(composer.sent(), ["A", "A"]);
 		await composer.answer(1, status);
-		assert.deepEqual(composer.lost, lost);
+		assert.deepEqual(composer.lost(), lost);
+		for (const message of closedMessages()) dropClosedMessage(message.key);
 		t.mock.timers.reset();
 	}
 });
@@ -312,14 +327,14 @@ test("nothing is handed over that was saved, or that was sent or deleted", async
 	await saved.show("A");
 	await saved.close();
 	await saved.answer(0);
-	assert.deepEqual(saved.lost, []);
+	assert.deepEqual(saved.lost(), []);
 	t.mock.timers.reset();
 	const sent = mountAutosave(t);
 	await sent.type("A");
 	await sent.answer(0, 503);
 	await sent.cancelPendingSave();
 	await sent.close();
-	assert.deepEqual(sent.lost, []);
+	assert.deepEqual(sent.lost(), []);
 });
 
 test("a stored draft closed as it was opened is not said to be unsaved, and one changed is", async (t) => {
@@ -334,7 +349,8 @@ test("a stored draft closed as it was opened is not said to be unsaved, and one 
 		if (typed) await composer.show(typed);
 		await composer.close();
 		await composer.answer(0, 503);
-		assert.deepEqual(composer.lost, lost);
+		assert.deepEqual(composer.lost(), lost);
+		for (const message of closedMessages()) dropClosedMessage(message.key);
 		t.mock.timers.reset();
 	}
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore, type FocusEvent } from "react";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { closedMessages, dropClosedMessage, noClosedMessages, subscribeToClosedMessages } from "./closed-message-store";
@@ -12,36 +12,62 @@ import { InSendStack } from "./send-stack";
 /** Says which closed messages are not saved, until each is opened again or given up (rendered by FloatingComposer). */
 export function ClosedMessageHost() {
 	const t = useT();
-	const { openClosedMessage } = useCompose();
+	const { openClosedMessage, open, placement } = useCompose();
 	const closed = useSyncExternalStore(subscribeToClosedMessages, closedMessages, noClosedMessages);
+	/** Where the focus was before it came to a notice, which goes with the button it is on. */
+	const cameFrom = useRef<HTMLElement | null>(null);
 
-	async function discard({ key }: ClosedMessage) {
+	function noteFocus(event: FocusEvent<HTMLDivElement>) {
+		const from = event.relatedTarget;
+		if (from instanceof HTMLElement && !from.closest("[data-kept-notice]")) cameFrom.current = from;
+	}
+
+	async function discard(message: ClosedMessage) {
+		const back = cameFrom.current;
 		const confirmed = await requestConfirmation({
 			title: t("Discard these changes?"),
 			description: t("What was not saved is gone for good."),
 			confirmLabel: t("Discard"),
 		});
-		if (confirmed) dropClosedMessage(key);
+		if (!confirmed) return;
+		// A save still waiting does not go out, and a draft it is still creating does not stay.
+		message.closing?.cancel();
+		dropClosedMessage(message.key);
+		// After the dialog has given the focus back to the button that is gone now.
+		requestAnimationFrame(() => setTimeout(() => back?.isConnected && back.focus()));
 	}
 
-	return closed.map((message) => {
-		const subject = message.draft.subject?.trim();
-		return (
+	function words({ draft, gone }: ClosedMessage) {
+		const subject = draft.subject?.trim();
+		if (gone)
+			return subject
+				? t("“{subject}” was deleted or sent somewhere else. What you wrote is kept on this page only.", { subject })
+				: t("The message you closed was deleted or sent somewhere else. What you wrote is kept on this page only.");
+		return subject
+			? t("“{subject}” is not saved. It is kept on this page only.", { subject })
+			: t("The message you closed is not saved. It is kept on this page only.");
+	}
+
+	return closed
+		.filter((message) => !message.saving)
+		.map((message) => (
 			<InSendStack key={message.key}>
-				<ToastCard
-					toast={{
-						type: "error",
-						message: subject
-							? t("“{subject}” is not saved. It is kept on this page only.", { subject })
-							: t("The message you closed is not saved. It is kept on this page only."),
-					}}
-					actions={[
-						{ label: t("Open again"), run: () => openClosedMessage(message) },
-						{ label: t("Discard"), run: () => void discard(message) },
-					]}
-					className="pointer-events-auto max-w-full flex-wrap justify-end [&>span]:basis-56"
-				/>
+				<div
+					// Waits, on a narrow screen, while a composer is open under it (globals.css).
+					data-kept-notice=""
+					data-under-reply={open && placement === "inline" ? "" : undefined}
+					className="flex max-w-full justify-end"
+					onFocus={noteFocus}
+				>
+					<ToastCard
+						toast={{ type: "error", message: words(message) }}
+						actions={[
+							{ label: t("Open again"), run: () => openClosedMessage(message, cameFrom.current) },
+							{ label: t("Discard"), run: () => void discard(message) },
+						]}
+						className="pointer-events-auto max-w-full flex-wrap justify-end [&>span]:basis-56"
+					/>
+				</div>
 			</InSendStack>
-		);
-	});
+		));
 }

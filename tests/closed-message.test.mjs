@@ -42,32 +42,59 @@ const snapshot = (html, aiAssisted = false) => ({
 	attachments: [],
 	storeAttachments: true,
 });
-const kept = (html, closedAt, draftId = "draft_1", aiAssisted = false) =>
-	store.closedMessageOf(snapshot(html, aiAssisted), draftId, {
+const kept = (html, draftId = "draft_1", aiAssisted = false, saving = false) => ({
+	...store.closedMessageOf(snapshot(html, aiAssisted), draftId, {
 		account: null,
 		attachments: [],
 		agent: null,
 		scheduledAt: null,
-		closedAt,
-	});
+	}),
+	saving,
+});
 const words = () => store.closedMessages().map((message) => message.draft.htmlBody);
+const empty = () => store.closedMessages().forEach((message) => store.dropClosedMessage(message.key));
 
-test("of one draft the words of the composer that closed last stay, whichever save failed last", (t) => {
-	t.after(() => store.closedMessages().forEach((message) => store.dropClosedMessage(message.key)));
-	store.keepClosedMessage(kept("newer", 20));
-	store.keepClosedMessage(kept("older", 10));
-	assert.deepEqual(words(), ["newer"]);
-	store.keepClosedMessage(kept("newest", 30));
-	assert.deepEqual(words(), ["newest"]);
-	// Messages that never had a draft are each their own.
-	store.keepClosedMessage(kept("one", 5, null));
-	store.keepClosedMessage(kept("two", 4, null));
-	assert.deepEqual(words(), ["newest", "one", "two"]);
+test("a kept message is never put in place of another of the same draft, and the newest one is opened", (t) => {
+	t.after(empty);
+	store.keepClosedMessage(kept("first"));
+	store.keepClosedMessage(kept("second"));
+	store.keepClosedMessage(kept("never saved", null));
+	assert.deepEqual(words(), ["first", "second", "never saved"]);
+	assert.equal(store.closedMessageFor("draft_1").draft.htmlBody, "second");
+	assert.equal(store.closedMessageFor(null), null);
+	store.dropClosedMessage(store.closedMessageFor("draft_1").key);
+	assert.equal(store.closedMessageFor("draft_1").draft.htmlBody, "first");
+});
+
+test("what a composer took meanwhile is not brought back by a later change", (t) => {
+	t.after(empty);
+	const message = kept("words", "draft_1", false, true);
+	store.keepClosedMessage(message);
+	store.dropClosedMessage(message.key);
+	store.updateClosedMessage(message.key, { saving: false });
+	assert.deepEqual(words(), []);
+});
+
+test("leaving asks while anything is kept, and only then", (t) => {
+	t.after(empty);
+	const asked = () => {
+		const event = new dom.window.Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+	assert.equal(asked(), false);
+	const message = kept("words", "draft_1", false, true);
+	store.keepClosedMessage(message);
+	assert.equal(asked(), true, "during the closing save too");
+	store.updateClosedMessage(message.key, { saving: false });
+	assert.equal(asked(), true);
+	store.dropClosedMessage(message.key);
+	assert.equal(asked(), false);
 });
 
 test("a kept message remembers that Write with Kite wrote part of it", () => {
-	assert.equal(kept("by hand", 1).aiAssisted, false);
-	assert.equal(kept("with help", 1, "draft_1", true).aiAssisted, true);
+	assert.equal(kept("by hand").aiAssisted, false);
+	assert.equal(kept("with help", "draft_1", true).aiAssisted, true);
 });
 
 test("only Kite's own mark is taken out of mail that leaves", () => {

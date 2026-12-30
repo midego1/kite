@@ -1599,6 +1599,15 @@ html[data-composer="docked-aside"] {
 	--kite-toast-top: calc(1rem + env(safe-area-inset-top));
 }
 
+/* Below this width the notices stand at the top of the screen, over an open composer: its Close button, and its own
+   notice with Try again. The notice of a closed message that is not saved waits until that composer is closed. */
+@media (max-width: 1023px) {
+	html:is([data-composer="docked"], [data-composer="docked-aside"], [data-composer="modal"]) [data-kept-notice],
+	[data-kept-notice][data-under-reply] {
+		display: none;
+	}
+}
+
 /* Letter spacing pulls Arabic's joined letters apart. */
 html[lang="ar"] [class*="tracking-"] {
 	letter-spacing: normal;

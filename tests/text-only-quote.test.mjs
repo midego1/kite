@@ -28,6 +28,7 @@ await build({
 			export { useTextOnlyQuote } from "./src/components/compose/use-text-only-quote.ts";
 			export {
 				isTextOnlyQuoteChanged,
+				noteTextOnlyQuoteAsMade,
 				readTextOnlyQuote,
 				withoutTextOnlyMark,
 			} from "./src/components/compose/text-only-quote-utils.ts";
@@ -339,4 +340,23 @@ test("a composer that could not save says so in its title, also in a reply and a
 	assert.deepEqual([title({ ...reply, unsaved: false }), title({ ...forward, unsaved: false })], ["Reply", "Forward"]);
 	for (const kind of [reply, forward, {}]) assert.equal(title({ ...kind, unsaved: true }), "Could not save the draft");
 	assert.equal(title({ ...reply, unsaved: true, minimized: true }), "Not saved");
+});
+
+test("a link or picture put into the quote, or pointed elsewhere, counts as a change", async (t) => {
+	const state = server(t);
+	state.answer = textOnly("unavailable");
+	await make.reply({ ...MESSAGE, htmlBodyMissing: "unavailable" }, { bodyText: "See the plan.", bodyHtml: null });
+	const opened = quoteOf(draftHtml(state));
+	const linked = opened.replace("the plan", 'the <a href="https://one.example/?a=1&amp;b=2">plan</a>');
+	assert.notEqual(linked, opened, "the words the link goes around are in the quote");
+	assert.equal(composer.isTextOnlyQuoteChanged(linked), true);
+	assert.equal(composer.isTextOnlyQuoteChanged(opened.replace("the plan", 'the <img src="cid:p@x">plan')), true);
+
+	// As made with that link: the same address written another way is the same, another address is not.
+	const { noteTextOnlyQuoteAsMade } = composer;
+	const unmarked = linked.replace(/ data-kite-text-only-as="\w+"/, "");
+	const made = noteTextOnlyQuoteAsMade(unmarked, unmarked);
+	assert.equal(composer.isTextOnlyQuoteChanged(made), false);
+	assert.equal(composer.isTextOnlyQuoteChanged(made.replace("&amp;b=2", "&b=2")), false);
+	assert.equal(composer.isTextOnlyQuoteChanged(made.replace("one.example", "two.example")), true);
 });

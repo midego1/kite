@@ -14,7 +14,8 @@ const QUOTE_AS_MADE_ATTRIBUTE = "data-kite-text-only-as";
 const FIRST_ELEMENT = /^\s*<div\b[^>]*>/i;
 const MARK = new RegExp(` ${TEXT_ONLY_QUOTE_ATTRIBUTE}="(reply|forward)-([\\w-]+)"`, "i");
 const AS_MADE = new RegExp(` ${QUOTE_AS_MADE_ATTRIBUTE}="([0-9a-f]+)"`, "i");
-const TAG = /<(\/?)([a-z0-9-]+)(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
+const TAG = /<(\/?)([a-z0-9-]+)((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+const ADDRESS = /\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
 const BESIDE_BLOCK = / *(<\/?(?:br|hr|div|p|blockquote|pre|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6])>) */gi;
 
 // A dash and no colon: with one the value reads as an address of an unknown kind, and the sanitizer drops it.
@@ -32,13 +33,24 @@ export function withoutTextOnlyMark(quotedHtml: string): string {
 	return quotedHtml.replace(FIRST_ELEMENT, (element) => element.replace(MARK, "").replace(AS_MADE, ""));
 }
 
+/** Where an element's links and pictures lead, however the address is written. */
+function addresses(attributes: string): string {
+	return Array.from(attributes.matchAll(ADDRESS), ([, name, double, single, bare]) => {
+		const value = (double ?? single ?? bare).replaceAll("&amp;", "&");
+		return ` ${name.toLowerCase()}=${value}`;
+	}).join("");
+}
+
 /**
- * The quote's elements and words, as a number (FNV-1a). Attributes and layout are left out: saving a draft adds writing
- * directions, and another program may break and indent the same HTML differently. Words stay apart.
+ * The quote's elements, words and addresses, as a number (FNV-1a). Other attributes and layout are left out: saving a
+ * draft adds writing directions, and another program may break and indent the same HTML differently. Words stay apart.
  */
 function fingerprint(quotedHtml: string): string {
 	const shape = quotedHtml
-		.replace(TAG, "<$1$2>")
+		.replace(
+			TAG,
+			(_, closing: string, name: string, attributes: string) => `<${closing}${name}${addresses(attributes)}>`,
+		)
 		.replace(/&nbsp;|\s+/g, " ")
 		// White space beside a line or a block is layout; anywhere else it parts two words.
 		.replace(BESIDE_BLOCK, "$1");

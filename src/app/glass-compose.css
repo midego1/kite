@@ -275,6 +275,13 @@
 	background: oklch(1 0 0 / 0.24);
 }
 
+/* A finger needs more than the design's control height. */
+@media (pointer: coarse) {
+	:root[data-design="glass"] .kite-toast .kite-toast-action {
+		min-height: max(var(--control), 2.5rem);
+	}
+}
+
 :root[data-design="glass"] .kite-toast .kite-toast-action:active:not(:disabled) {
 	background: oklch(1 0 0 / 0.06);
 }

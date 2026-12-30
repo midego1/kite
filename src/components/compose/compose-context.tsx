@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { keptMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
 import { useSendHolds } from "./use-send-holds";
 import type { OpenRequest, SendHold } from "./use-send-holds-types";
@@ -24,8 +25,11 @@ type ComposeContextValue = {
 	inlineFor: string | null;
 	openComposer: () => void;
 	openDraftComposer: (draftId: string, options?: InlineOptions) => void;
-	/** Opens the floating composer with a message that was closed before its draft held it. */
-	openClosedMessage: (message: ClosedMessage) => void;
+	/**
+	 * Opens the floating composer with a message that was closed before its draft held it. `returnTo` takes the focus
+	 * when that composer closes.
+	 */
+	openClosedMessage: (message: ClosedMessage, returnTo?: HTMLElement | null) => void;
 	/** The message the floating composer was opened with that way. */
 	closedMessage: ClosedMessage | null;
 	/** Moves the docked draft (by default the one it opened with) into the floating composer. */
@@ -145,8 +149,10 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		setOpen(true);
 	}
 
-	function showClosed(message: ClosedMessage) {
+	function showClosed(message: ClosedMessage, returnTo?: HTMLElement | null) {
+		// Asked for from a notice, which is gone by the time this composer closes.
 		if (!open) rememberOpener();
+		if (!open && returnTo) opener.current = returnTo;
 		keepInline(message.draftId);
 		setDraftId(message.draftId);
 		setClosedMessage(message);
@@ -155,10 +161,12 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		setOpen(true);
 	}
 
-	function show({ draftId: nextDraftId, options, closed }: OpenRequest) {
-		if (closed) showClosed(closed);
+	function show({ draftId: nextDraftId, options, closed, returnTo }: OpenRequest) {
+		// Saved or given up while it waited for a send: the draft is the message now, and a discarded one stays gone.
+		const kept = closed && keptMessage(closed.key);
+		if (kept) showClosed(kept, returnTo);
 		else if (nextDraftId) showDraft(nextDraftId, options);
-		else showNew();
+		else if (!closed) showNew();
 	}
 
 	return (
@@ -180,8 +188,9 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 					if (!defer({ draftId: nextDraftId, options })) showDraft(nextDraftId, options);
 				},
 				closedMessage,
-				openClosedMessage: (message) => {
-					if (!defer({ draftId: message.draftId, closed: message })) showClosed(message);
+				openClosedMessage: (message, returnTo) => {
+					const request = { draftId: message.draftId, closed: message, returnTo };
+					if (!defer(request)) show(request);
 				},
 				popOut: (poppedDraftId) => {
 					forget(poppedDraftId, redocked, draftId);

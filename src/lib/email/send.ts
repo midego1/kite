@@ -28,6 +28,7 @@ import { ObjectRefusedError, StorageOutOfReachError } from "@/lib/storage/out-of
 import { assertWithinProviderLimit } from "@/lib/external-accounts/submit-utils";
 import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/email/send-connected";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
+import { asItLeaves } from "@/lib/email/text-only-mark-utils";
 import { rekeyConversationNotes } from "@/lib/notes/service";
 import { assertNotSuppressed } from "@/lib/email/suppression";
 import { SuppressedRecipientError, suppressedAtDeliveryMessage } from "@/lib/email/suppression-utils";
@@ -280,6 +281,7 @@ async function deliverEmail(
 	const toAddr = joinEmailAddressList(to);
 	let response: Awaited<ReturnType<typeof sendThroughProvider>>;
 	let providerName = "";
+	let leaving = asItLeaves({});
 	const started = Date.now();
 	const record = (outcome: "sent" | "failed") =>
 		recordMetric(env.METRICS, {
@@ -306,6 +308,7 @@ async function deliverEmail(
 						publicOrigin: input.publicOrigin,
 					})
 				: { attachments, html: input.html, sentHtml: input.html, text: input.text };
+		leaving = asItLeaves(prepared);
 		if (prepared.text !== input.text || prepared.html !== input.html) {
 			await db
 				.update(messages)
@@ -329,7 +332,7 @@ async function deliverEmail(
 				bcc,
 				subject: input.subject,
 				headers,
-				html: prepared.sentHtml,
+				html: leaving.sentHtml,
 				text: prepared.text,
 				attachments: prepared.attachments.map((attachment) => ({
 					filename: attachment.filename,
@@ -367,6 +370,7 @@ async function deliverEmail(
 				status: "sent",
 				providerMessageId: response.messageId,
 				threadId,
+				...leaving.row,
 				// A send through a connected account keeps the exact bytes that went out (spec §7.3).
 				...(response.rawR2Key ? { rawR2Key: response.rawR2Key } : {}),
 			})

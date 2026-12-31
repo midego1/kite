@@ -16,7 +16,7 @@ export const TOAST_SURFACE_CLASS =
 
 /** The action inside a toast (Reload, Undo): the primary button, which stays legible in light and dark. */
 export const TOAST_ACTION_CLASS =
-	"kite-toast-action shrink-0 rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600";
+	"kite-toast-action shrink-0 rounded-md bg-blue-600 px-3 py-1 pointer-coarse:min-h-10 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600";
 
 /**
  * react-hot-toast styles toasts inline (white card, #363636 text), so the theme variables are applied here instead.

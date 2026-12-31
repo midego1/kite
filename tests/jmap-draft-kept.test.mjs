@@ -404,3 +404,18 @@ test("an update accepts an unchanged body value without its flags", async (t) =>
 	])
 		assert.deepEqual((await update(patch)).notUpdated[id]?.properties, ["bodyValues"], JSON.stringify(patch));
 });
+
+test("a downloaded draft does not carry the composer's mark of a text-only quote", async (t) => {
+	const { database, get, file } = await fixture(t);
+	const quote =
+		'<div data-kite-text-only="reply-m-1" data-kite-text-only-as="1a2b3c"><blockquote>See it</blockquote></div>';
+	database.db
+		.prepare(
+			`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, html_body, status, created_at)
+				VALUES ('marked', 'owner', 'mbx', 'outbound', 'owner@example.com', 'maya@example.net', 'Re: Report', ?, 'draft', 1)`,
+		)
+		.run(quote);
+	const downloaded = await file((await get("marked")).blobId);
+	assert.match(downloaded, /<blockquote>See it<\/blockquote>/);
+	assert.doesNotMatch(downloaded, /data-kite-text-only/);
+});

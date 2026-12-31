@@ -4,6 +4,8 @@ import { messageAttachments, messages } from "@/db/schema";
 import { sha256Hex } from "@/lib/aws/sigv4";
 import { newId } from "@/lib/ids";
 import { createLogger } from "@/lib/logger.mjs";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
+import { withinTime } from "@/lib/storage/time-limit-utils";
 import { sanitizeFilename } from "./attachment-name-utils";
 import {
 	ATTACHMENT_ROW_COLUMNS,
@@ -70,6 +72,20 @@ async function placeContent(
 const isSharing = (env: CloudflareEnv, run: Run) =>
 	!run.ownObjects && isAttachmentSharingEnabled(env.ATTACHMENT_SHARING);
 
+/** A store can hang instead of failing: a copy waits this long for it, then counts it as out of reach. */
+const COPY_ANSWER_LIMIT_MS = 10_000;
+/** Reading a file is given this much more for its size: a store slower than 100 KB a second is no use. */
+const SLOWEST_BYTES_PER_MS = 100;
+
+async function answered<T>(ms: number, run: () => Promise<T>): Promise<T> {
+	try {
+		return await withinTime(ms, run);
+	} catch (error) {
+		if ((error as Error).name !== "TimeoutError") throw error;
+		throw new StorageOutOfReachError({ cause: error });
+	}
+}
+
 /**
  * A stored attachment's copy names the same object when that object is there (a HEAD), else one with the same bytes the
  * user already has, else gets an object of its own from the bytes the original still has. Null when it has none.
@@ -85,8 +101,10 @@ async function placeCopy(
 		metadata: storedMetadata(row, size),
 		insert: attachmentObjectInsert(row, { r2Key: from.r2Key, size, sha256, sharedFrom: from.id }),
 	});
-	if (sharing && (await hasOwnObject(env, source))) return share(source, source.size);
-	const content = await readCurrentAttachmentBytes(env, source);
+	if (sharing && (await answered(COPY_ANSWER_LIMIT_MS, () => hasOwnObject(env, source))))
+		return share(source, source.size);
+	const readLimit = COPY_ANSWER_LIMIT_MS + source.size / SLOWEST_BYTES_PER_MS;
+	const content = await answered(readLimit, () => readCurrentAttachmentBytes(env, source));
 	if (!content) return null;
 	if (run.ownObjects) return placeContent(env, run, row, content);
 	const sha256 = await sha256Hex(content);

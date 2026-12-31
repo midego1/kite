@@ -2,6 +2,8 @@
 
 import { createContext, useContext, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { keptMessage } from "./closed-message-store";
+import type { ClosedMessage } from "./closed-message-types";
 import { useSendHolds } from "./use-send-holds";
 import type { OpenRequest, SendHold } from "./use-send-holds-types";
 
@@ -23,6 +25,13 @@ type ComposeContextValue = {
 	inlineFor: string | null;
 	openComposer: () => void;
 	openDraftComposer: (draftId: string, options?: InlineOptions) => void;
+	/**
+	 * Opens the floating composer with a message that was closed before its draft held it. `returnTo` takes the focus
+	 * when that composer closes.
+	 */
+	openClosedMessage: (message: ClosedMessage, returnTo?: HTMLElement | null) => void;
+	/** The message the floating composer was opened with that way. */
+	closedMessage: ClosedMessage | null;
 	/** Moves the docked draft (by default the one it opened with) into the floating composer. */
 	popOut: (draftId?: string | null) => void;
 	closeComposer: () => void;
@@ -56,6 +65,7 @@ const REPLY_BOX_SELECTOR = "[data-reply-box]";
 export function ComposeProvider({ children }: { children: ReactNode }) {
 	const [open, setOpen] = useState(false);
 	const [draftId, setDraftId] = useState<string | null>(null);
+	const [closedMessage, setClosedMessage] = useState<ClosedMessage | null>(null);
 	/** The draft an undone docked reply goes on with, in place of the one it opened with. */
 	const [redocked, setRedocked] = useState<string | null>(null);
 	const [placement, setPlacement] = useState<ComposePlacement>("popup");
@@ -76,6 +86,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		const wasInline = placement === "inline";
 		setOpen(false);
 		setDraftId(null);
+		setClosedMessage(null);
 		setRedocked(null);
 		setPlacement("popup");
 		setInlineFor(null);
@@ -119,6 +130,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		if (glass) keepInline(null);
 		if (!open) rememberOpener();
 		setDraftId(null);
+		setClosedMessage(null);
 		setRedocked(null);
 		setPlacement("popup");
 		setInlineFor(null);
@@ -129,6 +141,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		if (!open) rememberOpener();
 		keepInline(nextDraftId);
 		setDraftId(nextDraftId);
+		setClosedMessage(null);
 		setPlacement(options?.inlineFor ? "inline" : "popup");
 		setInlineFor(options?.inlineFor ?? null);
 		setInlineKind(options?.kind ?? "reply");
@@ -136,9 +149,24 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		setOpen(true);
 	}
 
-	function show({ draftId: nextDraftId, options }: OpenRequest) {
-		if (nextDraftId) showDraft(nextDraftId, options);
-		else showNew();
+	function showClosed(message: ClosedMessage, returnTo?: HTMLElement | null) {
+		// Asked for from a notice, which is gone by the time this composer closes.
+		if (!open) rememberOpener();
+		if (!open && returnTo) opener.current = returnTo;
+		keepInline(message.draftId);
+		setDraftId(message.draftId);
+		setClosedMessage(message);
+		setPlacement("popup");
+		setInlineFor(null);
+		setOpen(true);
+	}
+
+	function show({ draftId: nextDraftId, options, closed, returnTo }: OpenRequest) {
+		// Saved or given up while it waited for a send: the draft is the message now, and a discarded one stays gone.
+		const kept = closed && keptMessage(closed.key);
+		if (kept) showClosed(kept, returnTo);
+		else if (nextDraftId) showDraft(nextDraftId, options);
+		else if (!closed) showNew();
 	}
 
 	return (
@@ -158,6 +186,11 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 				},
 				openDraftComposer: (nextDraftId, options) => {
 					if (!defer({ draftId: nextDraftId, options })) showDraft(nextDraftId, options);
+				},
+				closedMessage,
+				openClosedMessage: (message, returnTo) => {
+					const request = { draftId: message.draftId, closed: message, returnTo };
+					if (!defer(request)) show(request);
 				},
 				popOut: (poppedDraftId) => {
 					forget(poppedDraftId, redocked, draftId);

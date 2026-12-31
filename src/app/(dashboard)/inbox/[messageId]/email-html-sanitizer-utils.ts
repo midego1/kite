@@ -96,7 +96,7 @@ const TAG_ATTRIBUTES: Record<string, Set<string>> = {
 	blockquote: new Set(["cite"]),
 	col: new Set(["span", "width"]),
 	// The composer finds the signature block by these markers to swap it, and a quote that holds only the text.
-	div: new Set(["data-kite-signature", "data-mailflare-signature", "data-kite-text-only"]),
+	div: new Set(["data-kite-signature", "data-mailflare-signature", "data-kite-text-only", "data-kite-text-only-as"]),
 	img: new Set(["alt", "height", "src", "width"]),
 	li: new Set(["value"]),
 	ol: new Set(["start", "type"]),

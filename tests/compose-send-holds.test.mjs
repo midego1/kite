@@ -17,7 +17,9 @@ after(() => rmSync(directory, { recursive: true, force: true }));
 await build({
 	stdin: {
 		contents: `export { useSendHolds } from "./src/components/compose/use-send-holds.ts";
-			export { releasingHold } from "./src/components/compose/use-send-holds-utils.ts";`,
+			export { releasingHold } from "./src/components/compose/use-send-holds-utils.ts";
+			export { ComposeProvider, useCompose } from "./src/components/compose/compose-context.tsx";
+			export { dropClosedMessage, keepClosedMessage } from "./src/components/compose/closed-message-store.ts";`,
 		resolveDir: root,
 		sourcefile: "send-holds-entry.ts",
 	},
@@ -26,6 +28,7 @@ await build({
 	platform: "node",
 	format: "esm",
 	target: "node22",
+	jsx: "automatic",
 	packages: "external",
 	tsconfig: join(root, "tsconfig.json"),
 	logLevel: "silent",
@@ -41,18 +44,20 @@ await build({
 		},
 	],
 });
-const { useSendHolds, releasingHold } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+const kite = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+const { useSendHolds, releasingHold } = kite;
 
 const WAITING = "Sending first. The new message opens if the send goes through.";
 const NEW_MESSAGE = { draftId: null };
 
 /** Mounts the hook and returns it, with the requests it opened and the notices it showed. */
-async function mountHolds(t) {
+async function mountHolds(t, component) {
 	const dom = new JSDOM("<div id='root'></div>");
 	const previous = new Map();
 	for (const [key, value] of Object.entries({
 		window: dom.window,
 		document: dom.window.document,
+		HTMLElement: dom.window.HTMLElement,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		__toasts: [],
 	})) {
@@ -66,7 +71,7 @@ async function mountHolds(t) {
 		return null;
 	}
 	const reactRoot = createRoot(dom.window.document.getElementById("root"));
-	await act(async () => reactRoot.render(createElement(Probe)));
+	await act(async () => reactRoot.render(component ?? createElement(Probe)));
 	t.after(async () => {
 		await act(async () => reactRoot.unmount());
 		dom.window.close();
@@ -144,4 +149,46 @@ test("a send that stops before taking the slot leaves it free", async (t) => {
 	const { holdForSend, defer } = await mountHolds(t);
 	await releasingHold(holdForSend, async () => {});
 	assert.equal(defer(NEW_MESSAGE), false);
+});
+
+const closed = (key, draftId) => ({ key, account: null, draftId, draft: { id: draftId ?? "" }, saving: false });
+
+/** The provider with "Open again" asked for while a send holds the composer; `meanwhile` happens before the answer. */
+async function openAgainDuringSend(t, message, meanwhile) {
+	let compose;
+	function Probe() {
+		compose = kite.useCompose();
+		return null;
+	}
+	await mountHolds(t, createElement(kite.ComposeProvider, null, createElement(Probe)));
+	let hold;
+	await act(async () => {
+		kite.keepClosedMessage(message);
+		hold = compose.holdForSend();
+		compose.openClosedMessage(message);
+	});
+	assert.equal(compose.open, false, "it waits for the send");
+	await act(async () => {
+		meanwhile?.();
+		hold.done(true);
+	});
+	const shown = { open: compose.open, draftId: compose.draftId, closedMessage: compose.closedMessage };
+	await act(async () => kite.dropClosedMessage(message.key));
+	return shown;
+}
+
+test("Open again that waited for a send opens what is still kept", async (t) => {
+	const message = closed("kept", "draft-2");
+	assert.deepEqual(await openAgainDuringSend(t, message), { open: true, draftId: "draft-2", closedMessage: message });
+});
+
+test("Open again that waited opens the stored draft when its words were saved meanwhile", async (t) => {
+	const message = closed("saved", "draft-2");
+	const shown = await openAgainDuringSend(t, message, () => kite.dropClosedMessage("saved"));
+	assert.deepEqual(shown, { open: true, draftId: "draft-2", closedMessage: null });
+});
+
+test("Open again that waited opens nothing for a message that never had a draft and is gone", async (t) => {
+	const shown = await openAgainDuringSend(t, closed("new", null), () => kite.dropClosedMessage("new"));
+	assert.deepEqual(shown, { open: false, draftId: null, closedMessage: null });
 });

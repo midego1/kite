@@ -1,5 +1,6 @@
 import { eq, inArray } from "drizzle-orm";
 import { messageAttachments, messages } from "@/db/schema";
+import { withoutTextOnlyMarks } from "@/lib/email/text-only-mark-utils";
 import { newId } from "@/lib/ids";
 import { ATTACHMENT_ROW_COLUMNS, openAttachment } from "@/lib/email/attachment-storage";
 import type { AttachmentRow } from "@/lib/email/attachment-storage-types";
@@ -161,7 +162,8 @@ export async function readBlob(
 		"MIME-Version: 1.0",
 		`Content-Type: ${htmlBody ? "text/html" : "text/plain"}; charset=utf-8`,
 		"",
-		htmlBody ?? textBody ?? "",
+		// Downloading a draft takes it out of Kite, without the composer's own mark.
+		htmlBody ? withoutTextOnlyMarks(htmlBody) : (textBody ?? ""),
 	];
 	const bytes = new TextEncoder().encode(lines.join("\r\n"));
 	return { body: bytes.buffer as ArrayBuffer, type: "message/rfc822", name: `${row.id}.eml`, size: bytes.byteLength };

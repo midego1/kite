@@ -60,7 +60,8 @@ import { buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
 import { useDraftAutosave, type UnsavedDraft } from "./use-draft-autosave";
 import { useDraftLoad } from "./use-draft-load";
 import { useTextOnlyQuote } from "./use-text-only-quote";
-import { withoutTextOnlyMark } from "./text-only-quote-utils";
+import type { ClosedMessage } from "./closed-message-types";
+import { closedMessageOf } from "./closed-message-utils";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
 import type {
@@ -89,6 +90,7 @@ export function ComposeForm({
 	draftIdToLoad,
 	onClose,
 	inline,
+	closedMessage,
 }: {
 	/** `inline` docks the composer under the open message in the reader (a reply), `popup` floats it. */
 	mode?: "page" | "popup" | "inline";
@@ -96,6 +98,8 @@ export function ComposeForm({
 	onClose?: () => void;
 	/** The docked reply's ways out, by draft id (inline-reply-composer.tsx). */
 	inline?: InlineComposerActions;
+	/** A message closed before its draft held it, which this composer takes in place of the stored draft. */
+	closedMessage?: ClosedMessage | null;
 }) {
 	const t = useT();
 	const router = useRouter();
@@ -133,8 +137,22 @@ export function ComposeForm({
 	const [toast, setToast] = useComposeToast();
 	const [unsaved, setUnsaved] = useState<UnsavedDraft | null>(null);
 	const [loading, setLoading] = useState(false);
-	const draftLoad = useDraftLoad(draftIdToLoad, {
-		apply: applyDraft,
+	// What was kept when a composer for this message closed: it is newer than the stored draft, which it replaces.
+	const takenIn = useRef<ClosedMessage | null>(null);
+	const draftLoad = useDraftLoad(closedMessage?.key ?? draftIdToLoad, {
+		// Looked up only now: the composer that closes as this one opens has handed its message over by then.
+		load: async () => {
+			takenIn.current = takeIn(draftIdToLoad, closedMessage);
+			return takenIn.current?.draft ?? (await fetchDraft(draftIdToLoad as string));
+		},
+		apply: (draft) => {
+			applyDraft(draft);
+			const kept = takenIn.current;
+			if (!kept) return markOpened();
+			setAttachments(kept.files);
+			setAiAssisted(kept.aiAssisted);
+			setScheduledAt(kept.scheduledAt);
+		},
 		gone: (message) => setToast({ type: "error", message }),
 	});
 	// The mailbox a loaded draft was written in, until it has been selected: once, not whenever the user switches From.
@@ -148,7 +166,7 @@ export function ComposeForm({
 	const loadingDraft = draftLoad.waiting || draftMailboxPending;
 	// Pinned once per loaded draft: let go as soon as its mailbox is selected, so a different From sticks.
 	if (loadedDraftMailboxId && selectedMailbox?.id === loadedDraftMailboxId) setLoadedDraftMailboxId(null);
-	const formRef = useDraftBodyFocus(draftIdToLoad, loadingDraft);
+	const formRef = useDraftBodyFocus(draftIdToLoad ?? closedMessage?.key, loadingDraft);
 	const [deletingDraft, setDeletingDraft] = useState(false);
 	const [scheduledAt, setScheduledAt] = useState<Date | null>(null);
 	const [scheduleInvalid, setScheduleInvalid] = useState(false);
@@ -165,6 +183,8 @@ export function ComposeForm({
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
+	// The mailbox whose signature the body has, or had before the person changed it.
+	const [signedFor, setSignedFor] = useState<string | null>(null);
 
 	const senderAddresses = useMemo(
 		() => (selectedMailbox ? mailboxSendableAddresses(selectedMailbox) : []),
@@ -243,19 +263,30 @@ export function ComposeForm({
 			to,
 		],
 	);
-	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save } = useDraftAutosave(
+	const autosave = useDraftAutosave(
 		draftSnapshot,
 		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast, setUnsaved },
-		// Preparing or showing an assistant draft's send review: a save now would void the review.
-		{ paused: agentRevision !== null && (loading || agentReview !== null) },
+		{
+			// Preparing or showing an assistant draft's send review: a save now would void the review.
+			paused: agentRevision !== null && (loading || agentReview !== null),
+			ready: !!selectedMailbox && signedFor === selectedMailbox.id,
+			describe: (snapshot, id, stored) =>
+				closedMessageOf(snapshot, id, {
+					account: tabAccount(),
+					attachments: [...storedAttachments, ...stored],
+					agent: agentRevision === null ? null : { revision: agentRevision, scheduledAt },
+					scheduledAt,
+				}),
+		},
 	);
+	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save, takeIn, leaveEarlier, markOpened, takeUp } =
+		autosave;
 	const pictures = useComposePictures({ draftId: draftSaves.draftId ?? draftId, files: storedAttachments, html });
 
 	const textOnlyQuote = useTextOnlyQuote({
 		quotedHtml,
 		setQuotedHtml,
 		withoutRemovedFiles: pictures.withoutRemoved,
-		report: setToast,
 	});
 
 	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
@@ -276,8 +307,9 @@ export function ComposeForm({
 
 	/** Puts the draft this composer was opened for into its fields. */
 	function applyDraft(draft: ComposeDraft) {
-		draftSaves.reset(draft.id);
-		setDraftId(draft.id);
+		// A message that was never saved has no draft yet.
+		draftSaves.reset(draft.id || null);
+		setDraftId(draft.id || null);
 		setAgentRevision(draft.agent?.revision ?? null);
 		setScheduledAt(draft.agent?.scheduledAt ? new Date(draft.agent.scheduledAt) : null);
 		setTo(headerToRecipients(draft.toAddr));
@@ -320,6 +352,7 @@ export function ComposeForm({
 		const previous = previousSignature.current;
 		setHtml((current) => applyMailboxSignatureHtml(current, previous, nextSignature));
 		previousSignature.current = nextSignature;
+		setSignedFor(selectedMailbox?.id ?? null);
 	}, [loadingDraft, selectedMailbox?.id, selectedMailbox?.signature]);
 
 	function onSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -359,13 +392,15 @@ export function ComposeForm({
 			setLoading(false);
 			return;
 		}
+		// A composer closed on this message may still be saving it: its files are waited for, its text is in this request.
+		const earlierDraftId = await leaveEarlier(attachments);
 		// A save still running may be the POST that creates the draft, or may be storing its files.
 		cancelPendingSave();
 		draftSaves.skip();
 		await draftSaves.idle();
 		// Signed out meanwhile: the draft was saved, and this must not go out as anyone else.
 		if (hasLeftAccount(sender)) return;
-		const currentDraftId = draftSaves.draftId;
+		const currentDraftId = draftSaves.draftId ?? earlierDraftId;
 		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
 		// Read before the wait: a file removed during it takes its pictures with it here too.
@@ -373,9 +408,7 @@ export function ComposeForm({
 		const quoted = quotedHtml && strip(quotedHtml);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
-		const fullHtml = resolveAutoDirections(
-			joinQuotedHtml(linkifyOutgoingHtml(authored), quoted && withoutTextOnlyMark(quoted)),
-		);
+		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(authored), quoted));
 		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
@@ -509,6 +542,7 @@ export function ComposeForm({
 				unfamiliarRecipients: result.unfamiliarRecipients ?? [],
 			});
 		} catch (cause) {
+			takeUp();
 			setToast({ type: "error", message: cause instanceof Error ? cause.message : t("Could not review draft") });
 		} finally {
 			setLoading(false);
@@ -626,10 +660,11 @@ export function ComposeForm({
 	}
 
 	async function deleteDraftAndClose() {
+		const earlierDraftId = await leaveEarlier();
 		cancelPendingSave();
 		setDeletingDraft(true);
 		// Waits for a save in flight, so a draft it is still creating is not left behind.
-		const id = await draftSaves.cancel();
+		const id = (await draftSaves.cancel()) ?? earlierDraftId;
 
 		if (id) {
 			let deleted = false;
@@ -641,6 +676,10 @@ export function ComposeForm({
 				deleted = false;
 			}
 			if (!deleted) {
+				// The message stays, so its words are saved, or said to be unsaved, like any other's.
+				if (!draftSaves.draftId) draftSaves.reset(id);
+				takeUp();
+				if (draftSnapshot && agentRevision === null) void save(draftSnapshot);
 				setDeletingDraft(false);
 				setToast({ type: "error", message: t("Could not delete draft") });
 				return;
@@ -863,9 +902,9 @@ export function ComposeForm({
 							draftLoad.failure ? { message: draftLoad.failure, retry: draftLoad.retry } : null,
 							unsaved && {
 								message: unsaved.message,
-								retry: unsaved.again && draftSnapshot ? () => void save(draftSnapshot) : undefined,
+								retry: unsaved.again && draftSnapshot ? () => save(draftSnapshot) : undefined,
 							},
-							textOnlyQuote.message ? { message: textOnlyQuote.message, retry: textOnlyQuote.retry } : null,
+							textOnlyQuote.notice,
 						]}
 					/>
 					{/* Scrolls on its own in a short window, so the editor and Send stay on screen (glass-compose.css). */}
@@ -886,7 +925,7 @@ export function ComposeForm({
 							cc={{ value: cc, onChange: setCc, shown: showCc, show: () => setShowCc(true) }}
 							bcc={{ value: bcc, onChange: setBcc, shown: showBcc, show: () => setShowBcc(true) }}
 							disabled={loadingDraft}
-							autoFocusTo={!draftIdToLoad}
+							autoFocusTo={!draftIdToLoad && !closedMessage}
 							problem={problem}
 							onEdited={() => setProblem(null)}
 						/>

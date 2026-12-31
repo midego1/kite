@@ -27,7 +27,16 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 await build({
-	entryPoints: [join(root, "src/components/compose/use-draft-autosave.ts")],
+	stdin: {
+		contents: [
+			`export { useDraftAutosave } from "./src/components/compose/use-draft-autosave.ts";`,
+			`export { closedMessages, dropClosedMessage } from "./src/components/compose/closed-message-store.ts";`,
+			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
+		].join("\n"),
+		resolveDir: root,
+		sourcefile: "draft-autosave-uploads-entry.js",
+	},
+	absWorkingDir: root,
 	outfile: join(outDir, "autosave.mjs"),
 	bundle: true,
 	platform: "browser",
@@ -39,7 +48,9 @@ await build({
 
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { useDraftAutosave } = await import(pathToFileURL(join(outDir, "autosave.mjs")).href);
+const { useDraftAutosave, closedMessages, dropClosedMessage, closedMessageOf } = await import(
+	pathToFileURL(join(outDir, "autosave.mjs")).href
+);
 
 async function autosaveUploads(t, failure) {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -123,6 +134,61 @@ for (const status of [400, 413]) {
 		assert.equal(result.storedUploads.size, 0);
 	});
 }
+
+test("a file stored after the composer closed is not handed over as one still to store", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const reactRoot = createRoot(document.createElement("div"));
+	const fetchBefore = globalThis.fetch;
+	t.after(() => (globalThis.fetch = fetchBefore));
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	const row = { id: "stored-file", filename: "agenda.txt", size: 6 };
+	let storeFile;
+	let texts = 0;
+	globalThis.fetch = (url) => {
+		if (url.endsWith("/attachments")) return new Promise((resolve) => (storeFile = resolve));
+		// The first save works, every later one fails.
+		texts += 1;
+		return Promise.resolve(
+			texts === 1 ? Response.json({ draft: { id: "draft_1" } }) : Response.json({}, { status: 503 }),
+		);
+	};
+	const nothing = () => {};
+	const setters = {
+		setDraftId: nothing,
+		setAttachments: nothing,
+		setStoredAttachments: nothing,
+		reportError: nothing,
+		setUnsaved: nothing,
+	};
+	t.after(() => closedMessages().forEach((message) => dropClosedMessage(message.key)));
+	const describe = (snapshot, draftId, rows) => ({
+		...closedMessageOf(snapshot, draftId, { account: null, attachments: rows, agent: null, scheduledAt: null }),
+		unstored: snapshot.attachments,
+	});
+	let autosave;
+	function Harness({ subject }) {
+		autosave = useDraftAutosave({ payload: { subject }, attachments: [file], storeAttachments: true }, setters, {
+			describe,
+		});
+		return null;
+	}
+	const settle = () => act(() => new Promise((resolve) => setImmediate(resolve)));
+	await act(async () => reactRoot.render(createElement(Harness, { subject: "First" })));
+	await act(async () => t.mock.timers.tick(900));
+	await settle();
+	await act(async () => reactRoot.render(createElement(Harness, { subject: "Last words" })));
+	await act(async () => reactRoot.unmount());
+	await act(async () => storeFile(Response.json({ attachments: [row] })));
+	await settle();
+	await settle();
+	assert.equal(closedMessages().length, 1);
+	const [kept] = closedMessages();
+	assert.equal(kept.saving, false);
+	assert.equal(kept.draft.subject, "Last words");
+	assert.deepEqual(kept.unstored, []);
+	assert.equal(kept.draftId, "draft_1");
+	assert.deepEqual(kept.draft.attachments, [row]);
+});
 
 const stored = () => Response.json({ draft: { id: "draft_1" } });
 

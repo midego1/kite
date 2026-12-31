@@ -7,6 +7,7 @@ import {
 	MessageBodyUnavailableError,
 	type TextOnlyReason,
 } from "@/lib/email/bodies";
+import { withoutTextOnlyMarks } from "@/lib/email/text-only-mark-utils";
 import { visibleDraftsCondition } from "@/lib/messages/mailbox-scope";
 import { bodyBytesColumn, withStoredBodies } from "@/lib/messages/body-batches";
 import { quoteMboxBody } from "./mbox-quote-utils";
@@ -124,7 +125,8 @@ export async function exportMailboxToMbox(
 	const mbox = rows
 		.map((message) => {
 			const date = new Date(message.createdAt);
-			const body = message.htmlBody ?? message.textBody ?? "";
+			// A draft's mark for the composer is not part of its text.
+			const body = (message.htmlBody && withoutTextOnlyMarks(message.htmlBody)) ?? message.textBody ?? "";
 			const why = textOnly.get(message.id);
 			const contentType = message.htmlBody ? "text/html" : "text/plain";
 			return [

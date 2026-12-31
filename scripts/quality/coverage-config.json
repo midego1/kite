@@ -4,6 +4,7 @@
 		"src/lib/drive/save-claim-utils.ts",
 		"src/lib/email/suppression-utils.ts",
 		"src/lib/email/delivered-to-utils.ts",
+		"src/lib/email/text-only-mark-utils.ts",
 		"src/lib/notes/note-utils.ts",
 		"src/components/messages/conversation-notes-utils.ts",
 		"src/components/messages/client-message-open-utils.ts",

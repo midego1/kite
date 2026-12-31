@@ -22,11 +22,11 @@ export function useComposeToast() {
 
 type ToastCardProps = {
 	toast: NonNullable<ComposeToastState>;
-	action?: { label: string; run: () => void };
+	actions?: { label: string; run: () => void; disabled?: boolean }[];
 	className?: string;
 };
 
-function ToastCard({ toast, action, className }: ToastCardProps) {
+export function ToastCard({ toast, actions, className }: ToastCardProps) {
 	return (
 		<div
 			role={toast.type === "error" ? "alert" : "status"}
@@ -38,11 +38,11 @@ function ToastCard({ toast, action, className }: ToastCardProps) {
 			)}
 		>
 			<span className="min-w-0 flex-1">{toast.message}</span>
-			{action && (
-				<button type="button" className={TOAST_ACTION_CLASS} onClick={action.run}>
-					{action.label}
+			{actions?.map(({ label, run, disabled }, index) => (
+				<button key={index} type="button" className={TOAST_ACTION_CLASS} onClick={run} disabled={disabled}>
+					{label}
 				</button>
-			)}
+			))}
 		</div>
 	);
 }
@@ -56,7 +56,54 @@ export function ComposeToast({ toast }: { toast: ComposeToastState }) {
 	);
 }
 
-type LastingNotice = { message: string; retry?: () => void };
+type LastingNotice = {
+	message: string;
+	/** The notice stays while this works: how long it takes says when a try has failed. */
+	retry?: () => Promise<unknown> | void;
+	dismiss?: () => void;
+};
+
+/**
+ * One notice and its button. A try that fails leaves the notice as it was, so it says itself that one is under way and
+ * how many have failed, which a screen reader hears too.
+ */
+function LastingNoticeCard({ notice, onAction }: { notice: LastingNotice; onAction: () => void }) {
+	const t = useT();
+	const [trying, setTrying] = useState(false);
+	const [failed, setFailed] = useState(0);
+	const { message, retry, dismiss } = notice;
+
+	async function tryAgain() {
+		onAction();
+		setTrying(true);
+		await retry?.();
+		// A try that worked has taken the notice, and this count with it.
+		setTrying(false);
+		setFailed((count) => count + 1);
+	}
+
+	const tried =
+		retry && failed > 0
+			? t("{count, plural, one {Tried again, without success.} other {Tried again # times, without success.}}", {
+					count: failed,
+				})
+			: null;
+	const close = () => {
+		onAction();
+		dismiss?.();
+	};
+	return (
+		<ToastCard
+			toast={{ type: "error", message: tried ? `${message} ${tried}` : message }}
+			actions={
+				retry
+					? [{ label: trying ? t("Trying…") : t("Try again"), run: () => void tryAgain(), disabled: trying }]
+					: dismiss && [{ label: t("Dismiss"), run: close }]
+			}
+			className="mx-4 my-2 shrink-0"
+		/>
+	);
+}
 
 /**
  * What holds until it is over: the draft was not loaded, or is not saved, or quotes a mail without its formatting. It
@@ -68,24 +115,10 @@ export function ComposeLastingNotices({
 	onAction,
 }: {
 	notices: (LastingNotice | null)[];
-	/** Before a Try again: its button may go with the notice, and the focus has to stay in the composer. */
+	/** Before an action: its button may go with the notice, and the focus has to stay in the composer. */
 	onAction: () => void;
 }) {
-	const t = useT();
-	return notices.map((notice, index) => {
-		if (!notice) return null;
-		const { message, retry } = notice;
-		const run = () => {
-			onAction();
-			retry?.();
-		};
-		return (
-			<ToastCard
-				key={index}
-				toast={{ type: "error", message }}
-				action={retry && { label: t("Try again"), run }}
-				className="mx-4 my-2 shrink-0"
-			/>
-		);
-	});
+	return notices.map(
+		(notice, index) => notice && <LastingNoticeCard key={index} notice={notice} onAction={onAction} />,
+	);
 }

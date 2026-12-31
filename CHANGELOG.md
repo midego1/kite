@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2026.12.31.0] - 2026-12-31
+
+### Fixed
+
+- A message you close is kept until it is saved: if saving fails or gets no answer, Kite says so and you can open it again. Leaving the page asks first while something is not saved.
+  ![A notice that a message is not saved, with Open again and Discard](/changelog/2026-12-30-closed-message-unsaved-light.webp)
+- Replying no longer hangs while the mail storage does not answer, and **Try again** shows when it failed and leaves a quote alone that was changed elsewhere, also after Undo.
+- Removing a domain now says why it did not work.
+- One mail file that could not be copied no longer keeps all files after it out of a backup or a restore. Kite leaves that file out, says how many are missing, and tries it again with the next backup or when you choose Retry copying.
+- On a server you host yourself, what an interrupted backup or upload left on the disk is now removed after a week. Before, it stayed there for good.
+
 ## [2026.12.30.1] - 2026-12-30
 
 ### Fixed

@@ -5,8 +5,8 @@ import type { InlineOptions } from "./compose-context";
 export type LateReply = {
 	/** Asked right before it opens, once. When it is not wanted any more its draft is deleted. */
 	mayOpen: () => boolean;
-	/** It will not open: its draft is deleted. */
-	drop: () => void;
+	/** It will not open: its draft is deleted, unless it is the draft asked for in its place (`replacedBy`). */
+	drop: (replacedBy?: string | null) => void;
 };
 
 /** A composer someone asked for: a new message (`draftId` null), a draft, or a message kept when its composer closed. */

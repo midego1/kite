@@ -103,7 +103,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 		if (autosave.shown() !== given) return showOther();
 		autosave.setOtherVersion(null);
 		draftSeen(draft.id, draft.version);
-		composer.showDraft(draft);
+		composer.showDraft({ ...draft, attachments: autosave.withoutRemoved(draft.attachments ?? []) });
 		autosave.markOpened();
 		setUnsaved(null);
 		setReplaced((count) => count + 1);

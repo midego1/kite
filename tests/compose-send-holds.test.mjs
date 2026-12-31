@@ -366,6 +366,16 @@ for (const [name, open, shown] of [
 		assert.deepEqual([page.shown(), page.requests], [shown, [GONE]]);
 	});
 
+test("the draft of a waiting reply opened on purpose from Drafts is not deleted, and opens after the send", async (t) => {
+	const page = await replyDuringSend(t);
+	await page.reply()("reply_1");
+	await page.do(() => goTo("/drafts/reply_1"));
+	await page.do(() => page.compose.openDraftComposer("reply_1"));
+	await page.do(type);
+	await page.answer(true);
+	assert.deepEqual([page.shown(), page.requests], ["reply_1", []]);
+});
+
 test("a composer asked for on purpose keeps its place when a reply is made that is not wanted any more", async (t) => {
 	const page = await replyDuringSend(t);
 	const made = page.reply();

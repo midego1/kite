@@ -41,11 +41,11 @@ export async function openReplyWhenMade(
 			else stopNoting();
 			return isWanted();
 		},
-		drop() {
+		drop(replacedBy) {
 			stopNoting();
 			// Never asked as somebody else. Best effort: a draft that stays is in Drafts, and nothing is said, since
 			// nothing was lost.
-			if (hasLeftAccount(account)) return;
+			if (replacedBy === draftId || hasLeftAccount(account)) return;
 			void deleteKnownDraft(draftId)
 				.then(() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })))
 				.catch(() => {});

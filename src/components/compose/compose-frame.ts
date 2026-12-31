@@ -81,10 +81,17 @@ export function focusTextEnd(form: HTMLFormElement | null) {
 	const text = form?.querySelector<HTMLElement>("[contenteditable='true']");
 	if (!text || (focused !== document.body && !form?.contains(focused))) return;
 	text.focus({ preventScroll: true });
-	const end = text.querySelector("[data-kite-signature]")?.previousElementSibling ?? text;
+	const signature = text.querySelector("[data-kite-signature]");
+	// The last thing before the signature, which can be loose text; the white space of the markup is nothing.
+	let last = signature?.previousSibling;
+	while (last?.nodeType === Node.TEXT_NODE && !last.textContent?.trim()) last = last.previousSibling;
+	const end = document.createRange();
+	if (signature && !last) end.setStartBefore(signature);
+	else end.selectNodeContents(last ?? text);
+	end.collapse(!!signature && !last);
 	const selection = document.getSelection();
-	selection?.selectAllChildren(end);
-	selection?.collapseToEnd();
+	selection?.removeAllRanges();
+	selection?.addRange(end);
 }
 
 /** An opened draft or reply starts in the body; a new message starts in the recipients field (its `autoFocus`). */

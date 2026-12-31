@@ -129,6 +129,9 @@ for (const choice of ["Keep mine", "Show the other one"])
 for (const [name, other, before] of [
 	["at the end of the text", "<div>First</div><div>Last</div>", "FirstLast"],
 	["before the signature", '<div>First</div><div>Last</div><div data-kite-signature="1">Noor</div>', "FirstLast"],
+	["after loose text before the signature", 'Last<div data-kite-signature="1">Noor</div>', "Last"],
+	["after the last words, not the white space of the markup", '<div>First</div><b>Last</b>\n<div data-kite-signature="1">Noor</div>', "FirstLast"],
+	["before a signature alone", '<div data-kite-signature="1">Noor</div>', ""],
 ])
 	test(`after Show the other one the cursor is ${name}`, async (t) => {
 		const fetchBefore = globalThis.fetch;

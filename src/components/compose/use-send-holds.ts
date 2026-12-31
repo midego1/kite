@@ -68,7 +68,7 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 			return true;
 		}
 		if (current.sending === 0) return false;
-		current.waiting?.late?.drop();
+		current.waiting?.late?.drop(request.draftId);
 		current.waiting = request;
 		const notice = request.late
 			? t("Sending first. The new message opens if the send goes through, unless you go on with something else.")

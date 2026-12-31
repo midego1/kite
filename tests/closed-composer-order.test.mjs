@@ -699,6 +699,19 @@ test("a file removed while Keep mine reads the draft is not listed again", async
 	assert.deepEqual(a.state.storedFiles, []);
 });
 
+test("a file removed while Show the other one reads the draft is not listed again", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	a.state.storedFiles = [{ id: "file_1", filename: "agenda.txt", size: 6 }];
+	await a.press("Show the other one");
+	const read = s.requests.at(-1);
+	assert.equal(read.method ?? "GET", "GET");
+	await a.removeFile("file_1");
+	await s.answer(read, 200, {
+		draft: { id: "draft_1", version: OTHER, attachments: [{ id: "file_1", filename: "agenda.txt", size: 6 }] },
+	});
+	assert.deepEqual(a.state.storedFiles, []);
+});
+
 test("refused after its composer closed: the message is kept, with why, and opens again with its files", async (t) => {
 	const { s, a, message } = await sentWhileTheSaveHangs(t);
 	await a.close();

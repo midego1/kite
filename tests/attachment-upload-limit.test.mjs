@@ -10,9 +10,12 @@ const settle = async () => {
 	for (let turn = 0; turn < 40; turn += 1) await new Promise(setImmediate);
 };
 
-/** The clock never runs ahead of the work: waits until the store is as far as the test says. */
+/**
+ * The clock never runs ahead of the work: waits until the store is as far as the test says. By the real clock (only
+ * `setTimeout` is the test's own), because a busy machine can take many turns for one write to disk.
+ */
 async function until(reached, what) {
-	for (let look = 0; look < 5_000; look += 1) {
+	for (const start = performance.now(); performance.now() - start < 30_000; ) {
 		if (await reached()) return;
 		await new Promise(setImmediate);
 	}

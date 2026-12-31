@@ -667,7 +667,7 @@ export function ComposeForm({
 		if (!id) return;
 		try {
 			const draft = await fetchDraft(id);
-			setStoredAttachments(draft.attachments ?? []);
+			setStoredAttachments(autosave.withoutRemoved(draft.attachments ?? []));
 			if (lost) pictures.markLost(lost);
 		} catch {
 			// The files known are listed: none may go out, or stay behind, unseen.

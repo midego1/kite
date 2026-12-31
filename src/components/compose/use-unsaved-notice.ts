@@ -74,7 +74,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 		if (!draft) return;
 		draftSeen(draftId, version);
 		autosave.setOtherVersion(null);
-		const files = draft.attachments ?? [];
+		const files = autosave.withoutRemoved(draft.attachments ?? []);
 		const gone = latest.current.storedAttachments.filter((file) => !files.some(({ id }) => id === file.id));
 		setLost(namesOf(gone));
 		composer.listFiles(files);

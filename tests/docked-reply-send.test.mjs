@@ -101,6 +101,7 @@ await build({
 	absWorkingDir: root,
 	outfile: join(outDir, "entry.mjs"),
 	bundle: true,
+	sourcemap: "inline",
 	platform: "browser",
 	format: "esm",
 	jsx: "automatic",

@@ -442,15 +442,25 @@ export function useDraftAutosave(
 		 */
 		async settleForSend(): Promise<void> {
 			draftSaves.skip();
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const waited = new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_WAIT_MS)));
-			await Promise.race([draftSaves.idle(), waited]);
-			clearTimeout(timer);
-			if (uploads.storing) await draftSaves.idle();
-			else draftSaves.abandon();
+			const moment = async () => {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const waited = new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_WAIT_MS)));
+				await Promise.race([draftSaves.idle(), waited]);
+				clearTimeout(timer);
+			};
+			await moment();
+			while (uploads.storing) {
+				await uploads.storing.catch(() => {});
+				// What was typed meanwhile is not in this send, and its save is not waited for.
+				draftSaves.skip();
+				await moment();
+			}
+			draftSaves.abandon();
 		},
 		/** The person took a stored file off the message: no earlier composer's save brings it back. */
 		fileRemoved: (fileId: string) => void uploads.removed.add(fileId),
+		/** `files` as the server listed them, without those taken off since it was asked. */
+		withoutRemoved: (files: ComposeStoredAttachment[]) => withoutAttachmentIds(files, uploads.removed),
 		/** The file behind one the draft stored, when it was added in this tab. */
 		originalOf: (fileId: string) => uploads.originals.get(fileId) ?? null,
 		/** The version from somewhere else that keeps this composer from saving. */

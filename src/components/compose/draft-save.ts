@@ -126,8 +126,11 @@ export async function saveDraftSnapshot(
 	} else failed();
 	if (savedId && next.storeAttachments) {
 		uploads.storing = storeDraftAttachments(savedId, next.attachments, uploads, setters);
-		await uploads.storing;
-		uploads.storing = null;
+		try {
+			await uploads.storing;
+		} finally {
+			uploads.storing = null;
+		}
 	}
 	return savedId;
 }

@@ -669,6 +669,35 @@ test("a send waits for a file on its way to the draft, and does not send it a se
 	await act(async () => message.over());
 });
 
+test("words typed while a file is stored do not hold up the send when their own save hangs", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	await a.type("With a file", { files: [file] });
+	await s.answer(s.requests[0]);
+	const message = await a.clickSend();
+	await s.tick(2_000);
+	await a.type("With a file, and more");
+	await s.answer(s.requests[1], 200, { attachments: [{ id: "stored-file", filename: "agenda.txt", size: 6 }] });
+	await s.tick(2_000);
+	await turn();
+	assert.deepEqual(message.left, { id: "draft_1", files: [] });
+	await act(async () => message.over());
+});
+
+test("a file removed while Keep mine reads the draft is not listed again", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	a.state.storedFiles = [{ id: "file_1", filename: "agenda.txt", size: 6 }];
+	await a.press("Keep mine");
+	const read = s.requests.at(-1);
+	assert.equal(read.method ?? "GET", "GET");
+	await a.removeFile("file_1");
+	await s.answer(read, 200, {
+		draft: { id: "draft_1", version: OTHER, attachments: [{ id: "file_1", filename: "agenda.txt", size: 6 }] },
+	});
+	assert.deepEqual(a.state.storedFiles, []);
+});
+
 test("refused after its composer closed: the message is kept, with why, and opens again with its files", async (t) => {
 	const { s, a, message } = await sentWhileTheSaveHangs(t);
 	await a.close();

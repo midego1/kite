@@ -30,9 +30,8 @@ import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/e
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { asItLeaves } from "@/lib/email/text-only-mark-utils";
 import { rekeyConversationNotes } from "@/lib/notes/service";
-import { assertNotSuppressed } from "@/lib/email/suppression";
+import { assertNotSuppressed, assertStillDeliverable } from "@/lib/email/suppression";
 import { noteFailedDelivery } from "@/lib/email/send-outcome";
-import { SuppressedRecipientError, suppressedAtDeliveryMessage } from "@/lib/email/suppression-utils";
 
 export type SendEmailInput = {
 	userId: string;
@@ -557,16 +556,6 @@ export function preparedDeliveryFromJob(
 		attempt: Math.max(1, Math.floor(Number(attempt) || 1)),
 		queued: true,
 	};
-}
-
-/** The list check at delivery: the refusal says why the message was not sent and what to do. */
-async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput, recipients: string[]) {
-	try {
-		await assertNotSuppressed(env, input.userId, recipients, input.confirmedSuppressed);
-	} catch (error) {
-		if (error instanceof SuppressedRecipientError) throw new Error(suppressedAtDeliveryMessage(error.addresses));
-		throw error;
-	}
 }
 
 /**

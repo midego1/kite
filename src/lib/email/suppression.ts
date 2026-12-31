@@ -15,6 +15,7 @@ import {
 	suppressionAddress,
 	type ReportPart,
 	type SuppressionReason,
+	suppressedAtDeliveryMessage,
 } from "./suppression-utils";
 
 /**
@@ -63,6 +64,20 @@ export async function assertNotSuppressed(
 ): Promise<void> {
 	const refused = refusedRecipients(recipients, await listedAddresses(env, userId, recipients), confirmed);
 	if (refused.length) throw new SuppressedRecipientError(refused);
+}
+
+/** The list check at delivery: the refusal says why the message was not sent and what to do. */
+export async function assertStillDeliverable(
+	env: CloudflareEnv,
+	input: { userId: string; confirmedSuppressed?: string[] },
+	recipients: string[],
+): Promise<void> {
+	try {
+		await assertNotSuppressed(env, input.userId, recipients, input.confirmedSuppressed);
+	} catch (error) {
+		if (error instanceof SuppressedRecipientError) throw new Error(suppressedAtDeliveryMessage(error.addresses));
+		throw error;
+	}
 }
 
 export type SuppressionEntry = {

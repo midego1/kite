@@ -1,3 +1,4 @@
+import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import type { OpenedSendReview, ReviewSnapshot } from "@/components/agent/send-review-types";
 import { authFetch } from "@/lib/auth/client";
 import { t } from "@/lib/i18n/translator";
@@ -42,7 +43,7 @@ export async function requestAgentReview(
 	const asked = draftAsked(draftId, payload);
 	const updated = await authFetch(`/api/drafts/${draftId}`, {
 		method: "PATCH",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", [D1_PRIMARY_READ_HEADER]: "1" },
 		body: JSON.stringify({
 			...payload,
 			scheduledAt: scheduledAt?.toISOString() ?? null,

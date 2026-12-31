@@ -5,9 +5,13 @@ import type { LateReply } from "./use-send-holds-types";
 /** Rises with every composer asked for and every reply started: what was asked for last is what the person wants. */
 let asked = 0;
 
-/** A composer was asked for, so a reply still being made is not wanted on top of it. */
-export function composerAsked() {
+/** Drafts opened on purpose. One can be the draft of a reply still being made, which Drafts lists before its answer. */
+const chosen = new Set<string>();
+
+/** A composer was asked for (with the draft it opens), so a reply still being made is not wanted on top of it. */
+export function composerAsked(draftId?: string | null) {
 	asked += 1;
+	if (draftId) chosen.add(draftId);
 }
 
 /**
@@ -41,11 +45,11 @@ export async function openReplyWhenMade(
 			else stopNoting();
 			return isWanted();
 		},
-		drop(replacedBy) {
+		drop() {
 			stopNoting();
-			// Never asked as somebody else. Best effort: a draft that stays is in Drafts, and nothing is said, since
-			// nothing was lost.
-			if (replacedBy === draftId || hasLeftAccount(account)) return;
+			// One the person opened is theirs now, and nothing is asked as somebody else. Best effort: a draft that stays
+			// is in Drafts, and nothing is said, since nothing was lost.
+			if (chosen.has(draftId) || hasLeftAccount(account)) return;
 			void deleteKnownDraft(draftId)
 				.then(() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })))
 				.catch(() => {});

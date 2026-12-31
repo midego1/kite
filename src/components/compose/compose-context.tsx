@@ -166,7 +166,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 	/** Opens it now, or once the send under way has been answered. */
 	function ask(request: OpenRequest) {
 		// A reply counted when it was started; whatever is asked for on purpose takes its place.
-		if (!request.late) composerAsked();
+		if (!request.late) composerAsked(request.draftId);
 		if (!defer(request)) show(request);
 	}
 

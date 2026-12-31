@@ -1,3 +1,4 @@
+import { withoutFilePictures } from "@/lib/email/draft-version";
 import type { ClosedMessage } from "./closed-message-types";
 import type { ComposeAttachment, ComposeDraft, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 
@@ -51,12 +52,15 @@ export function closedMessageOf(
 }
 
 /**
- * Whether the composer came to hold something that was not in what was sent: other words, or a file more. A file less is
- * no loss, and one that was stored meanwhile is only listed elsewhere.
+ * Whether the composer came to hold something that was not in what was sent: other words, a picture or a file more.
+ * A file less is no loss, nor are its pictures, and one that was stored meanwhile is only listed elsewhere.
  */
 export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
 	const words = ({ payload: { to, cc, bcc, subject, html } }: ComposeDraftSnapshot) =>
-		JSON.stringify([to, cc, bcc, subject, html]);
+		JSON.stringify([to, cc, bcc, subject, withoutFilePictures(html)]);
+	const pictures = ({ payload }: ComposeDraftSnapshot): string[] => payload.html.match(/\bcid:[^"'\s>]+/gi) ?? [];
+	const before = pictures(sent);
+	if (pictures(shown).some((picture) => !before.includes(picture))) return true;
 	return words(shown) !== words(sent) || shown.attachments.some(({ id }) => !sent.attachments.some((f) => f.id === id));
 }
 

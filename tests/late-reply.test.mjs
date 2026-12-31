@@ -102,3 +102,12 @@ test("the draft of a reply that is not wanted goes only as it was made: words an
 	await made("draft_9");
 	assert.deepEqual(requests, ["DELETE /api/drafts/draft_9?expected=0123456789abcdef"]);
 });
+
+test("the draft of a reply that was opened from Drafts before its answer came stays, with what was written in it", async () => {
+	const opened = [];
+	const made = pressReply(opened);
+	composerAsked("draft_chosen");
+	draftSeen("draft_chosen", "0123456789abcdef");
+	await made("draft_chosen");
+	assert.deepEqual([opened, requests], [[], []]);
+});

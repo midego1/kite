@@ -23,7 +23,7 @@ function tagEnd(html: string, from: number): number {
  * which is no other version of the message (`dropPicturesOf`, `withoutNewBrokenPictures`). By hand, since the browser
  * would load a parser for this alone; what it saves is HTML it wrote itself.
  */
-function withoutFilePictures(html: string): string {
+export function withoutFilePictures(html: string): string {
 	const pictures = /<(?:img|image)(?=[\s/])/gi;
 	let result = "";
 	let copied = 0;

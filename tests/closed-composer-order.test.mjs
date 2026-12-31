@@ -31,7 +31,7 @@ await build({
 			`export { draftSeen, deleteKnownDraft } from "./src/components/compose/draft-versions.ts";`,
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
-			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
+			`export { closedMessageOf, holdsMore } from "./src/components/compose/closed-message-utils.ts";`,
 			`export { backInComposer } from "./src/components/compose/draft-snapshot-utils.ts";`,
 			`export { requestAgentReview } from "./src/components/compose/agent-review-request.ts";`,
 		].join("\n"),
@@ -1095,6 +1095,14 @@ test("the pictures of a file removed during the send are not taken for something
 	assert.equal(message.later(), null);
 	await act(async () => message.over());
 	assert.deepEqual(all(), []);
+});
+
+test("a file removed late in the send is no loss, with its picture; a picture added is", () => {
+	const holding = (html) => ({ payload: { subject: "S", html }, attachments: [] });
+	const sent = holding('<p>Hi<img src="cid:a"></p>');
+	assert.equal(kite.holdsMore(holding("<p>Hi</p>"), sent), false);
+	assert.equal(kite.holdsMore(holding('<p>Hi<img src="cid:a"><img src="cid:b"></p>'), sent), true);
+	assert.equal(kite.holdsMore(holding("<p>Hi you</p>"), sent), true);
 });
 
 test("emptied after Send and written anew before the request leaves, the new words are kept and not saved to that draft", async (t) => {

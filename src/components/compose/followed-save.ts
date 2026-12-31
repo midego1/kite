@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { ClosingSave, DraftUploads } from "./closed-message-types";
+import type { ClosedMessage, ClosingSave, DraftUploads } from "./closed-message-types";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
 import type { ComposeAttachment, ComposeStoredAttachment } from "./types";
 
@@ -43,10 +43,11 @@ export function createFollowedSave(uploads: DraftUploads, setters: FileSetters) 
 	}
 
 	return {
-		/** `files`: what the message that is taken over holds on its draft. */
-		follow(save: ClosingSave | null, files: ComposeStoredAttachment[] = []) {
-			uploads.rows.push(...files);
-			for (const [id, file] of save?.uploads.originals ?? []) uploads.originals.set(id, file);
+		/** `message`: what is taken over, with the files its draft holds. */
+		follow(save: ClosingSave | null, message?: Pick<ClosedMessage, "draft" | "originals"> | null) {
+			uploads.rows.push(...(message?.draft.attachments ?? []));
+			for (const originals of [message?.originals, save?.uploads.originals])
+				for (const [id, file] of originals ?? []) uploads.originals.set(id, file);
 			earlier = save;
 			attached = !!save;
 			if (save && !save.settled()) void save.done.then(() => adopt(save));

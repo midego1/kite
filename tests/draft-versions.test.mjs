@@ -148,3 +148,43 @@ test("after a send only the version that was sent is deleted", async (t) => {
 	assert.equal((await call(app.draftRoute, "DELETE", undefined, `?expected=${version}&expected=${now}`)).status, 200);
 	assert.equal(text(), undefined);
 });
+
+test("a change between the delete's look and the delete itself stays", async (t) => {
+	const { open, call, text, database, id } = await fixture(t);
+	const { version } = await open();
+	const prepare = database.prepare.bind(database);
+	let raced = false;
+	t.mock.method(database, "prepare", (sql) => {
+		if (!raced && /^delete from "messages"/i.test(sql)) {
+			raced = true;
+			database.db.prepare("UPDATE messages SET text_body = 'Meanwhile' WHERE id = ?").run(id);
+		}
+		return prepare(sql);
+	});
+	const refused = await call(app.draftRoute, "DELETE", undefined, `?expected=${version}`);
+	assert.equal(raced, true);
+	assert.deepEqual([refused.status, refused.body.code], [409, "DRAFT_CHANGED"]);
+	assert.equal(text(), "Meanwhile");
+});
+
+test("a new draft is answered with the version it is read back with", async (t) => {
+	const { post } = await fixture(t);
+	const { draft } = (await post(app.draftCreateRoute, { ...saved("Quoted"), cc: "" })).body;
+	assert.equal(draft.version, sentVersion(saved("Quoted")));
+});
+
+test("a broken picture the save leaves out makes no other version, also with a > in its text", async (t) => {
+	const { open, save } = await fixture(t);
+	const body = { ...WORDS, text: "a b", html: '<p>a</p><img alt="x > y" src="cid:missing"><p>b</p>' };
+	const answer = await save(body, [(await open()).version]);
+	assert.equal(answer.status, 200);
+	const stored = await open();
+	assert.doesNotMatch(stored.htmlBody, /cid:/);
+	assert.equal(stored.version, sentVersion(body));
+	assert.equal(answer.body.draft.version, stored.version);
+	const other = (alt) => sentVersion({ ...WORDS, html: `<img alt="${alt}" src="https://example.com/a.png">` });
+	assert.notEqual(other("one"), other("two"), "a picture that is no file of the draft is part of its words");
+	const started = performance.now();
+	sentVersion({ ...WORDS, html: '<img "'.repeat(200_000) });
+	assert.ok(performance.now() - started < 2_000, "however broken the HTML is");
+});

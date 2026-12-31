@@ -8,6 +8,7 @@ import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/bo
 import { requireSessionUser } from "@/lib/api/auth";
 import type { SessionUser } from "@/lib/auth/types";
 import { newId } from "@/lib/ids";
+import { draftVersion } from "@/lib/email/draft-version";
 import { buildSnippet } from "@/lib/email/parse";
 import { insertWithAttachmentsOf } from "@/lib/email/message-files";
 import { storedFileRefusal } from "@/lib/email/missing-attachment";
@@ -133,8 +134,18 @@ export async function POST(request: Request) {
 		}
 	}
 	await markAiAssistedDraft(db, draftId, input.aiAssisted);
+	const { fromAddr } = sender;
+	const version = draftVersion({
+		fromAddr,
+		toAddr: input.to,
+		ccAddr: input.cc,
+		bccAddr: input.bcc,
+		subject: input.subject,
+		textBody: text,
+		htmlBody: html,
+	});
 	return NextResponse.json({
 		// Files of the original that are no longer stored, so the forward goes without them: the composer says which.
-		draft: { id: draftId, attachments, ...(missing.length ? { missingAttachments: missing } : {}) },
+		draft: { id: draftId, version, attachments, ...(missing.length ? { missingAttachments: missing } : {}) },
 	});
 }

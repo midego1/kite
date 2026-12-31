@@ -28,7 +28,7 @@ await build({
 			`export * from "./src/components/compose/closed-message-store.ts";`,
 			`export { useSendingMessage } from "./src/components/compose/use-sending-message.ts";`,
 			`export { useUnsavedNotice } from "./src/components/compose/use-unsaved-notice.ts";`,
-			`export { draftSeen, deleteSentDraftPath } from "./src/components/compose/draft-versions.ts";`,
+			`export { draftSeen, deleteKnownDraftPath } from "./src/components/compose/draft-versions.ts";`,
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
 			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
@@ -811,7 +811,7 @@ test("one tab: saves that fail, hang and come late never make a version of someb
 
 test("a draft sent from here is deleted only in a version from here", async (t) => {
 	const { s, a } = await changedElsewhere(t);
-	const path = kite.deleteSentDraftPath("draft_1");
+	const path = kite.deleteKnownDraftPath("draft_1");
 	assert.match(path, /^\/api\/drafts\/draft_1\?expected=/);
 	assert.ok(!path.includes(OTHER));
 	assert.equal(s.requests.length, 1);
@@ -880,8 +880,77 @@ test("a save cut off by a reload is still this tab's own when it lands after it"
 	// A page that loads again reads what this one left.
 	const reloaded = await import(`${pathToFileURL(join(outDir, "entry.mjs")).href}?reloaded`);
 	reloaded.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
-	const path = reloaded.deleteSentDraftPath("draft_1");
+	const path = reloaded.deleteKnownDraftPath("draft_1");
 	assert.ok(path.includes(kite.draftVersion({ subject: "On its way" })));
 	assert.ok(path.includes("aaaaaaaaaaaaaaaa"));
 	kite.draftSeen("draft_1", undefined);
+});
+
+test("words written while the other version is read are not replaced by it unasked", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	await a.press("Show the other one");
+	await a.show("Mine, and written meanwhile");
+	await s.answer(s.requests[1], 200, { draft: { id: "draft_1", subject: "Theirs", version: OTHER, attachments: [] } });
+	assert.deepEqual((await a.says())[0].buttons, ["Keep mine", "Show the other one"]);
+	assert.equal(leavingAsks(), true);
+	let question = null;
+	kite.subscribeToConfirmations((asked) => (question = asked))();
+	assert.match(question.title, /Show the other version/);
+	await act(async () => kite.settleConfirmation(question.id, false));
+	assert.equal(a.words(), "Mine, and written meanwhile");
+});
+
+test("a save answered after the other version was shown does not take that version's place", async (t) => {
+	const s = server(t);
+	t.after(() => kite.draftSeen("draft_1", undefined));
+	kite.draftSeen("draft_1", undefined);
+	kite.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
+	const a = s.composer();
+	await a.open("draft_1");
+	await a.show("As stored");
+	await a.type("Hanging");
+	kite.draftSeen("draft_1", OTHER);
+	await s.answer(s.requests[0]);
+	await a.type("On from the other one");
+	const { expected } = s.requests[1].body;
+	assert.ok(expected.includes(OTHER));
+	assert.ok(expected.includes(kite.draftVersion({ subject: "Hanging" })), "that save may have landed last");
+});
+
+test("after a send review is ready, what is written on is asked about and kept again", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	await a.open("draft_1");
+	await a.show("As stored");
+	await a.show("For review");
+	const message = await a.clickSend();
+	await act(async () => {
+		message.over();
+		a.autosave().handBack();
+	});
+	assert.equal(leavingAsks(), false, "the draft holds what is reviewed");
+	await a.show("Changed after the review");
+	assert.equal(leavingAsks(), true);
+	await a.close();
+	assert.deepEqual(kept(), [["Changed after the review", true]]);
+});
+
+test("a file stored for a review that fails after closing is not stored again, and can still be given back", async (t) => {
+	const s = server(t);
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	const row = { id: "stored-file", filename: "agenda.txt", size: 6 };
+	const a = s.composer();
+	await a.open("draft_1");
+	await a.show("For review", { files: [file] });
+	const message = await a.clickSend();
+	const { filesStored } = a.autosave();
+	await a.close();
+	await act(async () => {
+		filesStored([file], [row]);
+		message.refused("Could not create review", "draft_1");
+	});
+	const b = s.composer();
+	await b.open("draft_1");
+	assert.deepEqual([b.state.files, b.state.storedFiles], [[], [row]]);
+	assert.equal(b.autosave().originalOf(row.id), file.file, "for a new draft, when this one is gone");
 });

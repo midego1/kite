@@ -142,3 +142,33 @@ test("a file that arrives after its upload was given up is deleted", async (t) =
 	await until(async () => (await objects()) === 0, "its removal");
 	assert.equal(left().rows, 0);
 });
+
+test("a storage that hangs on the second file and on every delete still gets its answer", async (t) => {
+	const { raw, database, id, pass, left, deletes } = await fixture(t);
+	database.db.exec("DELETE FROM storage_routes");
+	app.clearStorageConfigCache();
+	const put = raw.BUCKET.put.bind(raw.BUCKET);
+	let puts = 0;
+	raw.BUCKET.put = (...file) => ((puts += 1) === 1 ? put(...file) : new Promise(() => {}));
+	raw.BUCKET.delete = () => new Promise(() => {});
+	const body = new FormData();
+	for (const name of ["one.pdf", "two.pdf"])
+		body.append("attachments", new File([new Uint8Array(2_000)], name, { type: "application/pdf" }));
+	let status = 0;
+	void app
+		.draftFilesRoute(
+			new Request(`https://kite.test/api/drafts/${id}/attachments`, {
+				method: "POST",
+				headers: { Origin: "https://kite.test" },
+				body,
+			}),
+			{ params: Promise.resolve({ id }) },
+		)
+		.then((response) => (status = response.status));
+	await until(() => puts === 2, "the second file on its way");
+	await pass(11 * SECOND);
+	await until(() => status, "an answer");
+	assert.equal(status, 503);
+	assert.equal(left().rows, 0);
+	assert.equal(new Set(deletes().flatMap(({ body: message }) => message.keys)).size, 2, "both are deleted later");
+});

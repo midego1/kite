@@ -31,6 +31,8 @@ import {
 	rawAttachmentKey,
 } from "./attachment-storage-utils";
 import { MissingAttachmentError } from "./missing-attachment";
+import { rememberDeletes } from "./object-deletes";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { AttachmentRow, RawPartLocation, SharedAttachmentRow } from "./attachment-storage-types";
 import type { AttachmentContent, AttachmentMetadata, StoredAttachment } from "./attachment-types";
 
@@ -105,14 +107,23 @@ export function storedMetadata(row: SharedAttachmentRow, size: number): Attachme
 	};
 }
 
-/** Undoes a store that failed part way: its rows first, then the objects it wrote itself, never a shared one. */
-export async function rollBackStoredAttachments(env: CloudflareEnv, ids: string[], written: string[]): Promise<void> {
+/**
+ * Undoes a store that failed part way (`cause`): its rows first, then the objects it wrote itself, never a shared one.
+ * A storage that was given up is not asked to delete them now, which can hang as long as the write did.
+ */
+export async function rollBackStoredAttachments(
+	env: CloudflareEnv,
+	ids: string[],
+	written: string[],
+	cause: unknown,
+): Promise<void> {
 	try {
 		if (ids.length) await getDb(env).delete(messageAttachments).where(inArray(messageAttachments.id, ids));
 	} catch (error) {
 		log.error("attachment.rollback_failed", { count: ids.length, error });
 	}
-	await deleteUnreferencedObjects(env, { attachmentKeys: written });
+	if (!(cause instanceof StorageOutOfReachError)) await deleteUnreferencedObjects(env, { attachmentKeys: written });
+	else if (written.length) await rememberDeletes(env, { keys: written, stores: [] }, cause);
 }
 
 /** The raw message a stored message was parsed from: its Mail store key, its bytes and the message's status. */
@@ -216,7 +227,7 @@ export async function storeMessageAttachments(
 			stored.push(await storeOneAttachment(env, run, row, attachment, index));
 		}
 	} catch (error) {
-		await rollBackStoredAttachments(env, ids, run.written);
+		await rollBackStoredAttachments(env, ids, run.written, error);
 		throw error;
 	}
 

@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
+import { deleteKnownDraftPath } from "./draft-versions";
 
 /** Rises with every composer asked for and every reply started: what was asked for last is what the person wants. */
 let asked = 0;
@@ -10,7 +11,8 @@ export function composerAsked() {
 
 /**
  * Makes the draft of a reply or a forward and opens it, unless the person went on with something else meanwhile: another
- * composer or reply, another page, or typing anywhere. Then its draft, which holds nothing of theirs, is deleted again.
+ * composer or reply, another page, or typing anywhere. Then its draft, which holds nothing of theirs, is deleted again;
+ * one that another tab or device wrote in by then stays (`draftSeen` when it was made).
  */
 export async function openReplyWhenMade(create: () => Promise<string>, open: (draftId: string) => void) {
 	const own = (asked += 1);
@@ -22,7 +24,7 @@ export async function openReplyWhenMade(create: () => Promise<string>, open: (dr
 		const draftId = await create();
 		if (own === asked && !typed && window.location.pathname === path) return open(draftId);
 		// Best effort: a draft that stays is in Drafts, and nothing is said, since nothing was lost.
-		void authFetch(`/api/drafts/${draftId}`, { method: "DELETE" })
+		void authFetch(deleteKnownDraftPath(draftId), { method: "DELETE" })
 			.then(() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })))
 			.catch(() => {});
 	} finally {

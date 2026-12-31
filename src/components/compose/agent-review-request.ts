@@ -4,13 +4,14 @@ import { t } from "@/lib/i18n/translator";
 import { draftAsked, draftSeen } from "./draft-versions";
 import { responseError } from "./response-error-utils";
 import type { ComposeAttachment, ComposeDraftPayload, ComposeStoredAttachment } from "./types";
+import type { useDraftAutosave } from "./use-draft-autosave";
 import { fetchDraft } from "./utils";
 
 type Steps = {
 	/** The composer's files are on the draft now. */
 	stored: (files: ComposeStoredAttachment[]) => void;
-	/** The draft holds another version than this tab knows. */
-	changed: (version: string) => void;
+	/** Told what the draft holds, also once the composer is closed. */
+	autosave: Pick<ReturnType<typeof useDraftAutosave>, "filesStored" | "setOtherVersion" | "handBack">;
 	saved: (revision: number) => void;
 	/** Files the review found missing. */
 	missing: (ids: string[]) => Promise<void>;
@@ -33,7 +34,11 @@ export async function requestAgentReview(
 	scheduledAt: Date | null,
 	steps: Steps,
 ): Promise<OpenedSendReview> {
-	if (files.length > 0) steps.stored(await storeFiles(draftId, files));
+	if (files.length > 0) {
+		const rows = await storeFiles(draftId, files);
+		steps.autosave.filesStored(files, rows);
+		steps.stored(rows);
+	}
 	const asked = draftAsked(draftId, payload);
 	const updated = await authFetch(`/api/drafts/${draftId}`, {
 		method: "PATCH",
@@ -47,7 +52,7 @@ export async function requestAgentReview(
 	asked.answered(updated.status, updated.ok ? draftId : null);
 	if (updated.status === 409) {
 		const refused = (await updated.clone().json()) as { code?: string; version?: string };
-		if (refused.code === "DRAFT_CHANGED" && refused.version) steps.changed(refused.version);
+		if (refused.code === "DRAFT_CHANGED" && refused.version) steps.autosave.setOtherVersion(refused.version);
 	}
 	if (!updated.ok) throw new Error(await responseError(updated, "Could not save the draft for review"));
 	const current = await fetchDraft(draftId);
@@ -69,6 +74,8 @@ export async function requestAgentReview(
 	if (result.missing) await steps.missing(result.missing);
 	if (!response.ok || !result.approvalId || !result.snapshot)
 		throw new Error(result.error || t("Could not create review"));
+	// The draft holds what is reviewed; what is written after it is the composer's to look after again.
+	steps.autosave.handBack();
 	return {
 		approvalId: result.approvalId,
 		snapshot: result.snapshot,

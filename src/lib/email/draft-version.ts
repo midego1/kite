@@ -5,11 +5,39 @@ export type DraftWords = Partial<
 	Record<"fromAddr" | "toAddr" | "ccAddr" | "bccAddr" | "subject" | "textBody" | "htmlBody", string | null>
 >;
 
+/** Where the tag that is open at `from` ends, past its `>`; a `>` inside quotes ends nothing. -1 without an end. */
+function tagEnd(html: string, from: number): number {
+	const next = /["'>]/g;
+	next.lastIndex = from;
+	for (let found = next.exec(html); found; found = next.exec(html)) {
+		if (found[0] === ">") return next.lastIndex;
+		const closing = html.indexOf(found[0], next.lastIndex);
+		if (closing < 0) return -1;
+		next.lastIndex = closing + 1;
+	}
+	return -1;
+}
+
 /**
- * The pictures of files on the draft. Removing a file takes its pictures out of the stored HTML too, which is no other
- * version of the message (`dropPicturesOf`, `withoutNewBrokenPictures`).
+ * The HTML without the pictures of files on the draft. Removing a file takes its pictures out of the stored HTML too,
+ * which is no other version of the message (`dropPicturesOf`, `withoutNewBrokenPictures`). By hand, since the browser
+ * would load a parser for this alone; what it saves is HTML it wrote itself.
  */
-const FILE_PICTURES = /<(?:img|image)\b[^<>]*\bcid:[^<>]*>/gi;
+function withoutFilePictures(html: string): string {
+	const pictures = /<(?:img|image)(?=[\s/])/gi;
+	let result = "";
+	let copied = 0;
+	for (let found = pictures.exec(html); found; found = pictures.exec(html)) {
+		const end = tagEnd(html, pictures.lastIndex);
+		if (end < 0) break;
+		if (/\bcid:/i.test(html.slice(found.index, end))) {
+			result += html.slice(copied, found.index);
+			copied = end;
+		}
+		pictures.lastIndex = end;
+	}
+	return result + html.slice(copied);
+}
 
 /**
  * Two 32-bit mixes over the UTF-16 units (cyrb53, public domain). It tells versions of one person's draft apart and
@@ -40,7 +68,7 @@ export function draftVersion(words: DraftWords): string {
 		words.bccAddr ?? "",
 		words.subject ?? "",
 		words.textBody ?? "",
-		(words.htmlBody ?? "").replace(FILE_PICTURES, ""),
+		withoutFilePictures(words.htmlBody ?? ""),
 	];
 	// Half a surrogate pair is stored as U+FFFD. JSON keeps the parts apart.
 	return mixed(JSON.stringify(parts.map((part) => part.replace(/[\ud800-\udfff]/gu, "\ufffd"))));

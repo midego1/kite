@@ -6,7 +6,14 @@ import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import type { DraftRouteParams } from "./types";
-import { draftChangedResponse, expectedVersions, isOtherVersion, selectDraftWithBody, writeDraft } from "./utils";
+import {
+	draftChangedResponse,
+	expectedVersions,
+	holdsAsRead,
+	isOtherVersion,
+	selectDraftWithBody,
+	writeDraft,
+} from "./utils";
 import { loadDraftBody } from "../bodies";
 import { draftSendableFields, getDraftSender, readDraftPayload, userOwnsDraft } from "../utils";
 import { listMessageAttachments } from "@/lib/email/attachments";
@@ -131,9 +138,17 @@ export async function DELETE(request: Request, { params }: DraftRouteParams) {
 
 	// After a send: a version that somebody wrote elsewhere meanwhile was not in it, so it stays.
 	const versions = new URL(request.url).searchParams.getAll("expected");
-	if (isOtherVersion(expectedVersions(versions.length ? versions : undefined), draft))
-		return draftChangedResponse(draft);
-
-	await deleteMessageWithObjects(env, db, id, draft.rawR2Key);
-	return NextResponse.json({ ok: true });
+	const expected = expectedVersions(versions.length ? versions : undefined);
+	if (isOtherVersion(expected, draft)) return draftChangedResponse(draft);
+	// Only what was just compared is deleted: a save that came in between stays, and the next look says so.
+	const deleted = await deleteMessageWithObjects(
+		env,
+		db,
+		id,
+		draft.rawR2Key,
+		expected ? holdsAsRead(draft) : undefined,
+	);
+	if (deleted) return NextResponse.json({ ok: true });
+	const now = await selectDraftWithBody(db, user.id, id);
+	return now ? draftChangedResponse(now) : NextResponse.json({ error: "Draft not found" }, { status: 404 });
 }

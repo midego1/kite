@@ -544,7 +544,7 @@ export function ComposeForm({
 					setStoredAttachments((current) => [...current, ...rows]);
 					setAttachments([]);
 				},
-				changed: autosave.setOtherVersion,
+				autosave,
 				saved: setAgentRevision,
 				missing: (ids) => loadStoredAttachments(draftId, storedAttachments, ids),
 			});

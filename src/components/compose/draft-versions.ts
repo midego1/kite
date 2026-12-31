@@ -12,6 +12,8 @@ type Known = {
 	version: string;
 	/** The number of the save that wrote it; an answer to an earlier one, come late, says nothing any more. */
 	savedBy: number;
+	/** The number of the last save when a composer was shown the draft: answers to earlier ones say nothing new. */
+	seenAt?: number;
 	/** Saves from here that were not answered, or failed, by number: the draft may hold any of them. */
 	asked: Map<string, number>;
 };
@@ -69,7 +71,7 @@ export function draftSeen(draftId: string, version: string | undefined) {
 	const asked = new Map(known?.asked);
 	// A save answered while the draft was being read: what was read may be from before it.
 	if (known?.savedBy) asked.set(known.version, known.savedBy);
-	set(draftId, { version, savedBy: 0, asked });
+	set(draftId, { version, savedBy: 0, seenAt: saves, asked });
 }
 
 /** The versions the draft may hold without anybody else having written it; undefined when that is not known. */
@@ -105,13 +107,13 @@ export function draftAsked(draftId: string | null, payload: ComposeDraftPayload)
 
 function saved(draftId: string, version: string, number: number) {
 	const known = drafts.get(draftId);
-	if (known && known.savedBy > number) return;
+	if (known && (known.savedBy > number || (known.seenAt ?? 0) >= number)) return;
 	const later = [...(known?.asked ?? [])].filter(([, asked]) => asked > number);
 	set(draftId, { version, savedBy: number, asked: new Map(later) });
 }
 
-/** The DELETE of a draft whose message was sent: a version from somewhere else, which was not sent, stays. */
-export function deleteSentDraftPath(draftId: string): string {
+/** The DELETE of a draft as this tab knows it (one that was sent, say): a version from somewhere else stays. */
+export function deleteKnownDraftPath(draftId: string): string {
 	const query = new URLSearchParams((expectedVersions(draftId) ?? []).map((version) => ["expected", version]));
 	return `/api/drafts/${draftId}${query.size ? `?${query}` : ""}`;
 }

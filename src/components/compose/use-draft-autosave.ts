@@ -21,7 +21,14 @@ import {
 	isStored,
 	withoutAttachmentIds,
 } from "./draft-autosave-utils";
-import { saveDraftSnapshot, sayChanged, sayUnsaved, type AutosaveSetters, type UnsavedDraft } from "./draft-save";
+import {
+	noteStored,
+	saveDraftSnapshot,
+	sayChanged,
+	sayUnsaved,
+	type AutosaveSetters,
+	type UnsavedDraft,
+} from "./draft-save";
 import { createFollowedSave } from "./followed-save";
 import type { ComposeAttachment, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 
@@ -303,7 +310,7 @@ export function useDraftAutosave(
 			const files: ComposeAttachment[] = withoutAttachmentIds(snapshot.attachments, uploads.stored);
 			const message = describe({ ...snapshot, attachments: files }, draftId, uploads.rows.slice(shown));
 			const attachments = withoutAttachmentIds(message.draft.attachments ?? [], uploads.removed);
-			return { ...message, draft: { ...message.draft, attachments } };
+			return { ...message, draft: { ...message.draft, attachments }, originals: uploads.originals };
 		};
 	}, [uploads]);
 
@@ -395,7 +402,7 @@ export function useDraftAutosave(
 		 */
 		takeIn(draftId: string | null | undefined, chosen?: ClosedMessage | null): ClosedMessage | null {
 			const message = chosen ? (keptMessage(chosen.key) ?? chosen) : closedMessageFor(draftId);
-			followed.follow(message?.closing ?? closingSaveFor(draftId), message?.draft.attachments);
+			followed.follow(message?.closing ?? closingSaveFor(draftId), message);
 			known.taken = message?.key ?? null;
 			return message;
 		},
@@ -418,6 +425,16 @@ export function useDraftAutosave(
 			known.handedOver = true;
 			check();
 		},
+		/** The composer keeps its message after all, and the draft holds what was handed over. */
+		handBack() {
+			known.handedOver = false;
+			check();
+		},
+		/** The draft took `files` outside a save. */
+		filesStored: (files: ComposeAttachment[], rows: ComposeStoredAttachment[]) => noteStored(uploads, files, rows),
+		/** What the composer shows now, to compare: it can change while something is waited for. */
+		shown: () =>
+			latest.current && JSON.stringify([latest.current.payload, latest.current.attachments.map(({ id }) => id)]),
 		/**
 		 * Before a send, once the composer is given up (`cancelPendingSave`): the save under way is waited for a moment,
 		 * since it may be creating the draft, and longer only while it stores files, which are not sent a second time. After

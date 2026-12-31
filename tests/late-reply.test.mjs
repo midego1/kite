@@ -15,15 +15,23 @@ const dom = new JSDOM("<input id='field'>", { url: "https://mail.example.com/inb
 for (const key of ["window", "document", "localStorage", "CustomEvent", "HTMLElement"])
 	globalThis[key] = key === "window" ? dom.window : dom.window[key];
 await build({
-	entryPoints: [join(root, "src/components/compose/late-reply.ts")],
+	stdin: {
+		contents: `export * from "./src/components/compose/late-reply.ts";
+			export { draftSeen } from "./src/components/compose/draft-versions.ts";`,
+		resolveDir: root,
+		sourcefile: "late-reply-entry.js",
+	},
 	outfile: join(outDir, "late-reply.mjs"),
 	bundle: true,
+	sourcemap: "inline",
 	platform: "browser",
 	format: "esm",
 	alias: { "@": join(root, "src") },
 	logLevel: "silent",
 });
-const { openReplyWhenMade, composerAsked } = await import(pathToFileURL(join(outDir, "late-reply.mjs")).href);
+const { openReplyWhenMade, composerAsked, draftSeen } = await import(
+	pathToFileURL(join(outDir, "late-reply.mjs")).href
+);
 
 const requests = [];
 beforeEach(() => {
@@ -85,4 +93,12 @@ test("a reply that cannot be made is said where it was asked for, and nothing is
 		() => assert.fail("nothing to open"),
 	);
 	await assert.rejects(failed, /Try later/);
+});
+
+test("the draft of a reply that is not wanted goes only as it was made: words another tab put in it stay", async () => {
+	const made = pressReply([]);
+	composerAsked();
+	draftSeen("draft_9", "0123456789abcdef");
+	await made("draft_9");
+	assert.deepEqual(requests, ["DELETE /api/drafts/draft_9?expected=0123456789abcdef"]);
 });

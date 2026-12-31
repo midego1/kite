@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import type { DraftSendableFields } from "@/lib/agent/approvals/snapshot-utils";
@@ -60,6 +60,12 @@ export function draftChangedResponse(stored: DraftWords) {
 	);
 }
 
+/** The row is still a draft with the words of `read`. */
+export function holdsAsRead(read: DraftWords): SQL | undefined {
+	const words = ["fromAddr", "toAddr", "ccAddr", "bccAddr", "subject", "textBody", "htmlBody"] as const;
+	return and(eq(messages.status, "draft"), ...words.map((word) => sql`${messages[word]} is ${read[word] ?? null}`));
+}
+
 /** Writes a save's words. False when `onlyAsRead` and the row no longer holds the words of `read`. */
 export async function writeDraft(
 	env: CloudflareEnv,
@@ -68,14 +74,10 @@ export async function writeDraft(
 	{ onlyAsRead }: { onlyAsRead: boolean },
 ): Promise<boolean> {
 	const db = getDb(env);
-	const words = ["fromAddr", "toAddr", "ccAddr", "bccAddr", "subject", "textBody", "htmlBody"] as const;
-	const asRead = onlyAsRead
-		? [eq(messages.status, "draft"), ...words.map((word) => sql`${messages[word]} is ${read[word]}`)]
-		: [];
 	const save = db
 		.update(messages)
 		.set({ ...next, snippet: buildSnippet(next.textBody, next.htmlBody) })
-		.where(and(eq(messages.id, read.id), ...asRead))
+		.where(and(eq(messages.id, read.id), onlyAsRead ? holdsAsRead(read) : undefined))
 		.returning({ id: messages.id });
 	// A large imported draft has its HTML outside the row, which a save without HTML would otherwise bring back.
 	const mayBeOutside = !read.htmlBody || !next.htmlBody;

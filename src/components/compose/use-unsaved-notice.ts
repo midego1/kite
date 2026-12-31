@@ -77,7 +77,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 		await latest.current.autosave.saveShown();
 	}
 
-	async function showOther() {
+	async function showOther(): Promise<void> {
 		if (!draftId) return;
 		const confirmed = await requestConfirmation({
 			title: t("Show the other version?"),
@@ -85,8 +85,11 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 			confirmLabel: t("Show the other one"),
 		});
 		if (!confirmed) return;
+		const given = autosave.shown();
 		const draft = await readDraft(draftId);
 		if (!draft) return;
+		// Something was written or added while the other version was read, which nobody gave up: asked again.
+		if (autosave.shown() !== given) return showOther();
 		autosave.setOtherVersion(null);
 		draftSeen(draft.id, draft.version);
 		composer.showDraft(draft);

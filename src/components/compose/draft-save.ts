@@ -130,6 +130,18 @@ export async function saveDraftSnapshot(
 	return savedId;
 }
 
+/** The draft holds `files` now, as `rows`. */
+export function noteStored(uploads: DraftUploads, files: ComposeAttachment[], rows: ComposeStoredAttachment[]) {
+	for (const { id } of files) {
+		uploads.tried.add(id);
+		uploads.stored.add(id);
+	}
+	uploads.rows.push(...rows);
+	// The server leaves an empty file out, and answers the others in order.
+	const originals = files.filter(({ file }) => file.size > 0);
+	if (originals.length === rows.length) rows.forEach(({ id }, at) => uploads.originals.set(id, originals[at].file));
+}
+
 async function storeDraftAttachments(
 	draftId: string,
 	files: ComposeAttachment[],
@@ -152,12 +164,8 @@ async function storeDraftAttachments(
 		const result = (await res.json().catch(() => ({}))) as { attachments?: ComposeStoredAttachment[]; error?: string };
 		if (!res.ok) throw new Error(result.error || "the server refused them");
 		const stored = new Set(pending.map((attachment) => attachment.id));
-		for (const attachmentId of stored) uploads.stored.add(attachmentId);
 		const rows = result.attachments ?? [];
-		uploads.rows.push(...rows);
-		// The server leaves an empty file out, and answers the others in order.
-		const originals = pending.filter(({ file }) => file.size > 0);
-		if (originals.length === rows.length) rows.forEach(({ id }, at) => uploads.originals.set(id, originals[at].file));
+		noteStored(uploads, pending, rows);
 		setters.setStoredAttachments((current) => [...current, ...rows]);
 		setters.setAttachments((current) => withoutAttachmentIds(current, stored));
 		setters.setUnsaved((current) => (current?.reason === "files" ? null : current));

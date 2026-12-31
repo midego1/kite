@@ -19,6 +19,7 @@ await build({
 		contents: `export { useSendHolds } from "./src/components/compose/use-send-holds.ts";
 			export { releasingHold } from "./src/components/compose/use-send-holds-utils.ts";
 			export { ComposeProvider, useCompose } from "./src/components/compose/compose-context.tsx";
+			export { openReplyWhenMade } from "./src/components/compose/late-reply.ts";
 			export { dropClosedMessage, keepClosedMessage } from "./src/components/compose/closed-message-store.ts";`,
 		resolveDir: root,
 		sourcefile: "send-holds-entry.ts",
@@ -191,4 +192,29 @@ test("Open again that waited opens the stored draft when its words were saved me
 test("Open again that waited opens nothing for a message that never had a draft and is gone", async (t) => {
 	const shown = await openAgainDuringSend(t, closed("new", null), () => kite.dropClosedMessage("new"));
 	assert.deepEqual(shown, { open: false, draftId: null, closedMessage: null });
+});
+
+test("a composer that waited for a send does not turn away a reply asked for after it", async (t) => {
+	let compose;
+	function Probe() {
+		compose = kite.useCompose();
+		return null;
+	}
+	await mountHolds(t, createElement(kite.ComposeProvider, null, createElement(Probe)));
+	let hold;
+	let made;
+	const opened = [];
+	await act(async () => {
+		hold = compose.holdForSend();
+		compose.openDraftComposer("draft-a");
+	});
+	const reply = kite.openReplyWhenMade(
+		() => new Promise((resolve) => (made = resolve)),
+		(id) => opened.push(id),
+	);
+	await act(async () => hold.done(true));
+	assert.equal(compose.draftId, "draft-a");
+	made("draft-b");
+	await reply;
+	assert.deepEqual(opened, ["draft-b"]);
 });

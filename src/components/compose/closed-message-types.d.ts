@@ -52,5 +52,7 @@ export type ClosedMessage = {
 	sending?: "attended" | "alone";
 	/** Why the send did not go through, when its composer was closed by then. */
 	refusal?: string;
+	/** `DraftUploads.originals`, where no closing save brings them. */
+	originals?: ReadonlyMap<string, File>;
 	closing?: ClosingSave;
 };

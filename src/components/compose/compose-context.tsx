@@ -169,7 +169,6 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 	}
 
 	function show({ draftId: nextDraftId, options, closed, returnTo }: OpenRequest) {
-		composerAsked();
 		// Saved or given up while it waited for a send: the draft is the message now, and a discarded one stays gone.
 		const kept = closed && keptMessage(closed.key);
 		if (kept) showClosed(kept, returnTo);

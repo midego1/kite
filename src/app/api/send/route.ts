@@ -3,10 +3,9 @@ import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
 import { sendEmailSchema } from "@/lib/validators";
 import { sendEmail } from "@/lib/email/send";
-import { SuppressedRecipientError, suppressedRecipientBody } from "@/lib/email/suppression-utils";
 import { parseSendRequest } from "./utils";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
-import { getSendErrorStatus } from "./error-utils";
+import { certainlyNotSent, sendFailure } from "./failure";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -61,11 +60,12 @@ export async function POST(request: Request) {
 		} catch (err) {
 			// Nothing is sent and the draft stays: the composer shows which file to remove or attach again.
 			const refusal = storedFileRefusal(err);
-			if (refusal) return refusal;
+			if (refusal) return certainlyNotSent(refusal);
 			throw err;
 		}
 	}
 
+	let accepted = false;
 	const timing = resolveComposerSendTime(parsed.data.scheduledAt, user.undoSendSeconds);
 	try {
 		const result = await sendEmail(env, {
@@ -78,6 +78,7 @@ export async function POST(request: Request) {
 			attachments,
 			publicOrigin: new URL(request.url).origin,
 		});
+		accepted = true;
 		// Only here, a send from the composer with a session, may the writing style profile learn; it never fails the send.
 		await learnFromComposerSend(env, {
 			messageId: result.messageId,
@@ -94,10 +95,6 @@ export async function POST(request: Request) {
 		}
 		return NextResponse.json(result);
 	} catch (err) {
-		// An address on the sender's bounce and complaint list: the composer asks and sends again with it confirmed.
-		if (err instanceof SuppressedRecipientError)
-			return NextResponse.json(suppressedRecipientBody(err), { status: 409 });
-		const message = err instanceof Error ? err.message : "Send failed";
-		return NextResponse.json({ error: message }, { status: getSendErrorStatus(message) });
+		return sendFailure(err, accepted);
 	}
 }

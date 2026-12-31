@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { authFetch } from "@/lib/auth/client";
+import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import { t } from "@/lib/i18n/translator";
 import type { DraftUploads } from "./closed-message-types";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
@@ -85,7 +86,8 @@ export async function saveDraftSnapshot(
 	const res = await authFetch(existingId ? `/api/drafts/${existingId}` : "/api/drafts", {
 		method: existingId ? "PATCH" : "POST",
 		waitForAccount: true,
-		headers: { "Content-Type": "application/json" },
+		// Compared with the draft as it is now: a read replica that is behind would show an older version of this tab's own.
+		headers: { "Content-Type": "application/json", [D1_PRIMARY_READ_HEADER]: "1" },
 		body: JSON.stringify({ ...next.payload, expected: asked.expected }),
 	}).catch((error: unknown) => {
 		failed();

@@ -28,7 +28,7 @@ await build({
 			`export * from "./src/components/compose/closed-message-store.ts";`,
 			`export { useSendingMessage } from "./src/components/compose/use-sending-message.ts";`,
 			`export { useUnsavedNotice } from "./src/components/compose/use-unsaved-notice.ts";`,
-			`export { draftSeen, deleteKnownDraftPath } from "./src/components/compose/draft-versions.ts";`,
+			`export { draftSeen, deleteKnownDraft } from "./src/components/compose/draft-versions.ts";`,
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
 			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
@@ -61,7 +61,7 @@ function server(t) {
 	globalThis.fetch = (url, init = {}) =>
 		new Promise((resolve) => {
 			const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
-			requests.push({ method: init.method, url, body, resolve, answered: false });
+			requests.push({ method: init.method, url, body, headers: new Headers(init.headers), resolve, answered: false });
 		});
 	const composers = [];
 	async function answer(request, status = 200, json = { draft: { id: "draft_1" } }) {
@@ -134,7 +134,7 @@ function composerOn({ tick }) {
 			[subject, files],
 		);
 		autosave = kite.useDraftAutosave(snapshot, setters, { ready, describe });
-		beginSending = kite.useSendingMessage();
+		({ beginSending } = kite.useSendingMessage());
 		notices = kite.useUnsavedNotice({
 			unsaved: state.unsaved,
 			setUnsaved: setters.setUnsaved,
@@ -811,10 +811,15 @@ test("one tab: saves that fail, hang and come late never make a version of someb
 
 test("a draft sent from here is deleted only in a version from here", async (t) => {
 	const { s, a } = await changedElsewhere(t);
-	const path = kite.deleteKnownDraftPath("draft_1");
-	assert.match(path, /^\/api\/drafts\/draft_1\?expected=/);
-	assert.ok(!path.includes(OTHER));
-	assert.equal(s.requests.length, 1);
+	void kite.deleteKnownDraft("draft_1");
+	const { method, url, headers } = s.requests[1];
+	assert.equal(method, "DELETE");
+	assert.match(url, /^\/api\/drafts\/draft_1\?expected=/);
+	assert.ok(!url.includes(OTHER));
+	// Both are compared with the draft as the primary database has it, never with a replica that is behind.
+	assert.equal(headers.get("x-kite-read-primary"), "1");
+	assert.equal(s.requests[0].headers.get("x-kite-read-primary"), "1");
+	await s.answer(s.requests[1]);
 	await a.close();
 });
 
@@ -880,7 +885,8 @@ test("a save cut off by a reload is still this tab's own when it lands after it"
 	// A page that loads again reads what this one left.
 	const reloaded = await import(`${pathToFileURL(join(outDir, "entry.mjs")).href}?reloaded`);
 	reloaded.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
-	const path = reloaded.deleteKnownDraftPath("draft_1");
+	void reloaded.deleteKnownDraft("draft_1");
+	const { url: path } = s.requests.at(-1);
 	assert.ok(path.includes(kite.draftVersion({ subject: "On its way" })));
 	assert.ok(path.includes("aaaaaaaaaaaaaaaa"));
 	kite.draftSeen("draft_1", undefined);

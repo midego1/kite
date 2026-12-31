@@ -47,11 +47,14 @@ export type ClosedMessage = {
 	gone: boolean;
 	/**
 	 * Sent, and not answered yet: it is asked about before the page goes, and no composer takes it, or it could go out
-	 * twice. `alone` once its composer is closed, so that a notice says it has not been sent.
+	 * twice. `alone` while no composer shows it, so that a notice says it has not been sent.
 	 */
 	sending?: "attended" | "alone";
-	/** Why the send did not go through, when its composer was closed by then. */
-	refusal?: string;
+	/**
+	 * Why the send did not go through, when no composer showed the message by then; null when the answer was lost, so
+	 * that it may have been sent all the same.
+	 */
+	refusal?: string | null;
 	/** `DraftUploads.originals`, where no closing save brings them. */
 	originals?: ReadonlyMap<string, File>;
 	closing?: ClosingSave;

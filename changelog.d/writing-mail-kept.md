@@ -1,6 +1,6 @@
 ### Fixed
 
-- When a message you sent is slow to leave, closing it no longer hides that: a note says it has not been sent yet, and if it can't be sent you get it back.
+- When a message or reply you sent is slow to leave, closing it no longer hides that: a note says it has not been sent yet, and if it can't be sent you get it back. When Kite can't tell whether it was sent, it says so and asks you to look in Sent first.
 - A draft you changed in another tab or on another device is no longer overwritten without a word. Kite asks which of the two versions to keep.
   ![A draft that was changed in another tab, with the choice between Keep mine and Show the other one](/changelog/2026-12-31-draft-two-versions.webp)
 - A draft that was deleted elsewhere can be saved as a new one, and Kite names the files that no longer exist.

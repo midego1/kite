@@ -566,6 +566,8 @@
 	"138-compose-two-versions.spec.ts › a draft changed in another tab is not saved over until one of the two versions is chosen": 16800,
 	"138-compose-two-versions.spec.ts › a draft deleted elsewhere is saved as a new one, with the file that was added here": 9900,
 	"138-compose-two-versions.spec.ts › a message sent while its save hangs is said not to be sent after closing, and comes back when it is refused": 11200,
+	"138-compose-two-versions.spec.ts › a reply left while it is being sent is looked after when its answer is lost": 9000,
+	"138-compose-two-versions.spec.ts › a reply left while it is being sent is looked after when its answer is refused": 9000,
 	"138-compose-two-versions.spec.ts › a reply that comes late does not open over a message started meanwhile, and leaves no draft": 8100,
 	"14-assistant-design.spec.ts › a draft that is still being sent says so, checks again, and then shows as sent without probing the draft": 6600,
 	"14-assistant-design.spec.ts › a draft that was already sent shows as sent instead of an unavailable preview": 5300,

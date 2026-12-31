@@ -189,7 +189,7 @@ export function ComposeForm({
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
 	const removals = usePendingRemovals();
-	const beginSending = useSendingMessage();
+	const { beginSending, doubt } = useSendingMessage(inline?.shown);
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
@@ -305,6 +305,7 @@ export function ComposeForm({
 		draftId: draftSaves.draftId ?? draftId,
 		storedAttachments,
 		autosave,
+		formRef,
 		showDraft(draft) {
 			setAttachments([]);
 			setAiAssisted(false);
@@ -479,33 +480,31 @@ export function ComposeForm({
 		resetComposer();
 		outgoing?.leaves(currentDraftId);
 
-		const { ok, status, data } = await postSend(body);
+		const { ok, status, data, reason } = await postSend(body);
 		setSending(null);
 		setLoading(false);
 
 		if (!ok) {
 			setSentInline(false);
 			const left = outgoing?.refused() ?? { draftId: sent.draftId, kept: false };
-			const reason = data.error ?? t("Send failed");
 			const files = message.storedFiles(left.draftId);
-			// Closed meanwhile: its notice says it, and gives the message back.
-			if (!message.refused(reason, left.draftId)) return;
+			// Out of sight meanwhile: its notice says it, and gives the message back.
+			if (!message.refused(reason, left.draftId)) return hold?.done(false);
 			restoreComposer(snapshot, left.draftId, left.kept);
 			setAttachments(withoutAttachmentIds(sent.attachments, storedUploads));
 			// The draft is not there any more, which the notice in the composer is about.
 			if (status === 404 && left.draftId) sayGone({ setUnsaved });
 			void loadStoredAttachments(left.draftId, files, data.missing);
 			setScheduledAt(sent.scheduledAt);
+			hold?.done(false);
 			// An address that bounced or complained before: asked once, then sent again with it confirmed.
 			const listed = suppressedAddresses(status, data);
 			if (listed) {
-				hold?.done(false);
 				if (await requestConfirmation(suppressedSendConfirmation(listed)))
 					void startSend({ skipPreview: true, confirmedSuppressed: withConfirmed(confirmedSuppressed, listed) });
 				return;
 			}
-			setToast({ type: "error", message: reason });
-			hold?.done(false);
+			if (reason) setToast({ type: "error", message: reason });
 			return;
 		}
 		message.over();
@@ -590,7 +589,7 @@ export function ComposeForm({
 		}
 		if (pending) offerUndoSend(pending, sender);
 		else hotToast.success(sentToastMessage(data));
-		// Closed meanwhile: what is on screen now is not this composer's to leave.
+		// Out of sight meanwhile: what is on screen now is not this composer's to leave.
 		if (!attended) return;
 		if (onClose) onClose();
 		else router.push("/sent");
@@ -917,6 +916,7 @@ export function ComposeForm({
 						onAction={() => formRef.current?.focus()}
 						notices={[
 							draftLoad.failure ? { message: draftLoad.failure, retry: draftLoad.retry } : null,
+							doubt,
 							...unsavedNotices,
 							textOnlyQuote.notice,
 						]}

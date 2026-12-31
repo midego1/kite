@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useSyncExternalStore, type FocusEvent } from "react";
+import { isolateDirection } from "@/lib/bidi-utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { TOAST_SURFACE_CLASS } from "@/components/ui/toast-styles";
 import { useT } from "@/lib/i18n/use-t";
@@ -14,7 +15,9 @@ import { InSendStack } from "./send-stack";
 /** Says which closed messages are not saved, until each is opened again or given up (rendered by FloatingComposer). */
 export function ClosedMessageHost() {
 	const t = useT();
-	const { openClosedMessage, open, placement } = useCompose();
+	const { openClosedMessage, open, placement, inlineFor, inlineSlot } = useCompose();
+	// Not one that waits off screen for the answer to its send, after its reader was left.
+	const underReply = open && placement === "inline" && inlineSlot?.messageId === inlineFor;
 	const closed = useSyncExternalStore(subscribeToClosedMessages, closedMessages, noClosedMessages);
 	/** Where the focus was before it came to a notice, which goes with the button it is on. */
 	const cameFrom = useRef<HTMLElement | null>(null);
@@ -40,15 +43,23 @@ export function ClosedMessageHost() {
 	}
 
 	function words({ draft, gone, sending, refusal }: ClosedMessage) {
-		const subject = draft.subject?.trim();
+		const named = draft.subject?.trim();
+		// Each keeps its own direction, so the marks around it stay where they belong.
+		const subject = named && isolateDirection(named);
 		if (sending)
 			return subject
 				? t("“{subject}” has not been sent yet.", { subject })
 				: t("The message you closed has not been sent yet.");
-		if (refusal)
+		if (refusal === null)
 			return subject
-				? t("“{subject}” was not sent ({reason}). Open it again to send it.", { subject, reason: refusal })
-				: t("The message you closed was not sent ({reason}). Open it again to send it.", { reason: refusal });
+				? t("It is not known whether “{subject}” was sent. Look in Sent before you send it again.", { subject })
+				: t("It is not known whether the message you closed was sent. Look in Sent before you send it again.");
+		if (refusal) {
+			const reason = isolateDirection(refusal);
+			return subject
+				? t("“{subject}” was not sent ({reason}). Open it again to send it.", { subject, reason })
+				: t("The message you closed was not sent ({reason}). Open it again to send it.", { reason });
+		}
 		if (gone)
 			return subject
 				? t("“{subject}” was deleted or sent somewhere else. What you wrote is kept on this page only.", { subject })
@@ -67,7 +78,7 @@ export function ClosedMessageHost() {
 					<div
 						// Waits, on a narrow screen, while a composer is open under it (globals.css).
 						data-kept-notice=""
-						data-under-reply={open && placement === "inline" ? "" : undefined}
+						data-under-reply={underReply ? "" : undefined}
 						className="flex max-w-full justify-end"
 						onFocus={noteFocus}
 					>

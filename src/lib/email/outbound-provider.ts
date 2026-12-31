@@ -119,7 +119,8 @@ async function sendWithResend(
 	});
 	if (!response.ok) {
 		const body = (await response.json().catch(() => null)) as { message?: string } | null;
-		throw new Error(`Resend: ${body?.message ?? `request failed (${response.status})`}`);
+		const error = new Error(`Resend: ${body?.message ?? `request failed (${response.status})`}`);
+		throw Object.assign(error, { status: response.status });
 	}
 	return { messageId };
 }

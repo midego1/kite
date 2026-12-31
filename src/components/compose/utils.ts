@@ -60,15 +60,31 @@ export function buildSendFormData(input: {
 	return form;
 }
 
-type SendResult = SentAnswer & { error?: string; code?: string; addresses?: unknown; missing?: string[] };
+type SendResult = SentAnswer & {
+	error?: unknown;
+	code?: string;
+	addresses?: unknown;
+	missing?: string[];
+	/** With an error status: the message has certainly not gone out. */
+	notSent?: boolean;
+};
 
-/** Asks the server to send; `status` is 0 when no answer came. */
-export async function postSend(body: FormData): Promise<{ ok: boolean; status: number; data: SendResult }> {
+/**
+ * Asks the server to send; `status` is 0 when no answer came, or one that cannot be read. When it was not `ok`, `reason`
+ * says why the message was not sent, or is null when it may have been sent all the same: a failing server or proxy does
+ * not know, unless the server says that it does (`notSent`).
+ */
+export async function postSend(
+	body: FormData,
+): Promise<{ ok: boolean; status: number; data: SendResult; reason: string | null }> {
 	try {
 		const res = await authFetch("/api/send", { method: "POST", body });
-		return { ok: res.ok, status: res.status, data: (await res.json()) as SendResult };
-	} catch (cause) {
-		return { ok: false, status: 0, data: { error: cause instanceof Error ? cause.message : t("Send failed") } };
+		const data = (await res.json()) as SendResult;
+		const known = res.status < 500 || data.notSent === true;
+		const reason = typeof data.error === "string" ? data.error : t("Send failed");
+		return { ok: res.ok, status: res.status, data, reason: known ? reason : null };
+	} catch {
+		return { ok: false, status: 0, data: {}, reason: null };
 	}
 }
 

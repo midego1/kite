@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t } from "@/lib/i18n/translator";
+import { focusText } from "./compose-frame";
 import type { LastingNotice } from "./compose-toast";
 import { sayGone, type UnsavedDraft } from "./draft-save";
 import { draftSeen } from "./draft-versions";
@@ -11,6 +12,8 @@ import type { useDraftAutosave } from "./use-draft-autosave";
 import { DraftGoneError, fetchDraft } from "./utils";
 
 type Composer = {
+	/** Where the focus goes after a question: the next key belongs to the message. */
+	formRef: RefObject<HTMLFormElement | null>;
 	unsaved: UnsavedDraft | null;
 	setUnsaved: Dispatch<SetStateAction<UnsavedDraft | null>>;
 	draftId: string | null;
@@ -42,6 +45,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 		if (startedOver) void latest.current.autosave.saveShown();
 	}, [startedOver]);
 
+	const returnFocus = () => focusText(composer.formRef.current);
 	const namesOf = (files: ComposeStoredAttachment[]) => files.map((file) => file.filename);
 
 	/** The draft as it is now; null when it could not be read, which has been said. */
@@ -62,6 +66,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 			title: t("Keep what is in this window?"),
 			description: t("It is saved over the other version, which is then gone for good."),
 			confirmLabel: t("Keep mine"),
+			returnFocus,
 		});
 		if (!confirmed) return;
 		// The files were not part of the choice: what the draft holds now is what would be sent, so that is what is listed.
@@ -83,6 +88,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 			title: t("Show the other version?"),
 			description: t("What is only in this window, added files included, is then gone for good."),
 			confirmLabel: t("Show the other one"),
+			returnFocus,
 		});
 		if (!confirmed) return;
 		const given = autosave.shown();

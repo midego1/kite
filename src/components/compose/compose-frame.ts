@@ -70,6 +70,11 @@ export function composeFrameAria({ mode, minimized, modalMode }: ComposeFrameSta
 	return {};
 }
 
+/** Puts the focus in the text of a composer, or on the composer itself while that cannot be written in. */
+export function focusText(form: HTMLFormElement | null) {
+	(form?.querySelector<HTMLElement>("[contenteditable='true']") ?? form)?.focus({ preventScroll: true });
+}
+
 /** An opened draft or reply starts in the body; a new message starts in the recipients field (its `autoFocus`). */
 export function useDraftBodyFocus(draftIdToLoad: string | null | undefined, loadingDraft: boolean) {
 	const formRef = useRef<HTMLFormElement>(null);

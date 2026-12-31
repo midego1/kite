@@ -1,5 +1,4 @@
-import { authFetch } from "@/lib/auth/client";
-import { deleteKnownDraftPath } from "./draft-versions";
+import { deleteKnownDraft } from "./draft-versions";
 
 /** Rises with every composer asked for and every reply started: what was asked for last is what the person wants. */
 let asked = 0;
@@ -24,7 +23,7 @@ export async function openReplyWhenMade(create: () => Promise<string>, open: (dr
 		const draftId = await create();
 		if (own === asked && !typed && window.location.pathname === path) return open(draftId);
 		// Best effort: a draft that stays is in Drafts, and nothing is said, since nothing was lost.
-		void authFetch(deleteKnownDraftPath(draftId), { method: "DELETE" })
+		void deleteKnownDraft(draftId)
 			.then(() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })))
 			.catch(() => {});
 	} finally {

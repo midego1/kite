@@ -41,6 +41,7 @@ function ConfirmDialogBody({ pending }: { pending: PendingConfirmation }) {
 						event.preventDefault();
 						(event.currentTarget as HTMLElement).querySelector<HTMLButtonElement>("[data-confirm-cancel]")?.focus();
 					}}
+					onCloseAutoFocus={() => pending.returnFocus?.()}
 				>
 					<form
 						onSubmit={(event) => {

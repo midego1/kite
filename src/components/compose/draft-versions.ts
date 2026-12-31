@@ -1,4 +1,5 @@
-import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch } from "@/lib/auth/client";
+import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import { draftVersion } from "@/lib/email/draft-version";
 import type { ComposeDraftPayload } from "./types";
 
@@ -112,10 +113,13 @@ function saved(draftId: string, version: string, number: number) {
 	set(draftId, { version, savedBy: number, asked: new Map(later) });
 }
 
-/** The DELETE of a draft as this tab knows it (one that was sent, say): a version from somewhere else stays. */
-export function deleteKnownDraftPath(draftId: string): string {
+/** Deletes a draft as this tab knows it (one that was sent, say): a version from somewhere else stays (409). */
+export function deleteKnownDraft(draftId: string): Promise<Response> {
 	const query = new URLSearchParams((expectedVersions(draftId) ?? []).map((version) => ["expected", version]));
-	return `/api/drafts/${draftId}${query.size ? `?${query}` : ""}`;
+	return authFetch(`/api/drafts/${draftId}${query.size ? `?${query}` : ""}`, {
+		method: "DELETE",
+		headers: { [D1_PRIMARY_READ_HEADER]: "1" },
+	});
 }
 
 if (typeof window !== "undefined")

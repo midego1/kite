@@ -151,6 +151,15 @@ test("a draft changed in another tab is not saved over until one of the two vers
 	expect(await stored()).not.toContain("From the first tab.");
 	expect(await leavingAsks(first)).toBe(true);
 
+	// Whatever is answered, the next keys go into the text: on the page `c` would open an empty composer in its place.
+	await changed(first).getByRole("button", { name: "Keep mine" }).click();
+	await expect(first.getByRole("alertdialog")).toBeVisible();
+	await first.keyboard.press("Escape");
+	await expect(bodyOf(first)).toBeFocused();
+	await first.keyboard.type("could be c");
+	await expect(bodyOf(first)).toContainText("could be c");
+	expect(await stored()).not.toContain("could be c");
+
 	await changed(first).getByRole("button", { name: "Show the other one" }).click();
 	await answer(first, "Show the other one");
 	await expect(bodyOf(first)).toContainText("From the second tab.");
@@ -158,7 +167,8 @@ test("a draft changed in another tab is not saved over until one of the two vers
 	await expect(changed(first)).toHaveCount(0);
 
 	// And the other way round.
-	await add(first, " Once more.");
+	await expect(bodyOf(first)).toBeFocused();
+	await first.keyboard.type("Once more.");
 	await expect.poll(stored, { timeout: 30_000 }).toContain("Once more.");
 	await add(second, " This one stays.");
 	await expect(changed(second)).toBeVisible({ timeout: 30_000 });
@@ -167,6 +177,9 @@ test("a draft changed in another tab is not saved over until one of the two vers
 	await expect.poll(stored, { timeout: 30_000 }).toContain("This one stays.");
 	expect(await stored()).not.toContain("Once more.");
 	await expect(changed(second)).toHaveCount(0);
+	await expect(bodyOf(second)).toBeFocused();
+	await second.keyboard.type("chosen");
+	await expect.poll(stored, { timeout: 30_000 }).toContain("chosen");
 	await user.api.delete(`/api/drafts/${id}`);
 	await context.close();
 });
@@ -244,3 +257,58 @@ test("a reply that comes late does not open over a message started meanwhile, an
 	await user.api.delete(`/api/drafts/${(await drafts("Written meanwhile"))[0].id}`);
 	await context.close();
 });
+
+for (const { kind, said } of [
+	{ kind: "refused", said: (subject: string) => `“${subject}” was not sent (Sending is off).` },
+	{ kind: "lost", said: (subject: string) => `It is not known whether “${subject}” was sent. Look in Sent` },
+] as const) {
+	test(`a reply left while it is being sent is looked after when its answer is ${kind}`, async ({ browser }) => {
+		test.setTimeout(150_000);
+		const subject = `Question ${uniqueToken(kind)}`;
+		await deliverInbound(user.api, {
+			from: "Noor <noor@example.org>",
+			to: `${username}@example.com`,
+			subject,
+			text: "Are you coming?",
+		});
+		const message = await waitForMessage(user.api, subject);
+		const { context, page } = await openPage(browser);
+		await page.goto(`/inbox/${message.id}`);
+		const reply = page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first();
+		await expect(reply).toBeVisible({ timeout: 60_000 });
+		await waitForStartupScreen(page);
+		const sends: Route[] = [];
+		await page.route("**/api/send", (route) => void sends.push(route));
+		await reply.click();
+		const body = dockedComposer(page).getByRole("textbox", { name: "Message body" });
+		await expect(body).toBeFocused();
+		// Sent at once, before any save has these words.
+		await page.keyboard.type("Typed just before Send");
+		await dockedComposer(page).getByRole("button", { name: "Send", exact: true }).click();
+		await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
+		const waiting = page.getByRole("status").filter({ hasText: `“Re: ${subject}” has not been sent yet.` });
+		await expect(waiting).toHaveCount(0);
+		await page
+			.getByRole("navigation")
+			.first()
+			.getByRole("link", { name: /^Inbox\b/ })
+			.click();
+		await expect(page).toHaveURL(/\/inbox$/);
+		await expect(waiting).toBeVisible();
+
+		if (kind === "refused") await sends[0].fulfill({ status: 403, json: { error: "Sending is off" } });
+		else {
+			// The server sends it, and its answer never arrives.
+			expect((await sends[0].fetch()).ok()).toBe(true);
+			await sends[0].abort("connectionreset");
+		}
+		const notice = page.getByRole("alert").filter({ hasText: said(`Re: ${subject}`) });
+		await expect(notice).toBeVisible();
+		await expect(waiting).toHaveCount(0);
+		await notice.getByRole("button", { name: "Open again" }).click();
+		await expect(bodyOf(page)).toContainText("Typed just before Send");
+		await expect(notice).toHaveCount(0);
+		expect(sends).toHaveLength(1);
+		await context.close();
+	});
+}

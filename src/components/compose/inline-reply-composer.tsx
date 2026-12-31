@@ -86,6 +86,7 @@ export function InlineComposerPortal() {
 			mode="inline"
 			draftIdToLoad={draftId}
 			inline={{
+				shown: !!slot,
 				collapse: (id) => collapseInline(id),
 				finish: (id) => finishInline(id),
 				popOut: (id) => popOut(id),

@@ -42,7 +42,7 @@ export function ClosedMessageHost() {
 		requestAnimationFrame(() => setTimeout(() => back?.isConnected && back.focus()));
 	}
 
-	function words({ draft, gone, sending, refusal }: ClosedMessage) {
+	function words({ draft, gone, sending, refusal, later }: ClosedMessage) {
 		const named = draft.subject?.trim();
 		// Each keeps its own direction, so the marks around it stay where they belong.
 		const subject = named && isolateDirection(named);
@@ -60,6 +60,12 @@ export function ClosedMessageHost() {
 				? t("“{subject}” was not sent ({reason}). Open it again to send it.", { subject, reason })
 				: t("The message you closed was not sent ({reason}). Open it again to send it.", { reason });
 		}
+		if (later)
+			return subject
+				? t("What you wrote in “{subject}” after you clicked Send was not sent. It is kept on this page only.", {
+						subject,
+					})
+				: t("What you wrote after you clicked Send was not sent. It is kept on this page only.");
 		if (gone)
 			return subject
 				? t("“{subject}” was deleted or sent somewhere else. What you wrote is kept on this page only.", { subject })

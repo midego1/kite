@@ -1,4 +1,12 @@
-import { expect, test, type APIRequestContext, type Browser, type Page, type Route } from "@playwright/test";
+import {
+	expect,
+	test,
+	type APIRequestContext,
+	type Browser,
+	type Locator,
+	type Page,
+	type Route,
+} from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { dockedComposer } from "./support/composer";
 import { STORAGE_STATE } from "./support/constants";
@@ -127,6 +135,109 @@ test("a message sent while its save hangs is said not to be sent after closing, 
 	await expect(bodyOf(page)).toContainText("The words of a slow send");
 	await expect(refused).toHaveCount(0);
 	expect(sends).toHaveLength(1);
+	await context.close();
+});
+
+/** Adds a file whose upload is held, which holds the send as well: what is typed after the click is not in it. */
+async function sendWithFileUnderWay(page: Page, composer: Locator, words: string) {
+	const uploads: Route[] = [];
+	await page.route(/\/api\/drafts\/[^/]+\/attachments$/, (route) => void uploads.push(route));
+	const sends: Route[] = [];
+	await page.route("**/api/send", (route) => void sends.push(route));
+	await composer
+		.locator('input[type="file"]')
+		.first()
+		.setInputFiles({ name: "agenda.txt", mimeType: "text/plain", buffer: Buffer.from("Agenda") });
+	await expect.poll(() => uploads.length, { timeout: 30_000 }).toBe(1);
+	await composer.getByRole("button", { name: "Send", exact: true }).click();
+	const body = composer.getByRole("textbox", { name: "Message body" });
+	await body.click();
+	await page.keyboard.press("ControlOrMeta+End");
+	await page.keyboard.type(words);
+	await expect(body).toContainText(words.trim());
+	expect(sends).toHaveLength(0);
+	return { uploads, sends };
+}
+
+for (const { closes, docked } of [
+	{ closes: "the cross", docked: false },
+	{ closes: "Escape in a docked reply", docked: true },
+]) {
+	test(`what is typed after Send is kept beside the message that was sent, closed with ${closes}`, async ({
+		browser,
+	}) => {
+		test.setTimeout(150_000);
+		const topic = `Afterthought ${uniqueToken("later")}`;
+		const subject = docked ? `Re: ${topic}` : topic;
+		const { context, page } = await openPage(browser);
+		const composer = docked ? dockedComposer(page) : popupOf(page);
+		if (docked) {
+			await deliverInbound(user.api, {
+				from: "Noor <noor@example.org>",
+				to: `${username}@example.com`,
+				subject,
+				text: "Are you coming?",
+			});
+			await page.goto(`/inbox/${(await waitForMessage(user.api, subject)).id}`);
+			const reply = page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first();
+			await expect(reply).toBeVisible({ timeout: 60_000 });
+			await waitForStartupScreen(page);
+			await reply.click();
+			await expect(composer.getByRole("textbox", { name: "Message body" })).toBeFocused();
+			await page.keyboard.type("The words that go out.");
+		} else await openDraft(page, await storedDraft(subject, "The words that go out."), "The words that go out.");
+
+		const { uploads, sends } = await sendWithFileUnderWay(page, composer, " One more thing.");
+		if (docked) await page.keyboard.press("Escape");
+		else await composer.getByRole("button", { name: "Close composer" }).click();
+		await expect(page.getByRole("status").filter({ hasText: `“${subject}” has not been sent yet.` })).toBeVisible();
+		await uploads[0].continue();
+		await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
+		expect(sends[0].request().postDataBuffer()?.toString()).not.toContain("One more thing.");
+		await sends[0].continue();
+
+		const kept = page.getByRole("alert").filter({ hasText: `What you wrote in “${subject}” after you clicked Send` });
+		await expect(kept).toBeVisible({ timeout: 30_000 });
+		await expect.poll(async () => (await drafts(subject)).length, { timeout: 30_000 }).toBe(0);
+		expect(await leavingAsks(page)).toBe(true);
+		await page.unroute(/\/api\/drafts\/[^/]+\/attachments$/);
+		await kept.getByRole("button", { name: "Open again" }).click();
+		await expect(bodyOf(page)).toContainText("One more thing.");
+		await expect(kept).toHaveCount(0);
+		await expect.poll(async () => (await drafts(subject)).length, { timeout: 30_000 }).toBe(1);
+		const [draft] = await drafts(subject);
+		expect(draft.htmlBody).toContain("One more thing.");
+		await expect(popupOf(page).getByText("agenda.txt").first()).toBeVisible();
+		await expect.poll(() => leavingAsks(page), { timeout: 30_000 }).toBe(false);
+		expect(sends).toHaveLength(1);
+		await user.api.delete(`/api/drafts/${draft.id}`);
+		await context.close();
+	});
+}
+
+test("on a phone what is typed after Send is in the composer again when the message is refused", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const subject = `Refused ${uniqueToken("later")}`;
+	const id = await storedDraft(subject, "The words that go out.");
+	const { context, page } = await openPage(browser);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await openDraft(page, id, "The words that go out.");
+	const { uploads, sends } = await sendWithFileUnderWay(page, popupOf(page), " One more thing.");
+	await uploads[0].continue();
+	await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
+	await sends[0].fulfill({ status: 403, json: { error: "Sending is off" } });
+	await expect(bodyOf(page)).toBeVisible();
+	await expect(bodyOf(page)).toContainText("One more thing.");
+	await expect(bodyOf(page)).toContainText("The words that go out.");
+	await expect(page.getByRole("alert").filter({ hasText: "after you clicked Send" })).toHaveCount(0);
+	await expect
+		.poll(async () => (await drafts(subject))[0]?.htmlBody ?? "", { timeout: 30_000 })
+		.toContain("One more thing.");
+	expect(await drafts(subject)).toHaveLength(1);
+	expect(sends).toHaveLength(1);
+	await user.api.delete(`/api/drafts/${id}`);
 	await context.close();
 });
 

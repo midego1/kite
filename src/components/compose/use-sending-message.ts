@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n/translator";
 import { dropClosedMessage, keepClosedMessage, updateClosedMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
+import { holdsMore, onNoDraft } from "./closed-message-utils";
 import type { LastingNotice } from "./compose-toast";
 import type { ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import type { StripPictures } from "./use-pending-removals";
@@ -15,8 +16,15 @@ export type SendingMessage = {
 	strip(removed: StripPictures): void;
 	/** The files its draft holds, as far as is known. */
 	storedFiles(draftId: string | null): ComposeStoredAttachment[];
-	/** Sent, or the composer has the message back. */
-	over(): void;
+	/** What the composer shows as it closes or is emptied, which is kept when it is not what was sent. */
+	goneOn(shown: ComposeDraftSnapshot | null): void;
+	/** What was written on since the click, as far as `goneOn` was told. */
+	later(): ComposeDraftSnapshot | null;
+	/**
+	 * Sent, or the composer has the message back. What was written on stays kept: as a message of its own, or as that of
+	 * `draftId` when the draft is still there.
+	 */
+	over(draftId?: string | null): void;
 	/**
 	 * The message was not sent (`reason` says why), or it is not known whether it was (null). True when its composer is
 	 * there to take it back, which then shows `doubt` for the second; otherwise it stays kept, as the message of draft
@@ -61,28 +69,42 @@ export function useSendingMessage(shown = true) {
 		const state = own.current;
 		setUnknown(false);
 		let strip: StripPictures = (html) => html;
+		let shown: ComposeDraftSnapshot | null = null;
+		const stripped = (held: ComposeDraftSnapshot): ComposeDraftSnapshot => ({
+			...held,
+			payload: { ...held.payload, html: strip(held.payload.html) },
+		});
+		// Asked when it is needed: the pictures of a removed file are no difference.
+		const later = () => {
+			const now = shown && stripped(shown);
+			return now && snapshot && holdsMore(now, stripped(snapshot)) ? now : null;
+		};
 		const describe = (id: string | null) =>
-			snapshot && describeAs
-				? describeAs({ ...snapshot, payload: { ...snapshot.payload, html: strip(snapshot.payload.html) } }, id)
-				: null;
+			snapshot && describeAs ? describeAs(later() ?? stripped(snapshot), id) : null;
 		const message = describe(draftId);
 		const key = message?.key ?? "";
 		if (message) {
 			state.keys.add(key);
 			keepClosedMessage({ ...message, sending: state.attended ? "attended" : "alone", saving: true });
 		}
-		const over = () => {
+		const over = (id: string | null = null) => {
 			state.keys.delete(key);
-			dropClosedMessage(key);
+			const more = later() && describe(id);
+			if (!more) return dropClosedMessage(key);
+			const own = id ? more : { ...onNoDraft(more), later: true };
+			updateClosedMessage(key, { ...own, sending: undefined, saving: false });
 		};
 		return {
 			attended: () => state.attended,
 			strip: (removed) => (strip = removed),
 			storedFiles: (id) => describe(id)?.draft.attachments ?? [],
+			goneOn: (now) => void (shown = now),
+			later,
 			over,
 			refused(reason, currentDraftId) {
 				if (state.attended) {
-					over();
+					state.keys.delete(key);
+					dropClosedMessage(key);
 					setUnknown(reason === null);
 					return true;
 				}

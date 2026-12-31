@@ -1,5 +1,5 @@
 import type { ClosedMessage } from "./closed-message-types";
-import type { ComposeDraft, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
+import type { ComposeAttachment, ComposeDraft, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 
 /** What a closed composer held, as `ClosedMessage`; `snapshot` is what its next save would have written. */
 export function closedMessageOf(
@@ -47,5 +47,33 @@ export function closedMessageOf(
 		aiAssisted: !!payload.aiAssisted,
 		saving: false,
 		gone: false,
+	};
+}
+
+/**
+ * Whether the composer came to hold something that was not in what was sent: other words, or a file more. A file less is
+ * no loss, and one that was stored meanwhile is only listed elsewhere.
+ */
+export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
+	const words = ({ payload: { to, cc, bcc, subject, html } }: ComposeDraftSnapshot) =>
+		JSON.stringify([to, cc, bcc, subject, html]);
+	return words(shown) !== words(sent) || shown.attachments.some(({ id }) => !sent.attachments.some((f) => f.id === id));
+}
+
+/** `message` as one of its own, without the draft that was sent: with the files of that draft this tab still has. */
+export function onNoDraft(message: ClosedMessage): ClosedMessage {
+	const recovered: ComposeAttachment[] = [];
+	const lost: string[] = [];
+	for (const { id, filename } of message.draft.attachments ?? []) {
+		const file = message.originals?.get(id);
+		if (file) recovered.push({ id: crypto.randomUUID(), file });
+		else lost.push(filename);
+	}
+	return {
+		...message,
+		draftId: null,
+		draft: { ...message.draft, id: "", attachments: [], agent: null },
+		files: [...recovered, ...message.files],
+		lost,
 	};
 }

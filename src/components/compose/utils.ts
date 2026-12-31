@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
+import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import type { ComposeAttachment, ComposeDraft, ComposeThreading, DraftResponse } from "./types";
 import type { SentAnswer } from "./undo-send-types";
 import { isolateDirection } from "@/lib/bidi-utils";
@@ -7,8 +8,10 @@ import { formatOneDecimal, t } from "@/lib/i18n/translator";
 /** The draft no longer exists, or is not this user's. */
 export class DraftGoneError extends Error {}
 
-export async function fetchDraft(draftId: string): Promise<ComposeDraft> {
-	const res = await authFetch(`/api/drafts/${draftId}`);
+/** `primary`: as it is at this moment, for a comparison with what was just saved. */
+export async function fetchDraft(draftId: string, { primary = false } = {}): Promise<ComposeDraft> {
+	const init = primary ? { headers: { [D1_PRIMARY_READ_HEADER]: "1" } } : undefined;
+	const res = await authFetch(`/api/drafts/${draftId}`, init);
 	const json = (await res.json()) as DraftResponse;
 
 	if (!res.ok || !json.draft) {

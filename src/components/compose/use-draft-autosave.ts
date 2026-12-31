@@ -120,8 +120,13 @@ export function useDraftAutosave(
 			/** The id of a draft just created, before its files are stored. */
 			createdId: null as string | null,
 			gone: false,
-			/** From Send on the message is looked after there (use-sending-message.ts), until the composer has it back. */
-			handedOver: false,
+			/**
+			 * From Send on the message is looked after there (use-sending-message.ts), until the composer has it back. Told
+			 * what the composer shows when that goes: something else, when the person went on writing.
+			 */
+			handedOver: null as ((shown: ComposeDraftSnapshot | null) => void) | null,
+			/** The request with the message has left, so the composer is emptied. */
+			left: false,
 			/** The version from somewhere else that the draft holds, until the person has chosen between the two. */
 			changed: null as string | null,
 			/** The key of the kept message this composer took over and has yet to show. */
@@ -235,7 +240,7 @@ export function useDraftAutosave(
 		latest.current = snapshot;
 		pausedNow.current = paused;
 		// Sent, and emptied: what is typed from now is another message.
-		if (!snapshot) known.handedOver = false;
+		if (!snapshot && known.left) known.handedOver = null;
 		if (snapshot && ready && opened.current && !opened.current.payload)
 			opened.current.payload = JSON.stringify(snapshot.payload);
 		// The composer shows the message it took over, so that is this composer's to keep now.
@@ -322,6 +327,11 @@ export function useDraftAutosave(
 	useEffect(() => {
 		return () => {
 			if (hasLeftAccount(account)) return void flush();
+			// The send wants no save any more: its draft goes with it.
+			if (known.handedOver) {
+				pendingSave.current = null;
+				return known.handedOver(latest.current);
+			}
 			// Closed or not, a switch right after still waits for it.
 			const forget = saveBeforeSwitch(saveAll);
 			const describe = describer();
@@ -420,14 +430,22 @@ export function useDraftAutosave(
 			else await followed.stored(files);
 			return draftId;
 		},
-		/** From Send on: a composer that closes now neither saves nor keeps the message, which the send looks after. */
-		handOver() {
-			known.handedOver = true;
+		/**
+		 * From Send on: a composer that closes now neither saves nor keeps the message, which the send looks after. It
+		 * hands `take` what it shows by then.
+		 */
+		handOver(take: (shown: ComposeDraftSnapshot | null) => void) {
+			Object.assign(known, { handedOver: take, left: false });
 			check();
+		},
+		/** The request leaves and the composer is emptied: what it shows by now goes to the send as well. */
+		requestLeaves() {
+			known.handedOver?.(latest.current);
+			known.left = true;
 		},
 		/** The composer keeps its message after all, and the draft holds what was handed over. */
 		handBack() {
-			known.handedOver = false;
+			known.handedOver = null;
 			check();
 		},
 		/** The draft took `files` outside a save. */
@@ -489,7 +507,7 @@ export function useDraftAutosave(
 		/** The message is the composer's again after `cancelPendingSave`, with nothing sent or deleted. */
 		takeUp() {
 			givenUp.current = null;
-			known.handedOver = false;
+			known.handedOver = null;
 			check();
 		},
 		cancelPendingSave,

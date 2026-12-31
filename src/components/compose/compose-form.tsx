@@ -56,7 +56,7 @@ import {
 } from "./rich-text-utils";
 import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
-import { buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
+import { backInComposer, buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
 import { useDraftAutosave, type UnsavedDraft } from "./use-draft-autosave";
 import { useDraftLoad } from "./use-draft-load";
 import { useTextOnlyQuote } from "./use-text-only-quote";
@@ -304,6 +304,7 @@ export function ComposeForm({
 		setUnsaved,
 		draftId: draftSaves.draftId ?? draftId,
 		storedAttachments,
+		lost: closedMessage?.lost,
 		autosave,
 		formRef,
 		showDraft(draft) {
@@ -422,7 +423,7 @@ export function ComposeForm({
 		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
 		// From here until the answer the message is kept there: no wait below may end with it nowhere.
 		const message = beginSending(draftSnapshot, autosave.describer(), draftSaves.draftId ?? draftId);
-		autosave.handOver();
+		autosave.handOver(message.goneOn);
 		setLoading(true);
 		// A file being removed is gone before the send, or it would still go out. A failed removal has said so.
 		const strip = await removals.settle();
@@ -477,6 +478,7 @@ export function ComposeForm({
 		setSending({ scheduled: !!scheduledAt });
 		setSentInline(mode !== "page");
 		sentDraftIdRef.current = currentDraftId;
+		autosave.requestLeaves();
 		resetComposer();
 		outgoing?.leaves(currentDraftId);
 
@@ -490,8 +492,8 @@ export function ComposeForm({
 			const files = message.storedFiles(left.draftId);
 			// Out of sight meanwhile: its notice says it, and gives the message back.
 			if (!message.refused(reason, left.draftId)) return hold?.done(false);
-			restoreComposer(snapshot, left.draftId, left.kept);
-			setAttachments(withoutAttachmentIds(sent.attachments, storedUploads));
+			restoreComposer(backInComposer(snapshot, message.later()), left.draftId, left.kept);
+			setAttachments(withoutAttachmentIds(message.later()?.attachments ?? sent.attachments, storedUploads));
 			// The draft is not there any more, which the notice in the composer is about.
 			if (status === 404 && left.draftId) sayGone({ setUnsaved });
 			void loadStoredAttachments(left.draftId, files, data.missing);
@@ -548,7 +550,7 @@ export function ComposeForm({
 				missing: (ids) => loadStoredAttachments(draftId, storedAttachments, ids),
 			});
 			if (!message.attended()) hotToast(t("The message was not sent. It is saved in Drafts."));
-			message.over();
+			message.over(draftId);
 			setAgentReview(review);
 		} catch (cause) {
 			const reason = cause instanceof Error ? cause.message : t("Could not review draft");
@@ -688,7 +690,7 @@ export function ComposeForm({
 				// Already gone (deleted in another tab, or sent) is what the user asked for.
 				deleted = res.ok || res.status === 404;
 			} catch {
-				deleted = false;
+				// Not deleted, as far as is known.
 			}
 			if (!deleted) {
 				// The message stays, so its words are saved, or said to be unsaved, like any other's.
@@ -743,9 +745,8 @@ export function ComposeForm({
 	}
 
 	function addAttachments(files: FileList | File[] | null) {
-		if (!files) return;
+		if (!files?.length) return;
 		const nextFiles = Array.from(files);
-		if (nextFiles.length === 0) return;
 		const refused = refusedAttachments(
 			attachmentPolicy,
 			[...storedAttachments.map((item) => item.size), ...attachments.map((attachment) => attachment.file.size)],

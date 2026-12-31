@@ -32,6 +32,8 @@ await build({
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
 			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
+			`export { backInComposer } from "./src/components/compose/draft-snapshot-utils.ts";`,
+			`export { requestAgentReview } from "./src/components/compose/agent-review-request.ts";`,
 		].join("\n"),
 		resolveDir: root,
 		sourcefile: "closed-composer-order-entry.js",
@@ -91,15 +93,16 @@ function server(t) {
 				await settle();
 			});
 		},
-		composer() {
-			const composer = composerOn(this);
+		/** `lost`: the files the message it is opened with had, and that are gone. */
+		composer(lost) {
+			const composer = composerOn(this, lost);
 			composers.push(composer);
 			return composer;
 		},
 	};
 }
 
-function composerOn({ tick }) {
+function composerOn({ tick }, lost) {
 	const reactRoot = createRoot(document.createElement("div"));
 	const state = { unsaved: null, files: [], storedFiles: [] };
 	const apply = (current, next) => (typeof next === "function" ? next(current) : next);
@@ -130,7 +133,7 @@ function composerOn({ tick }) {
 		const [back, setBack] = useState(null);
 		const files = back?.given === given ? back.files : given;
 		const snapshot = useMemo(
-			() => (subject === null ? null : { payload: { subject }, attachments: files, storeAttachments: true }),
+			() => (subject === null ? null : { payload: { subject, html: "" }, attachments: files, storeAttachments: true }),
 			[subject, files],
 		);
 		autosave = kite.useDraftAutosave(snapshot, setters, { ready, describe });
@@ -141,6 +144,7 @@ function composerOn({ tick }) {
 			setUnsaved: setters.setUnsaved,
 			draftId: autosave.draftSaves.draftId,
 			storedAttachments: state.storedFiles,
+			lost,
 			autosave,
 			showDraft(draft) {
 				state.files = [];
@@ -199,7 +203,7 @@ function composerOn({ tick }) {
 		async clickSend() {
 			const snapshot = { payload: { subject: shown, html: "" }, attachments: state.files, storeAttachments: true };
 			const message = beginSending(snapshot, autosave.describer(), autosave.draftSaves.draftId);
-			autosave.handOver();
+			autosave.handOver(message.goneOn);
 			const { files } = state;
 			await act(async () => {
 				message.request = (async () => {
@@ -207,6 +211,8 @@ function composerOn({ tick }) {
 					autosave.cancelPendingSave();
 					await autosave.settleForSend();
 					const id = autosave.draftSaves.draftId ?? earlier;
+					autosave.requestLeaves();
+					autosave.cancelPendingSave();
 					autosave.draftSaves.reset(null);
 					message.left = { id, files: files.filter((file) => !autosave.storedUploads.has(file.id)) };
 					return id;
@@ -1002,4 +1008,198 @@ test("a file stored for a review that fails after closing is not stored again, a
 	await b.open("draft_1");
 	assert.deepEqual([b.state.files, b.state.storedFiles], [[], [row]]);
 	assert.equal(b.autosave().originalOf(row.id), file.file, "for a new draft, when this one is gone");
+});
+
+/* What is typed after the click on Send is not in the message that goes out. */
+const LATER = "LAST, and more";
+const all = () =>
+	kite.closedMessages().map(({ draft, draftId, sending, refusal, later }) => ({
+		words: draft.subject,
+		draftId,
+		state: sending ?? (refusal === undefined ? (later ? "later" : "unsaved") : refusal),
+	}));
+
+for (const [save, status] of [
+	["works", 200],
+	["fails", 503],
+	["hangs", null],
+])
+	for (const saved of [false, true])
+		for (const closes of ["before the request", "after the request", "never"])
+			for (const [answer, end, expected] of [
+				["accepted", (m) => m.over(), { words: LATER, draftId: null, state: "later" }],
+				["refused", (m) => m.refused("Sending is off", "draft_1"), { state: "Sending is off" }],
+				["not known", (m) => m.refused(null, "draft_1"), { state: null }],
+			]) {
+				const name = `the save ${save}, ${saved ? "its own save asked for" : "at once"}, closed ${closes}, ${answer}`;
+				test(`words typed after Send are kept, once: ${name}`, async (t) => {
+					const { s, a, message } = await sentWhileTheSaveHangs(t);
+					if (saved) await a.type(LATER);
+					else await a.show(LATER);
+					if (closes === "before the request") {
+						await a.close();
+						assert.deepEqual(all(), [{ words: "LAST", draftId: "draft_1", state: "alone" }]);
+						assert.equal(kite.closedMessageFor("draft_1"), null, "nothing that could be sent again is offered");
+					}
+					for (let index = 0; status && index < s.requests.length; index += 1)
+						if (!s.requests[index].answered) await s.answer(s.requests[index], status);
+					await s.tick(2_000);
+					await turn();
+					assert.ok(message.left, "the request left");
+					if (closes === "after the request") await a.close();
+					else if (closes === "never") await a.show(null);
+					assert.equal(leavingAsks(), true);
+					const asked = s.requests.length;
+					let back;
+					await act(async () => (back = end(message)));
+					if (closes === "never" && answer !== "accepted") {
+						assert.equal(back, true);
+						assert.equal(message.later().payload.subject, LATER, "the composer gets these words back");
+						assert.deepEqual(all(), []);
+						return;
+					}
+					assert.deepEqual(all(), [{ words: LATER, draftId: "draft_1", ...expected }]);
+					assert.equal(leavingAsks(), true);
+					assert.equal(s.requests.length, asked, "nothing more goes to the draft that was sent");
+				});
+			}
+
+test("a message sent as it was at the click leaves nothing behind, also with a file less by then", async (t) => {
+	const s = server(t);
+	for (const files of [[], [{ id: "a", file: new File(["a"], "a.txt") }]]) {
+		const a = s.composer();
+		await a.show("LAST", { files });
+		const message = await a.clickSend();
+		await a.show("LAST", { files: [] });
+		await a.close();
+		await s.tick(2_000);
+		await act(async () => message.over());
+		assert.deepEqual(all(), []);
+	}
+});
+
+test("the pictures of a file removed during the send are not taken for something written after it", async (t) => {
+	server(t);
+	const withPicture = { payload: { subject: "S", html: '<p>Hi<img src="cid:a"></p>' }, attachments: [] };
+	const withoutIt = { payload: { subject: "S", html: "<p>Hi</p>" }, attachments: [] };
+	const reactRoot = createRoot(document.createElement("div"));
+	t.after(() => act(async () => reactRoot.unmount()));
+	let sending;
+	const Form = () => ((sending = kite.useSendingMessage()), null);
+	await act(async () => reactRoot.render(createElement(Form)));
+	const describe = (snapshot, id) =>
+		kite.closedMessageOf(snapshot, id, { account: null, attachments: [], agent: null });
+	const message = sending.beginSending(withPicture, describe, "draft_1");
+	message.goneOn(withoutIt);
+	message.strip((html) => html.replace(/<img[^>]*>/, ""));
+	assert.equal(message.later(), null);
+	await act(async () => message.over());
+	assert.deepEqual(all(), []);
+});
+
+test("emptied after Send and written anew before the request leaves, the new words are kept and not saved to that draft", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	await a.show(null);
+	await a.show("Something else");
+	await a.close();
+	await s.tick(2_000);
+	await act(async () => message.over());
+	assert.deepEqual(all(), [{ words: "Something else", draftId: null, state: "later" }]);
+	assert.equal(s.requests.length, 1);
+});
+
+test("opened again, the later words get a draft of their own, with the files this tab has, and name the others", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	const file = new File(["Agenda"], "agenda.txt", { type: "text/plain" });
+	a.autosave().filesStored([{ id: "local", file }], [{ id: "mine", filename: "agenda.txt", size: 6 }]);
+	a.state.storedFiles = [{ id: "forwarded", filename: "report.pdf", size: 9 }];
+	await a.show(LATER);
+	const extra = { id: "extra", file: new File(["b"], "b.txt") };
+	await a.show(LATER, { files: [extra] });
+	await a.close();
+	await s.tick(2_000);
+	await act(async () => message.over());
+	const [kept] = kite.closedMessages();
+	assert.deepEqual(
+		kept.files.map((item) => item.file.name),
+		["agenda.txt", "b.txt"],
+	);
+	assert.deepEqual(kept.draft.attachments, []);
+	const b = s.composer(kept.lost);
+	assert.equal(await b.open(null, kept), LATER);
+	assert.match((await b.says())[0].message, /no longer exist.*: report\.pdf$/);
+	await s.tick(900);
+	assert.equal(s.asked().at(-1), `POST  ${LATER}`);
+	assert.deepEqual(kite.closedMessages(), []);
+});
+
+test("closed while its review was asked for, what was written on stays with the draft, which is not sent", async (t) => {
+	const { a, message } = await sentWhileTheSaveHangs(t);
+	await a.show(LATER);
+	await a.close();
+	await act(async () => message.over("draft_1"));
+	assert.deepEqual(all(), [{ words: LATER, draftId: "draft_1", state: "unsaved" }]);
+});
+
+test("a composer that has a refused message back shows what was written on, and otherwise what was sent", () => {
+	const sent = { to: ["a@example.com"], cc: [], bcc: [], showCc: false, showBcc: true, threading: null };
+	Object.assign(sent, { subject: "S", html: "<p>One</p>", quotedHtml: null });
+	assert.equal(kite.backInComposer(sent, null), sent);
+	const payload = {
+		to: "a@example.com, b@example.com",
+		cc: "c@example.com",
+		bcc: "",
+		subject: "S2",
+		html: "<p>Two</p>",
+	};
+	const back = kite.backInComposer(sent, { payload, attachments: [] });
+	assert.deepEqual(back, {
+		...sent,
+		to: ["a@example.com", "b@example.com"],
+		cc: ["c@example.com"],
+		showCc: true,
+		subject: "S2",
+		html: "<p>Two</p>",
+	});
+});
+
+/** Asks for the review of `draft_review`: the save is answered with `saved`, the read after it with `read`. */
+async function reviewed(t, saved, read) {
+	const s = server(t);
+	const said = [];
+	const steps = {
+		autosave: { filesStored() {}, setOtherVersion: (version) => said.push(version), handBack: () => said.push("back") },
+		stored() {},
+		saved() {},
+		missing: async () => {},
+	};
+	kite.draftSeen("draft_review", undefined);
+	t.after(() => kite.draftSeen("draft_review", undefined));
+	const payload = { subject: "Reviewed", from: "", to: "", cc: "", bcc: "", text: "", html: "" };
+	const review = kite.requestAgentReview("draft_review", payload, [], null, steps).then(
+		() => "opened",
+		(error) => error.message,
+	);
+	await turn();
+	await s.answer(s.requests[0], 200, { draft: { id: "draft_review", version: saved } });
+	assert.equal(s.requests[1].headers.get("x-kite-read-primary"), "1");
+	await s.answer(s.requests[1], 200, { draft: { id: "draft_review", version: read, agent: { revision: 2 } } });
+	if (s.requests[2]) await s.answer(s.requests[2], 200, { approvalId: "p", snapshot: {} });
+	return { s, said, review: await review };
+}
+
+test("another tab wrote between the save and the review: the two versions are asked about, and no review is made", async (t) => {
+	const { s, said, review } = await reviewed(t, "aaaaaaaaaaaaaaaa", OTHER);
+	assert.equal(review, "This draft was changed somewhere else");
+	assert.deepEqual(said, [OTHER]);
+	assert.equal(s.requests.length, 2, "no approval is asked for");
+	await act(async () => void kite.deleteKnownDraft("draft_review"));
+	assert.ok(!s.requests.at(-1).url.includes(OTHER), "it does not count as seen");
+});
+
+test("nobody wrote in between: the review opens", async (t) => {
+	const { s, said, review } = await reviewed(t, "aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa");
+	assert.equal(review, "opened");
+	assert.deepEqual(said, ["back"]);
+	assert.equal(s.requests[2].url, "/api/agent/approvals");
 });

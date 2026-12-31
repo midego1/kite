@@ -4,7 +4,7 @@ import { authFetch } from "@/lib/auth/client";
 import { t } from "@/lib/i18n/translator";
 import { draftAsked, draftSeen } from "./draft-versions";
 import { responseError } from "./response-error-utils";
-import type { ComposeAttachment, ComposeDraftPayload, ComposeStoredAttachment } from "./types";
+import type { ComposeAttachment, ComposeDraftPayload, ComposeStoredAttachment, DraftResponse } from "./types";
 import type { useDraftAutosave } from "./use-draft-autosave";
 import { fetchDraft } from "./utils";
 
@@ -56,8 +56,14 @@ export async function requestAgentReview(
 		if (refused.code === "DRAFT_CHANGED" && refused.version) steps.autosave.setOtherVersion(refused.version);
 	}
 	if (!updated.ok) throw new Error(await responseError(updated, "Could not save the draft for review"));
-	const current = await fetchDraft(draftId);
+	const saved = (await updated.json()) as DraftResponse;
+	const current = await fetchDraft(draftId, { primary: true });
 	if (!current.agent) throw new Error("AI draft metadata is missing");
+	// Another tab wrote between the save and this read: nobody here has seen that, so it is not what is reviewed.
+	if (current.version && current.version !== saved.draft?.version) {
+		steps.autosave.setOtherVersion(current.version);
+		throw new Error(t("This draft was changed somewhere else"));
+	}
 	draftSeen(draftId, current.version);
 	steps.saved(current.agent.revision);
 	const response = await authFetch("/api/agent/approvals", {

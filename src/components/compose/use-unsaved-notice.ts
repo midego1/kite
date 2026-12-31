@@ -18,6 +18,8 @@ type Composer = {
 	setUnsaved: Dispatch<SetStateAction<UnsavedDraft | null>>;
 	draftId: string | null;
 	storedAttachments: ComposeStoredAttachment[];
+	/** The names of files that the message it was opened with had, and that are gone. */
+	lost?: string[];
 	autosave: ReturnType<typeof useDraftAutosave>;
 	/** Shows the draft's version in place of what the composer holds. */
 	showDraft: (draft: ComposeDraft) => void;
@@ -34,7 +36,7 @@ type Composer = {
  */
 export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 	const { unsaved, setUnsaved, draftId, autosave } = composer;
-	const [lost, setLost] = useState<string[]>([]);
+	const [lost, setLost] = useState<string[]>(composer.lost ?? []);
 	/** Rises when the composer has gone on without its draft, which is saved once it shows that. */
 	const [startedOver, setStartedOver] = useState(0);
 	const latest = useRef(composer);

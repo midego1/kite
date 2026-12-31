@@ -55,6 +55,10 @@ export type ClosedMessage = {
 	 * that it may have been sent all the same.
 	 */
 	refusal?: string | null;
+	/** What was written on after Send, when the message itself was sent: a message of its own, on no draft. */
+	later?: boolean;
+	/** The names of files that went with the sent message and that this tab does not have. */
+	lost?: string[];
 	/** `DraftUploads.originals`, where no closing save brings them. */
 	originals?: ReadonlyMap<string, File>;
 	closing?: ClosingSave;

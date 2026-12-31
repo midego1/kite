@@ -868,3 +868,20 @@ test("a file removed here stays removed when an earlier composer's save is answe
 	await s.answer(late);
 	assert.deepEqual(b.state.storedFiles, []);
 });
+
+test("a save cut off by a reload is still this tab's own when it lands after it", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	kite.draftSeen("draft_1", undefined);
+	kite.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
+	await a.open("draft_1");
+	await a.show("As stored");
+	await a.type("On its way");
+	// A page that loads again reads what this one left.
+	const reloaded = await import(`${pathToFileURL(join(outDir, "entry.mjs")).href}?reloaded`);
+	reloaded.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
+	const path = reloaded.deleteSentDraftPath("draft_1");
+	assert.ok(path.includes(kite.draftVersion({ subject: "On its way" })));
+	assert.ok(path.includes("aaaaaaaaaaaaaaaa"));
+	kite.draftSeen("draft_1", undefined);
+});

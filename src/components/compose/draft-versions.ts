@@ -15,10 +15,41 @@ type Known = {
 	/** Saves from here that were not answered, or failed, by number: the draft may hold any of them. */
 	asked: Map<string, number>;
 };
-const drafts = new Map<string, Known>();
-let saves = 0;
+/** In this tab's session storage: a save cut off by a reload may still land after it, and is no other writer either. */
+const KEPT_KEY = "kite-draft-versions";
+/** The drafts written last; no more are kept across a reload. */
+const MOST_DRAFTS = 10;
+type KeptKnown = Omit<Known, "asked"> & { asked: [string, number][] };
+const drafts = readKept();
+let saves = Math.max(0, ...[...drafts.values()].flatMap(({ savedBy, asked }) => [savedBy, ...asked.values()]));
 /** More unanswered saves than this say nothing new, and the request stays small. */
 const MOST_ASKED = 30;
+
+function readKept(): Map<string, Known> {
+	try {
+		const kept = JSON.parse(window.sessionStorage.getItem(KEPT_KEY) ?? "[]") as [string, KeptKnown][];
+		return new Map(kept.map(([id, known]) => [id, { ...known, asked: new Map(known.asked) }]));
+	} catch {
+		// On the server, or a browser that keeps nothing.
+		return new Map();
+	}
+}
+
+function keep() {
+	try {
+		const kept = [...drafts].slice(-MOST_DRAFTS).map(([id, known]) => [id, { ...known, asked: [...known.asked] }]);
+		window.sessionStorage.setItem(KEPT_KEY, JSON.stringify(kept));
+	} catch {
+		// Without it only a save cut off by a reload is not known again.
+	}
+}
+
+function set(draftId: string, known: Known | null) {
+	// Last again, so the drafts written last are the ones kept.
+	drafts.delete(draftId);
+	if (known) drafts.set(draftId, known);
+	keep();
+}
 
 const versionOf = (payload: ComposeDraftPayload) =>
 	draftVersion({
@@ -33,12 +64,12 @@ const versionOf = (payload: ComposeDraftPayload) =>
 
 /** A composer shows the draft as the server gave it, or goes over that version on purpose. */
 export function draftSeen(draftId: string, version: string | undefined) {
-	if (!version) return void drafts.delete(draftId);
+	if (!version) return set(draftId, null);
 	const known = drafts.get(draftId);
 	const asked = new Map(known?.asked);
 	// A save answered while the draft was being read: what was read may be from before it.
 	if (known?.savedBy) asked.set(known.version, known.savedBy);
-	drafts.set(draftId, { version, savedBy: 0, asked });
+	set(draftId, { version, savedBy: 0, asked });
 }
 
 /** The versions the draft may hold without anybody else having written it; undefined when that is not known. */
@@ -57,6 +88,7 @@ export function draftAsked(draftId: string | null, payload: ComposeDraftPayload)
 		asked.delete(version);
 		asked.set(version, number);
 		if (asked.size > MOST_ASKED) asked.delete(asked.keys().next().value as string);
+		keep();
 	}
 	return {
 		expected,
@@ -75,7 +107,7 @@ function saved(draftId: string, version: string, number: number) {
 	const known = drafts.get(draftId);
 	if (known && known.savedBy > number) return;
 	const later = [...(known?.asked ?? [])].filter(([, asked]) => asked > number);
-	drafts.set(draftId, { version, savedBy: number, asked: new Map(later) });
+	set(draftId, { version, savedBy: number, asked: new Map(later) });
 }
 
 /** The DELETE of a draft whose message was sent: a version from somewhere else, which was not sent, stays. */
@@ -84,4 +116,8 @@ export function deleteSentDraftPath(draftId: string): string {
 	return `/api/drafts/${draftId}${query.size ? `?${query}` : ""}`;
 }
 
-if (typeof window !== "undefined") window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => drafts.clear());
+if (typeof window !== "undefined")
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => {
+		drafts.clear();
+		keep();
+	});

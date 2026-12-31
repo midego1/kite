@@ -154,7 +154,8 @@ type HeldLedger = HeldCopy & { ledger: Ledger };
 
 /**
  * What an earlier try left of a file that is to be given up, by its head alone: null when there is no copy, or one that
- * does not count. It is `unchecked` unless the stores' checksums show that it is right.
+ * does not count. It is `unchecked` unless the stores' checksums show that it is right. One of another size than the
+ * original counts only when it matches its own note: the original changed since (`changed`, as in `Verdict`).
  */
 async function finishedCopy(
 	env: CloudflareEnv,
@@ -169,7 +170,8 @@ async function finishedCopy(
 	if (!copy) return null;
 	const original = await withinTime(ANSWER_WITHIN_MS, () => findObject(env, key)).catch(() => null);
 	const size = original?.head.size ?? recorded;
-	if (size !== undefined && size !== copy.size) return null;
+	const isOther = size !== undefined && size !== copy.size;
+	if (isOther) return isProvenByHead(copy, null) ? { size: copy.size, changed: !!original } : null;
 	return { size: copy.size, unchecked: !isProvenByHead(copy, original?.head ?? null) };
 }
 

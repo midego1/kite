@@ -66,6 +66,15 @@ export function isProvenByHead(copy: R2Object, original: R2Object | null): boole
 }
 
 /**
+ * The same for a file that was put back. The note its copy was made with goes before what the store tells of the copy
+ * now: when the two disagree, the copy is not what was backed up, and a file that is like it proves nothing.
+ */
+export function isPutBackByHead(file: R2Object, copy: R2Object | null): boolean {
+	const md5 = contentMd5(file);
+	return !!md5 && (md5 === statedMd5(file) || (!!copy && md5 === (statedMd5(copy) ?? contentMd5(copy))));
+}
+
+/**
  * `same`: the bytes of the original. `changed`: what the original held when it was copied, and it holds something else
  * now. `bad`: the copy is certain to be the wrong one, so it may be written over. `unknown`: anything else, also when
  * both were read and differ: without a checksum on the copy nobody can tell which of the two is right.

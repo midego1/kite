@@ -28,6 +28,7 @@ import { eraseIdleExternalCredentials } from "@/lib/external-accounts/retention"
 import { planExternalSync } from "@/lib/external-accounts/sync";
 import { drainDeleteTombstones, runEmbeddingDrainBatches } from "@/lib/semantic/indexer";
 import { runSemanticBackfillTick } from "@/lib/semantic/backfill";
+import { clearHalfWrittenFiles, findHalfWrittenFiles } from "./half-written-files";
 import { clearUnfinishedUploads } from "./unfinished-uploads";
 
 const logger = createLogger("node-scheduler");
@@ -81,6 +82,8 @@ export function startScheduler(env: CloudflareEnv) {
 			runRestoreMaintenance(env, now).catch((error) => logger.error("backup.restore_maintenance_failed", { error }));
 			// Only here: R2 clears its unfinished uploads itself.
 			clearUnfinishedUploads(env, now).catch((error) => logger.error("storage.unfinished_uploads_failed", { error }));
+			// Looks only at those the walk at night found.
+			clearHalfWrittenFiles(env, now).catch((error) => logger.error("storage.half_written_failed", { error }));
 		}
 		const day = now.toISOString().slice(0, 10);
 		if (now.getUTCHours() !== 2 || lastRunDay === day) return;
@@ -104,6 +107,8 @@ export function startScheduler(env: CloudflareEnv) {
 		sweepHeldPlaces(env).catch((error) => logger.error("inbound.places_sweep_failed", { error }));
 		// Cold storage, matching worker.ts.
 		runColdStorageSweep(env, now).catch((error) => logger.error("storage.cold_sweep_failed", { error }));
+		// Only here too. It goes through every folder of the storage, so once a day.
+		findHalfWrittenFiles(env, now).catch((error) => logger.error("storage.half_written_failed", { error }));
 	}, 60_000);
 	return () => clearInterval(timer);
 }

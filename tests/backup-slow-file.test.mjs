@@ -192,6 +192,8 @@ test("a stop ends a copy to a store that does not answer, also while it waits", 
 		const body = new ReadableStream({
 			start: (it) => waits === "for the answer" && (it.enqueue(new Uint8Array(4)), it.close()),
 		});
+		let started;
+		const waiting = new Promise((resolve) => (started = resolve));
 		const store = (bucket, id) => ({ id, bucket });
 		let ended = false;
 		const target = new lib.S3Bucket(
@@ -205,14 +207,18 @@ test("a stop ends a copy to a store that does not answer, also while it waits", 
 			},
 			{
 				fetch: async (_url, { signal }) =>
-					new Promise((_, reject) => signal.addEventListener("abort", () => ((ended = true), reject(signal.reason)))),
+					new Promise((_, reject) => {
+						signal.addEventListener("abort", () => ((ended = true), reject(signal.reason)));
+						started();
+					}),
 			},
 		);
 		const source = store({ get: async () => ({ size: 4, body }) }, "sto_a");
 		const copy = lib.withProgress({ moved: () => {}, signal: stopper.signal }, () =>
 			lib.copyObject(source, { size: 4, etag: "1" }, store(target, "sto_b"), "inbound/1.eml"),
 		);
-		setTimeout(() => stopper.abort(new Error("The file took too long")), 20);
+		await waiting;
+		stopper.abort(new Error("The file took too long"));
 		await assert.rejects(copy, /took too long/);
 		assert.ok(ended, waits);
 	}

@@ -25,20 +25,56 @@ const UPLOAD_FILE = /^(?:upload\.json|part-\d{1,5}(?:\.[\da-f-]{36}\.partial)?)$
 
 type Upload = { files: string[]; newest: number };
 
-const isGone = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+export const isGone = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/**
+ * When something on the disk is left over: `UNFINISHED_UPLOAD_MS` old by the times on the disk, and unchanged since a
+ * look at least an hour ago. The last also covers a clock that was put forward while another process on the same folder
+ * writes. `elapsed` is a clock in ms that only runs on, so not the time of day.
+ */
+export class Looks {
+	private readonly seen = new Map<string, { newest: number; since: number }>();
+
+	constructor(private readonly elapsed: () => number) {}
+
+	isOld = (newest: number, now: Date) => now.getTime() - newest >= UNFINISHED_UPLOAD_MS;
+
+	/** One look at `name`, last changed at `newest`: whether it is left over. */
+	isLeft(name: string, newest: number, now: Date): boolean {
+		if (!this.isOld(newest, now)) {
+			this.seen.delete(name);
+			return false;
+		}
+		const since = this.isSame(name, newest) ? this.seen.get(name)!.since : this.elapsed();
+		this.seen.set(name, { newest, since });
+		return this.elapsed() - since >= SAME_FOR_MS;
+	}
+
+	/** Whether it still is as it was at the last look. */
+	isSame(name: string, newest: number): boolean {
+		return this.seen.get(name)?.newest === newest;
+	}
+
+	/** Forgets all but these: whatever is seen again later is new. */
+	keepOnly(names: ReadonlySet<string>) {
+		for (const name of this.seen.keys()) if (!names.has(name)) this.seen.delete(name);
+	}
+}
 
 /** The uploads in parts that `FileBucket` has under way, each a folder in `directory`, and which of them nobody ends. */
 export class UnfinishedUploads {
 	private readonly used = new Map<string, number>();
 	/** When it was last said of an upload that it cannot be read. */
 	private readonly said = new Map<string, number>();
-	private looks = new Map<string, { newest: number; since: number }>();
+	private readonly looks: Looks;
 
-	/** `elapsed` is a clock in ms that only runs on, so not the time of day. */
+	/** `elapsed` as in `Looks`. */
 	constructor(
 		private readonly directory: string,
 		private readonly elapsed: () => number = () => performance.now(),
-	) {}
+	) {
+		this.looks = new Looks(elapsed);
+	}
 
 	/** This process works on the upload. */
 	use(uploadId: string) {
@@ -71,12 +107,10 @@ export class UnfinishedUploads {
 	}
 
 	/**
-	 * The uploads nobody goes on with: `UNFINISHED_UPLOAD_MS` old by the times on the disk, not touched by this process in
-	 * that time, and unchanged since a look at least an hour ago. The last also covers a clock that was put forward while
-	 * another process on the same folder writes.
+	 * The uploads nobody goes on with: left over as `Looks` says, and not touched by this process in that time.
 	 */
 	async abandoned(now: Date): Promise<string[]> {
-		const looks: typeof this.looks = new Map();
+		const looked = new Set<string>();
 		const found: string[] = [];
 		const folders = await this.folders();
 		for (const uploadId of this.said.keys()) if (!folders.includes(uploadId)) this.said.delete(uploadId);
@@ -86,13 +120,11 @@ export class UnfinishedUploads {
 				if (!isGone(error)) this.sayUnreadable(uploadId, error);
 				return null;
 			});
-			if (!upload || this.isUsed(uploadId) || now.getTime() - upload.newest < UNFINISHED_UPLOAD_MS) continue;
-			const before = this.looks.get(uploadId);
-			const since = before?.newest === upload.newest ? before.since : this.elapsed();
-			looks.set(uploadId, { newest: upload.newest, since });
-			if (this.elapsed() - since >= SAME_FOR_MS) found.push(uploadId);
+			if (!upload || this.isUsed(uploadId)) continue;
+			looked.add(uploadId);
+			if (this.looks.isLeft(uploadId, upload.newest, now)) found.push(uploadId);
 		}
-		this.looks = looks;
+		this.looks.keepOnly(looked);
 		return found;
 	}
 
@@ -116,7 +148,7 @@ export class UnfinishedUploads {
 	/** Removes an upload that still is as `abandoned` found it, file by file, so nothing below a link is reached. */
 	async remove(uploadId: string): Promise<boolean> {
 		const upload = await this.read(uploadId);
-		if (!upload || this.isUsed(uploadId) || this.looks.get(uploadId)?.newest !== upload.newest) return false;
+		if (!upload || this.isUsed(uploadId) || !this.looks.isSame(uploadId, upload.newest)) return false;
 		const folder = join(this.directory, uploadId);
 		// Without this file no part can be added and nothing completed.
 		for (const name of upload.files.sort((a, b) => Number(b === "upload.json") - Number(a === "upload.json")))

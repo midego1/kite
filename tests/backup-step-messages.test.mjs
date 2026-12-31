@@ -112,11 +112,11 @@ test(
 	LIMIT,
 	async (t) => {
 		const { kite, id } = await start(t);
-		// The real clock would wait 15 seconds for each question.
-		const { setTimeout: later } = globalThis;
-		t.mock.method(globalThis, "setTimeout", (run, ms, ...args) => later(run, ms === 15_000 ? 20 : ms, ...args));
-		const from = Date.now();
 		let away = true;
+		// The real clock would wait 15 seconds for each question. Once the storage is back, it has that time.
+		const { setTimeout: later } = globalThis;
+		t.mock.method(globalThis, "setTimeout", (run, ms, ...args) => later(run, away && ms === 15_000 ? 20 : ms, ...args));
+		const from = Date.now();
 		kite.on.get = async (key, options) => {
 			if (!away || !key.startsWith("inbound/")) return;
 			if (!options?.range) await kite.dies();
@@ -165,6 +165,8 @@ test("test files a restore left behind go with a nightly run, the old name too",
 	kite.wait(DAY);
 	const busy = "healthcheck/kite-backup-restore-bak_2";
 	await kite.files.put(busy, "test");
+	// Its restore is still at it.
+	kite.wait(5 * MINUTE);
 	await lib.runScheduledDatabaseBackup(kite.env, new Date());
 	assert.deepEqual((await kite.keys("healthcheck/")).sort(), [busy, other]);
 	kite.wait(2 * HOUR);

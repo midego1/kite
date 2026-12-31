@@ -154,7 +154,7 @@ export function ThreadMessageActions({
 					recipients: getReplyRecipients(message, ownAddresses, mode),
 					threading: getReplyThreading(message),
 				});
-			await openReplyWhenMade(create, openDraftComposer);
+			await openReplyWhenMade(create, (draftId, late) => openDraftComposer(draftId, undefined, late));
 		} catch (nextError) {
 			setError(nextError instanceof Error ? nextError.message : t("Could not start reply"));
 		} finally {
@@ -175,7 +175,7 @@ export function ThreadMessageActions({
 					bodyText: message.textBody,
 					bodyHtml: message.htmlBody,
 				});
-			await openReplyWhenMade(create, openDraftComposer);
+			await openReplyWhenMade(create, (draftId, late) => openDraftComposer(draftId, undefined, late));
 		} catch (nextError) {
 			setError(nextError instanceof Error ? nextError.message : t("Could not start forward"));
 		} finally {

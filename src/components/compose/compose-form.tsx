@@ -325,7 +325,7 @@ export function ComposeForm({
 		reportError: setToast,
 	});
 
-	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
+	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, formRef, {
 		sending: !!sending,
 		pendingUndo: undoOffered,
 		toast: !!toast,

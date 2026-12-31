@@ -11,6 +11,8 @@ import {
 	waitForMessage,
 	waitForStartupScreen,
 } from "./support/helpers";
+import { openPalette } from "./support/module-flows";
+import { paletteCommand } from "./support/palette-commands";
 
 // Writing mail while something else happens to it: a send that does not get away, the same draft in two tabs, a draft
 // that is deleted elsewhere and a reply that comes late. Every order of events is in tests/closed-composer-order.test.mjs.
@@ -169,6 +171,7 @@ test("a draft changed in another tab is not saved over until one of the two vers
 	// And the other way round.
 	await expect(bodyOf(first)).toBeFocused();
 	await first.keyboard.type("Once more.");
+	await expect(bodyOf(first)).toContainText(/From the second tab\.\s*Once more\./);
 	await expect.poll(stored, { timeout: 30_000 }).toContain("Once more.");
 	await add(second, " This one stays.");
 	await expect(changed(second)).toBeVisible({ timeout: 30_000 });
@@ -255,6 +258,58 @@ test("a reply that comes late does not open over a message started meanwhile, an
 	expect(await drafts(`Re: ${subject}`)).toHaveLength(0);
 	await expect.poll(async () => (await drafts("Written meanwhile")).length, { timeout: 30_000 }).toBe(1);
 	await user.api.delete(`/api/drafts/${(await drafts("Written meanwhile"))[0].id}`);
+	await context.close();
+});
+
+test("on a phone a reply that waits for a send does not open over a note that is being written", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const subject = `Lunch ${uniqueToken("wait")}`;
+	await deliverInbound(user.api, {
+		from: "Noor <noor@example.org>",
+		to: `${username}@example.com`,
+		subject,
+		text: "Shall we have lunch?",
+	});
+	const message = await waitForMessage(user.api, subject);
+	const { context, page } = await openPage(browser);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(`/inbox/${message.id}`);
+	await expect(page.getByRole("heading", { name: subject })).toBeVisible({ timeout: 60_000 });
+	await waitForStartupScreen(page);
+	let letGo = () => {};
+	const held = new Promise<void>((resolve) => (letGo = resolve));
+	await page.route("**/api/send", async (route) => {
+		await held;
+		await route.continue();
+	});
+	const composer = page.locator('[data-compose-sheet="popup"]');
+	await page.keyboard.press("r");
+	await expect(bodyOf(page)).toBeFocused({ timeout: 30_000 });
+	await page.keyboard.type("Yes, at noon.");
+	await composer.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(composer).toBeHidden();
+
+	await page.keyboard.press("r");
+	await expect(page.getByText("unless you go on with something else")).toBeVisible({ timeout: 30_000 });
+	await openPalette(page);
+	await paletteCommand(page, "Add a note").click();
+	const note = page.getByRole("region", { name: "Notes" }).getByRole("textbox", { name: "Write a note" });
+	await expect(note).toBeFocused();
+	await page.keyboard.type("Noor likes ");
+	const dropped = page.waitForResponse(
+		(response) => response.request().method() === "DELETE" && draftRoute.test(new URL(response.url()).pathname),
+	);
+	const sent = page.waitForResponse("**/api/send");
+	letGo();
+	expect((await sent).ok()).toBe(true);
+	expect((await dropped).ok()).toBe(true);
+	await expect(note).toBeFocused();
+	await page.keyboard.type("soup.");
+	await expect(note).toHaveValue("Noor likes soup.");
+	await expect(composer).toHaveCount(0);
+	await expect.poll(async () => (await drafts(`Re: ${subject}`)).length, { timeout: 30_000 }).toBe(0);
 	await context.close();
 });
 

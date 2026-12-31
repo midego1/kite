@@ -71,8 +71,8 @@ type SendResult = SentAnswer & {
 
 /**
  * Asks the server to send; `status` is 0 when no answer came, or one that cannot be read. When it was not `ok`, `reason`
- * says why the message was not sent, or is null when it may have been sent all the same: a failing server or proxy does
- * not know, unless the server says that it does (`notSent`).
+ * says why the message was not sent, or is null when it may have been sent all the same: a failing server, or a proxy
+ * that stopped waiting (408), does not know, unless the server says that it does (`notSent`).
  */
 export async function postSend(
 	body: FormData,
@@ -80,7 +80,7 @@ export async function postSend(
 	try {
 		const res = await authFetch("/api/send", { method: "POST", body });
 		const data = (await res.json()) as SendResult;
-		const known = res.status < 500 || data.notSent === true;
+		const known = (res.status < 500 && res.status !== 408) || data.notSent === true;
 		const reason = typeof data.error === "string" ? data.error : t("Send failed");
 		return { ok: res.ok, status: res.status, data, reason: known ? reason : null };
 	} catch {

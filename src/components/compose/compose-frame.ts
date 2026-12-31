@@ -75,6 +75,18 @@ export function focusText(form: HTMLFormElement | null) {
 	(form?.querySelector<HTMLElement>("[contenteditable='true']") ?? form)?.focus({ preventScroll: true });
 }
 
+/** Moves the cursor to the end of the text, before the signature, while the focus is in the composer or nowhere. */
+export function focusTextEnd(form: HTMLFormElement | null) {
+	const focused = document.activeElement;
+	const text = form?.querySelector<HTMLElement>("[contenteditable='true']");
+	if (!text || (focused !== document.body && !form?.contains(focused))) return;
+	text.focus({ preventScroll: true });
+	const end = text.querySelector("[data-kite-signature]")?.previousElementSibling ?? text;
+	const selection = document.getSelection();
+	selection?.selectAllChildren(end);
+	selection?.collapseToEnd();
+}
+
 /** An opened draft or reply starts in the body; a new message starts in the recipients field (its `autoFocus`). */
 export function useDraftBodyFocus(draftIdToLoad: string | null | undefined, loadingDraft: boolean) {
 	const formRef = useRef<HTMLFormElement>(null);

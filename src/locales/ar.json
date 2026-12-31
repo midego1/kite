@@ -978,6 +978,7 @@
 	"Close this message to start another. It is kept in Drafts.": "أغلق هذه الرسالة لبدء رسالة أخرى. ستبقى محفوظة في المسودات.",
 	"This draft is on its way. Undo the send to edit it.": "هذه المسودة في طريقها إلى الإرسال. تراجع عن الإرسال لتعديلها.",
 	"Sending first. The new message opens if the send goes through.": "يجري الإرسال أولاً. ستُفتح الرسالة الجديدة إذا نجح الإرسال.",
+	"Sending first. The new message opens if the send goes through, unless you go on with something else.": "يجري الإرسال أولاً. ستُفتح الرسالة الجديدة إذا نجح الإرسال، ما لم تنتقل إلى شيء آخر.",
 	"Snoozed until {time}": "مؤجّلة حتى {time}",
 	"Could not undo. Please try again.": "تعذّر التراجع. حاول مرة أخرى.",
 	"Read marks": "علامات القراءة",

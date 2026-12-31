@@ -122,7 +122,9 @@ export function useMessageReply({
 						recipients: getReplyRecipients(replyable, ownAddresses, mode),
 						threading: getReplyThreading(replyable),
 					});
-				await openReplyWhenMade(create, (draftId) => openDraftComposer(draftId, { inlineFor, kind: mode, source }));
+				await openReplyWhenMade(create, (draftId, late) =>
+					openDraftComposer(draftId, { inlineFor, kind: mode, source }, late),
+				);
 			} catch (replyError) {
 				setError(replyError instanceof Error ? replyError.message : t("Could not start reply"));
 			} finally {
@@ -171,7 +173,9 @@ export function useMessageReply({
 					bodyText,
 					bodyHtml,
 				});
-			await openReplyWhenMade(create, (draftId) => openDraftComposer(draftId, { inlineFor, kind: "forward", source }));
+			await openReplyWhenMade(create, (draftId, late) =>
+				openDraftComposer(draftId, { inlineFor, kind: "forward", source }, late),
+			);
 		} catch (forwardError) {
 			setError(forwardError instanceof Error ? forwardError.message : t("Could not start forward"));
 		} finally {

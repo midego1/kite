@@ -136,6 +136,7 @@ function composerOn({ tick }) {
 		autosave = kite.useDraftAutosave(snapshot, setters, { ready, describe });
 		({ beginSending } = kite.useSendingMessage());
 		notices = kite.useUnsavedNotice({
+			formRef: { current: null },
 			unsaved: state.unsaved,
 			setUnsaved: setters.setUnsaved,
 			draftId: autosave.draftSaves.draftId,

@@ -58,13 +58,14 @@ await build({
 	alias: { "@": join(root, "src") },
 	logLevel: "silent",
 });
-const { createElement: h, Fragment, act, useRef } = await import("react");
+const { createElement: h, Fragment, act, useRef, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const kite = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 const wait = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 
-function Composer() {
+function Composer({ other }) {
 	const formRef = useRef(null);
+	const [html, setHtml] = useState("Words");
 	const [notice] = kite.useUnsavedNotice({
 		formRef,
 		unsaved: { message: "Changed", again: false, reason: "changed" },
@@ -79,7 +80,7 @@ function Composer() {
 			markOpened() {},
 			saveShown: async () => {},
 		},
-		showDraft() {},
+		showDraft: () => setHtml(other),
 		listFiles() {},
 		leaveDraft() {},
 		reportError() {},
@@ -90,7 +91,7 @@ function Composer() {
 		notice.actions.map(({ label, run }) =>
 			h("button", { key: label, type: "button", onClick: () => (formRef.current.focus(), void run()) }, label),
 		),
-		h("div", { contentEditable: true, suppressContentEditableWarning: true, tabIndex: 0 }, "Words"),
+		h("div", { contentEditable: "true", tabIndex: 0, dangerouslySetInnerHTML: { __html: html } }),
 	);
 }
 
@@ -104,7 +105,9 @@ for (const choice of ["Keep mine", "Show the other one"])
 				await act(async () => reactRoot.unmount());
 				globalThis.fetch = fetchBefore;
 			});
-			await act(async () => reactRoot.render(h(Fragment, null, h(Composer), h(kite.ConfirmDialogHost))));
+			await act(async () =>
+				reactRoot.render(h(Fragment, null, h(Composer, { other: "Words" }), h(kite.ConfirmDialogHost))),
+			);
 			const button = (within, name) =>
 				[...document.querySelectorAll(`${within} button`)].find(({ textContent }) => textContent === name);
 			await act(async () => button("form", choice).click());
@@ -122,3 +125,30 @@ for (const choice of ["Keep mine", "Show the other one"])
 			assert.equal(document.querySelector('[role="alertdialog"]'), null);
 			assert.equal(document.activeElement.textContent, "Words");
 		});
+
+for (const [name, other, before] of [
+	["at the end of the text", "<div>First</div><div>Last</div>", "FirstLast"],
+	["before the signature", '<div>First</div><div>Last</div><div data-kite-signature="1">Noor</div>', "FirstLast"],
+])
+	test(`after Show the other one the cursor is ${name}`, async (t) => {
+		const fetchBefore = globalThis.fetch;
+		globalThis.fetch = async () => Response.json({ draft: { id: "draft_1", version: "b", attachments: [] } });
+		const reactRoot = createRoot(document.body.appendChild(document.createElement("div")));
+		t.after(async () => {
+			await act(async () => reactRoot.unmount());
+			globalThis.fetch = fetchBefore;
+		});
+		await act(async () => reactRoot.render(h(Fragment, null, h(Composer, { other }), h(kite.ConfirmDialogHost))));
+		for (const within of ["form", '[role="alertdialog"]']) {
+			const buttons = [...document.querySelectorAll(`${within} button`)];
+			await act(async () => buttons.find(({ textContent }) => textContent === "Show the other one").click());
+			await wait();
+		}
+		const text = document.querySelector("form [contenteditable]");
+		assert.equal(document.activeElement, text);
+		const upToCursor = document.createRange();
+		upToCursor.setStart(text, 0);
+		const { focusNode, focusOffset } = document.getSelection();
+		upToCursor.setEnd(focusNode, focusOffset);
+		assert.equal(upToCursor.toString(), before);
+	});

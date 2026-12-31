@@ -978,6 +978,7 @@
 	"Close this message to start another. It is kept in Drafts.": "Sluit dit bericht om een nieuw bericht te beginnen. Het blijft bewaard in Concepten.",
 	"This draft is on its way. Undo the send to edit it.": "Dit concept is onderweg. Maak het verzenden ongedaan om het te bewerken.",
 	"Sending first. The new message opens if the send goes through.": "Eerst wordt verzonden. Het nieuwe bericht opent als het verzenden lukt.",
+	"Sending first. The new message opens if the send goes through, unless you go on with something else.": "Eerst wordt verzonden. Het nieuwe bericht opent als het verzenden lukt, tenzij je met iets anders verdergaat.",
 	"Snoozed until {time}": "Uitgesteld tot {time}",
 	"Could not undo. Please try again.": "Ongedaan maken is niet gelukt. Probeer het opnieuw.",
 	"Read marks": "Leesmarkeringen",

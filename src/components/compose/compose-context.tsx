@@ -6,7 +6,7 @@ import { keptMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
 import { composerAsked } from "./late-reply";
 import { useSendHolds } from "./use-send-holds";
-import type { OpenRequest, SendHold } from "./use-send-holds-types";
+import type { LateReply, OpenRequest, SendHold } from "./use-send-holds-types";
 
 /** Where the open composer shows: the floating window, or docked in the reader under the message (Zero's reply). */
 export type ComposePlacement = "popup" | "inline";
@@ -25,7 +25,8 @@ type ComposeContextValue = {
 	/** With an inline placement, the open message whose reader hosts the composer. */
 	inlineFor: string | null;
 	openComposer: () => void;
-	openDraftComposer: (draftId: string, options?: InlineOptions) => void;
+	/** `late` for a reply that opens only while the person has not gone on with something else (late-reply.ts). */
+	openDraftComposer: (draftId: string, options?: InlineOptions, late?: LateReply) => void;
 	/**
 	 * Opens the floating composer with a message that was closed before its draft held it. `returnTo` takes the focus
 	 * when that composer closes.
@@ -164,11 +165,13 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 
 	/** Opens it now, or once the send under way has been answered. */
 	function ask(request: OpenRequest) {
-		composerAsked();
+		// A reply counted when it was started; whatever is asked for on purpose takes its place.
+		if (!request.late) composerAsked();
 		if (!defer(request)) show(request);
 	}
 
-	function show({ draftId: nextDraftId, options, closed, returnTo }: OpenRequest) {
+	function show({ draftId: nextDraftId, options, closed, returnTo, late }: OpenRequest) {
+		if (late && !late.mayOpen()) return;
 		// Saved or given up while it waited for a send: the draft is the message now, and a discarded one stays gone.
 		const kept = closed && keptMessage(closed.key);
 		if (kept) showClosed(kept, returnTo);
@@ -189,7 +192,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 				recall,
 				holdForSend,
 				openComposer: () => ask({ draftId: null }),
-				openDraftComposer: (nextDraftId, options) => ask({ draftId: nextDraftId, options }),
+				openDraftComposer: (nextDraftId, options, late) => ask({ draftId: nextDraftId, options, late }),
 				closedMessage,
 				openClosedMessage: (message, returnTo) => ask({ draftId: message.draftId, closed: message, returnTo }),
 				popOut: (poppedDraftId) => {

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t } from "@/lib/i18n/translator";
-import { focusText } from "./compose-frame";
+import { focusText, focusTextEnd } from "./compose-frame";
 import type { LastingNotice } from "./compose-toast";
 import { sayGone, type UnsavedDraft } from "./draft-save";
 import { draftSeen } from "./draft-versions";
@@ -44,6 +44,11 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 	useEffect(() => {
 		if (startedOver) void latest.current.autosave.saveShown();
 	}, [startedOver]);
+	/** Rises when the other version was put in the text, which lost the cursor. */
+	const [replaced, setReplaced] = useState(0);
+	useEffect(() => {
+		if (replaced) focusTextEnd(latest.current.formRef.current);
+	}, [replaced]);
 
 	const returnFocus = () => focusText(composer.formRef.current);
 	const namesOf = (files: ComposeStoredAttachment[]) => files.map((file) => file.filename);
@@ -101,6 +106,7 @@ export function useUnsavedNotice(composer: Composer): (LastingNotice | null)[] {
 		composer.showDraft(draft);
 		autosave.markOpened();
 		setUnsaved(null);
+		setReplaced((count) => count + 1);
 	}
 
 	function saveAsNew() {

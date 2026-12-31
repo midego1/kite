@@ -28,7 +28,7 @@ globalThis.ResizeObserver = class {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const FORM = `
-	import { useState } from "react";
+	import { useRef, useState } from "react";
 	import { closedMessageFor, dropClosedMessage } from "./closed-message-store";
 	import { closedMessageOf } from "./closed-message-utils";
 	import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
@@ -44,8 +44,9 @@ const FORM = `
 		const [sending, setSending] = useState(false);
 		const [undoOffered, setUndoOffered] = useState(false);
 		const [toast, setToast] = useState(null);
+		const formRef = useRef(null);
 		const { beginSending, doubt } = useSendingMessage(inline?.shown);
-		const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, {
+		const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, formRef, {
 			sending,
 			pendingUndo: undoOffered,
 			toast: !!toast,
@@ -84,7 +85,7 @@ const FORM = `
 				inline.undone("draft_2");
 			},
 		};
-		return null;
+		return <form ref={formRef} tabIndex={-1}><div contentEditable="true" /></form>;
 	}`;
 
 await build({
@@ -128,6 +129,7 @@ const kite = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 const ANSWERS = {
 	refused: () => Response.json({ error: "Sending is off" }, { status: 403 }),
 	lost: () => Promise.reject(new TypeError("Failed to fetch")),
+	"timed out": () => Response.json({ error: "Request timeout" }, { status: 408 }),
 	unreadable: () => new Response("<html>Bad gateway</html>", { status: 502 }),
 	failed: () => Response.json({ error: "Network connection lost", notSent: false }, { status: 500 }),
 	"not sent": () => Response.json({ error: "Sending is not set up", notSent: true }, { status: 500 }),
@@ -141,6 +143,7 @@ const SAID = {
 	lost: "It is not known whether “LAST” was sent. Look in Sent before you send it again.",
 };
 SAID.unreadable = SAID.lost;
+SAID["timed out"] = SAID.lost;
 SAID.failed = SAID.lost;
 
 /** The page with message `one` open and a reply docked under it, in which `LAST` was just typed. */
@@ -202,7 +205,7 @@ async function docked(t) {
 	return page;
 }
 
-for (const kind of ["refused", "lost", "unreadable", "failed", "not sent"]) {
+for (const kind of ["refused", "lost", "timed out", "unreadable", "failed", "not sent"]) {
 	for (const [where, next] of [
 		["the list", null],
 		["another message", "two"],
@@ -344,3 +347,31 @@ test("right to left, the subject and the reason each keep their own direction in
 		"“\u2068LAST\u2069” was not sent (\u2068Sending is off\u2069). Open it again to send it.",
 	]);
 });
+
+for (const kind of ["refused", "lost"]) {
+	test(`${kind} with the reply on screen: the focus is back in its text`, async (t) => {
+		const page = await docked(t);
+		await page.send();
+		assert.equal(document.activeElement, document.body);
+		await page.answer(kind);
+		assert.equal(document.activeElement.getAttribute("contenteditable"), "true");
+	});
+
+	test(`${kind} while something else is being written: the focus stays there`, async (t) => {
+		const page = await docked(t);
+		const note = document.body.appendChild(document.createElement("textarea"));
+		t.after(() => note.remove());
+		await page.send();
+		note.focus();
+		await page.answer(kind);
+		assert.equal(document.activeElement, note);
+	});
+
+	test(`${kind} with its message left: the reply out of sight takes no focus`, async (t) => {
+		const page = await docked(t);
+		await page.send();
+		await page.read("two");
+		await page.answer(kind);
+		assert.equal(document.activeElement, document.body);
+	});
+}

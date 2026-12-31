@@ -10,7 +10,8 @@ import type { OpenRequest, SendHold } from "./use-send-holds-types";
  * replace the sending one, which then closes the new composer when its answer arrives, and loses its message without
  * a word if the send failed. A composer asked for meanwhile opens only if the send is accepted, which its notice says;
  * after a failure or an early Undo the sending composer comes back instead. The draft being sent is never opened for editing: it is deleted once the send
- * is accepted, along with anything typed into it.
+ * is accepted, along with anything typed into it. A reply that waits is not wanted any more once the person goes on with
+ * something else (`late`): then, and whenever it does not open, its draft is deleted.
  */
 export function useSendHolds(open: (request: OpenRequest) => void) {
 	const state = useRef({ sending: 0, drafts: new Set<string>(), waiting: null as OpenRequest | null });
@@ -26,6 +27,13 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 		setReady(null);
 		latestOpen.current(ready);
 	}, [ready]);
+	useEffect(() => {
+		const current = state.current;
+		return () => {
+			current.waiting?.late?.drop();
+			current.waiting = null;
+		};
+	}, []);
 
 	const holdForSend = useCallback((): SendHold => {
 		const drafts: string[] = [];
@@ -47,6 +55,7 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 				const next = current.waiting;
 				current.waiting = null;
 				if (accepted && next) setReady(next);
+				else next?.late?.drop();
 			},
 		};
 	}, []);
@@ -59,11 +68,12 @@ export function useSendHolds(open: (request: OpenRequest) => void) {
 			return true;
 		}
 		if (current.sending === 0) return false;
+		current.waiting?.late?.drop();
 		current.waiting = request;
-		toast(t("Sending first. The new message opens if the send goes through."), {
-			id: "compose-waiting",
-			duration: 2500,
-		});
+		const notice = request.late
+			? t("Sending first. The new message opens if the send goes through, unless you go on with something else.")
+			: t("Sending first. The new message opens if the send goes through.");
+		toast(notice, { id: "compose-waiting", duration: request.late ? 4000 : 2500 });
 		return true;
 	}, []);
 

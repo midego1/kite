@@ -233,7 +233,7 @@ test("a reply that comes late does not open over a message started meanwhile, an
 	const own = page.locator('[data-compose-sheet="popup"]');
 	await own.getByRole("textbox", { name: "Subject" }).fill("Written meanwhile");
 	const dropped = page.waitForResponse(
-		(response) => response.request().method() === "DELETE" && draftRoute.test(response.url()),
+		(response) => response.request().method() === "DELETE" && draftRoute.test(new URL(response.url()).pathname),
 	);
 	letGo();
 	expect((await dropped).ok()).toBe(true);

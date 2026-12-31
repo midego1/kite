@@ -1,4 +1,5 @@
 import { createLogger } from "@/lib/logger.mjs";
+import { OBJECTS_LEASE_MS } from "./objects-utils";
 import type { BackupObjectsCopyMessage, BackupObjectsMessage, BackupObjectsRestoreMessage } from "./objects-types";
 
 /** How the steps of a copy or a restore get their messages, and how one step never runs out of them. */
@@ -28,6 +29,22 @@ export async function enqueueAgain(env: CloudflareEnv, message: StepMessage, del
 }
 
 /**
+ * The run counts as interrupted half an hour after its last sign of life, and the message that follows may need more of
+ * that than is left. So the row says that there was one, as long ago as a lease lasts: a later time would hold the step
+ * against this very delivery (`heldUntil`).
+ */
+async function renew(env: CloudflareEnv, { backupId, step }: StepMessage): Promise<void> {
+	const at = Math.floor((Date.now() - OBJECTS_LEASE_MS) / 1000);
+	await env.DB.prepare(
+		`UPDATE backups SET objects_updated_at = ? WHERE id = ? AND objects_updated_at < ?
+		 AND objects_status IN ('copying', 'restoring') AND json_extract(objects_cursor, '$.step') = ?`,
+	)
+		.bind(at, backupId, at, step)
+		.run()
+		.catch((error: unknown) => log.warn("backup.objects_run_not_renewed", { backupId, step, error }));
+}
+
+/**
  * For the last delivery a queue gives a message, before anything else is done: whatever stops it, the step has another
  * message. When the step is done by then, that one is dropped.
  */
@@ -38,6 +55,7 @@ export async function enqueueNext(env: CloudflareEnv, message: StepMessage): Pro
 	try {
 		await enqueue(env, { ...message, round }, FOLLOW_AFTER_SECONDS);
 		followed.add(message);
+		await renew(env, message);
 	} catch (error) {
 		// The step itself may still go well.
 		log.warn("backup.objects_step_not_followed", { backupId, kind, step, error });

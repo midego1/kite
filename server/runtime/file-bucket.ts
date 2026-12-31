@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { assertPlainObjectKey } from "../../src/lib/storage/object-key-utils";
 import { entrySortKey, listLimit, listStart, mayHoldKeys } from "./file-bucket-utils";
+import { HalfWrittenFiles } from "./half-written-files";
 import { UnfinishedUploads } from "./unfinished-uploads";
 
 /**
@@ -117,10 +118,13 @@ export class FileBucket {
 	private readonly root: string;
 	/** Read by `clearUnfinishedUploads`. */
 	readonly unfinished: UnfinishedUploads;
+	/** Read by `findHalfWrittenFiles` and `clearHalfWrittenFiles`. */
+	readonly halfWritten: HalfWrittenFiles;
 
 	constructor(root: string, elapsed?: () => number) {
 		this.root = resolve(root);
 		this.unfinished = new UnfinishedUploads(join(this.root, MULTIPART_DIRECTORY), elapsed);
+		this.halfWritten = new HalfWrittenFiles(this.root, MULTIPART_DIRECTORY, elapsed);
 	}
 
 	private pathFor(key: string) {
@@ -168,7 +172,7 @@ export class FileBucket {
 	async put(key: string, value: BucketValue | null, options?: PutOptions) {
 		const path = this.pathFor(key);
 		await mkdir(dirname(path), { recursive: true });
-		const temporary = `${path}.${randomUUID()}.partial`;
+		const temporary = this.halfWritten.begin(path);
 		try {
 			const hash = createHash("md5");
 			const hashed = async function* (source: AsyncIterable<Uint8Array>) {
@@ -195,6 +199,8 @@ export class FileBucket {
 		} catch (error) {
 			await rm(temporary, { force: true });
 			throw error;
+		} finally {
+			this.halfWritten.end(temporary);
 		}
 	}
 
@@ -331,7 +337,7 @@ export class FileBucket {
 				}
 				const path = this.pathFor(key);
 				await mkdir(dirname(path), { recursive: true });
-				const temporary = `${path}.${randomUUID()}.partial`;
+				const temporary = this.halfWritten.begin(path);
 				const out = createWriteStream(temporary);
 				try {
 					for (const part of ordered) await pipeline(createReadStream(partPath(part.partNumber)), out, { end: false });
@@ -342,6 +348,8 @@ export class FileBucket {
 					out.destroy();
 					await rm(temporary, { force: true });
 					throw error;
+				} finally {
+					this.halfWritten.end(temporary);
 				}
 				const { size } = await stat(path);
 				const object = await this.writeMeta(key, path, { httpMetadata: upload.httpMetadata, size });

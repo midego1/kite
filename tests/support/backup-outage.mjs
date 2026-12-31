@@ -32,6 +32,7 @@ await build({
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export { InProcessQueue } from "./server/runtime/queue.ts";
 			export { startScheduler } from "./server/runtime/scheduler.ts";
+			export { clearHalfWrittenFiles, findHalfWrittenFiles } from "./server/runtime/half-written-files.ts";
 			export { clearUnfinishedUploads, UnfinishedUploads } from "./server/runtime/unfinished-uploads.ts";
 			export { whenAlone } from "./server/runtime/data-lock.ts";
 			export { resumeInterruptedBackups } from "./server/runtime/interrupted-backups.ts";

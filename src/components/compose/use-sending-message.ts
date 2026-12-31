@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n/translator";
 import { dropClosedMessage, keepClosedMessage, updateClosedMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
-import { holdsMore, onNoDraft } from "./closed-message-utils";
+import { addsToRead, holdsMore, onNoDraft } from "./closed-message-utils";
 import type { LastingNotice } from "./compose-toast";
 import type { ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import type { StripPictures } from "./use-pending-removals";
@@ -74,10 +74,12 @@ export function useSendingMessage(shown = true) {
 			...held,
 			payload: { ...held.payload, html: strip(held.payload.html) },
 		});
-		// Asked when it is needed: the pictures of a removed file are no difference.
-		const later = () => {
+		// Asked when it is needed: the pictures of a removed file are no difference, nor is a file its draft has by then.
+		const later = (differs = holdsMore) => {
 			const now = shown && stripped(shown);
-			return now && snapshot && holdsMore(now, stripped(snapshot)) ? now : null;
+			if (!now || !snapshot || !describeAs) return null;
+			const { files } = describeAs(now, null);
+			return differs({ ...now, attachments: files }, stripped(snapshot)) ? now : null;
 		};
 		const describe = (id: string | null) =>
 			snapshot && describeAs ? describeAs(later() ?? stripped(snapshot), id) : null;
@@ -89,7 +91,8 @@ export function useSendingMessage(shown = true) {
 		}
 		const over = (id: string | null = null) => {
 			state.keys.delete(key);
-			const more = later() && describe(id);
+			// Its draft holds what was there at the click; without one, only what can be read is worth a notice.
+			const more = later(id ? holdsMore : addsToRead) && describe(id);
 			if (!more) return dropClosedMessage(key);
 			const own = id ? more : { ...onNoDraft(more), later: true };
 			updateClosedMessage(key, { ...own, sending: undefined, saving: false });
@@ -99,7 +102,7 @@ export function useSendingMessage(shown = true) {
 			strip: (removed) => (strip = removed),
 			storedFiles: (id) => describe(id)?.draft.attachments ?? [],
 			goneOn: (now) => void (shown = now),
-			later,
+			later: () => later(),
 			over,
 			refused(reason, currentDraftId) {
 				if (state.attended) {

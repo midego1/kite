@@ -82,6 +82,8 @@ async function mountHolds(t, component) {
 	await act(async () => reactRoot.render(component ?? createElement(Probe)));
 	t.after(async () => {
 		await act(async () => reactRoot.unmount());
+		// A test that signed in does so for itself only.
+		kite.settleTabAccount(null);
 		dom.window.close();
 		for (const [key, descriptor] of previous) {
 			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -393,11 +395,14 @@ test("with another account in the tab the waiting reply does not open, and nothi
 	assert.deepEqual([page.shown(), page.requests], [null, []]);
 });
 
-test("a page that goes while a reply waits leaves no draft, and none of it is asked as somebody else", async (t) => {
+test("a page that goes while a reply waits leaves no draft", async (t) => {
 	const page = await replyDuringSend(t);
 	await page.reply()("reply_1");
 	await page.leave();
 	assert.deepEqual(page.requests, [GONE]);
+});
+
+test("a page that goes after its account did asks nothing as somebody else for the reply that waits", async (t) => {
 	const switched = await replyDuringSend(t);
 	await switched.reply()("reply_2");
 	signIn("another_user");

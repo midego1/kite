@@ -1,5 +1,6 @@
 import { withoutFilePictures } from "@/lib/email/draft-version";
 import type { ClosedMessage } from "./closed-message-types";
+import { headerToRecipients } from "./recipient-utils";
 import type { ComposeAttachment, ComposeDraft, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 
 /** What a closed composer held, as `ClosedMessage`; `snapshot` is what its next save would have written. */
@@ -51,17 +52,51 @@ export function closedMessageOf(
 	};
 }
 
-/**
- * Whether the composer came to hold something that was not in what was sent: other words, a picture or a file more.
- * A file less is no loss, nor are its pictures, and one that was stored meanwhile is only listed elsewhere.
- */
-export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
-	const words = ({ payload: { to, cc, bcc, subject, html } }: ComposeDraftSnapshot) =>
-		JSON.stringify([to, cc, bcc, subject, withoutFilePictures(html)]);
+const words = ({ payload: { to, cc, bcc, subject, html } }: ComposeDraftSnapshot) =>
+	JSON.stringify([to, cc, bcc, subject, withoutFilePictures(html)]);
+
+/** Whether `shown` has a file, or a picture of one, that is not in what was sent. */
+function hasMoreFiles(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
 	const pictures = ({ payload }: ComposeDraftSnapshot): string[] => payload.html.match(/\bcid:[^"'\s>]+/gi) ?? [];
 	const before = pictures(sent);
-	if (pictures(shown).some((picture) => !before.includes(picture))) return true;
-	return words(shown) !== words(sent) || shown.attachments.some(({ id }) => !sent.attachments.some((f) => f.id === id));
+	return (
+		pictures(shown).some((picture) => !before.includes(picture)) ||
+		shown.attachments.some(({ id }) => !sent.attachments.some((file) => file.id === id))
+	);
+}
+
+/**
+ * Whether the composer came to hold something else than what was sent: other words, a picture or a file more. A file
+ * less is no loss, nor are its pictures. `shown` names only the files its draft has not taken: those are in the mail.
+ */
+export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
+	return hasMoreFiles(shown, sent) || words(shown) !== words(sent);
+}
+
+/** Whether `after` is `before`, or that with one piece taken out; spaces and empty lines count for nothing. */
+function onlyLess(after: string, before: string): boolean {
+	const [short, long] = [after, before].map((text) => text.replace(/\s|&nbsp;|<\/?(?:p|div|br)>/gi, ""));
+	let start = 0;
+	while (start < short.length && short[start] === long[start]) start += 1;
+	return long.length >= short.length && long.endsWith(short.slice(start));
+}
+
+/**
+ * Whether what `holdsMore` found has anything to read that was not sent, and not just a space more or words less. In
+ * doubt it has: a notice too many is better than words lost.
+ */
+export function addsToRead(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
+	if (hasMoreFiles(shown, sent)) return true;
+	const [now, before] = [shown.payload, sent.payload];
+	const less = (["to", "cc", "bcc"] as const).every((field) => {
+		const had = headerToRecipients(before[field]);
+		return headerToRecipients(now[field]).every((address) => had.includes(address));
+	});
+	return (
+		!less ||
+		!onlyLess(now.subject, before.subject) ||
+		!onlyLess(withoutFilePictures(now.html), withoutFilePictures(before.html))
+	);
 }
 
 /** `message` as one of its own, without the draft that was sent: with the files of that draft this tab still has. */

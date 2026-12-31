@@ -12,6 +12,9 @@ import { useCompose } from "./compose-context";
 import { ToastCard } from "./compose-toast";
 import { InSendStack } from "./send-stack";
 
+/** A long subject goes on to a next line instead of over the sidebar. */
+const CARD_WIDTH = "max-w-[min(100%,42rem)] wrap-anywhere";
+
 /** Says which closed messages are not saved, until each is opened again or given up (rendered by FloatingComposer). */
 export function ClosedMessageHost() {
 	const t = useT();
@@ -90,7 +93,7 @@ export function ClosedMessageHost() {
 					>
 						{message.sending ? (
 							// Nothing to do about it here: opened again it could be sent twice.
-							<div role="status" className={cn(TOAST_SURFACE_CLASS, "pointer-events-auto max-w-full")}>
+							<div role="status" className={cn(TOAST_SURFACE_CLASS, "pointer-events-auto", CARD_WIDTH)}>
 								{words(message)}
 							</div>
 						) : (
@@ -100,7 +103,7 @@ export function ClosedMessageHost() {
 									{ label: t("Open again"), run: () => openClosedMessage(message, cameFrom.current) },
 									{ label: t("Discard"), run: () => void discard(message) },
 								]}
-								className="pointer-events-auto max-w-full flex-wrap justify-end [&>span]:basis-56"
+								className={cn("pointer-events-auto flex-wrap justify-end [&>span]:basis-56", CARD_WIDTH)}
 							/>
 						)}
 					</div>

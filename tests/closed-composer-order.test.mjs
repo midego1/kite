@@ -31,7 +31,7 @@ await build({
 			`export { draftSeen, deleteKnownDraft } from "./src/components/compose/draft-versions.ts";`,
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
-			`export { closedMessageOf, holdsMore } from "./src/components/compose/closed-message-utils.ts";`,
+			`export { addsToRead, closedMessageOf, holdsMore } from "./src/components/compose/closed-message-utils.ts";`,
 			`export { backInComposer } from "./src/components/compose/draft-snapshot-utils.ts";`,
 			`export { requestAgentReview } from "./src/components/compose/agent-review-request.ts";`,
 		].join("\n"),
@@ -1077,6 +1077,106 @@ test("a message sent as it was at the click leaves nothing behind, also with a f
 		assert.deepEqual(all(), []);
 	}
 });
+
+/** Send while one file uploads, and a second one added straight away: the message, and the composer that shows both. */
+async function sentWithASecondFile(t) {
+	const s = server(t);
+	const [one, two] = ["one", "two"].map((id) => ({ id, file: new File([id], `${id}.txt`) }));
+	const a = s.composer();
+	await a.open("draft_1");
+	await a.type("LAST", { files: [one] });
+	await s.answer(s.requests[0]);
+	assert.match(s.requests[1].url, /attachments$/, "the first file is on its way");
+	const message = await a.clickSend();
+	await a.type("LAST", { files: [one, two] });
+	return { s, a, one, two, message };
+}
+
+/** The first upload is answered, then the save that follows it and, with `stored`, the second upload. */
+async function answerUploads({ s, message }, stored) {
+	await s.answer(s.requests[1], 200, { attachments: [{ id: "row_one", filename: "one.txt", size: 3 }] });
+	if (stored) {
+		await s.answer(s.requests[2]);
+		assert.match(s.requests[3].url, /attachments$/, "the second file is on its way");
+		assert.equal(message.left, undefined, "and the request waits for it");
+		await s.answer(s.requests[3], 200, { attachments: [{ id: "row_two", filename: "two.txt", size: 3 }] });
+	}
+	await s.tick(2_000);
+	await turn();
+	assert.deepEqual(message.left, { id: "draft_1", files: [] }, "the request left with the draft and its files");
+}
+const fileNames = () => kite.closedMessages().map(({ files }) => files.map(({ file }) => file.name));
+
+for (const closes of [true, false])
+	for (const [name, words, stored, expected] of [
+		["stored before the request leaves is in the mail: nothing is kept", "LAST", true, []],
+		["stored before the request leaves, with words after Send: the words are kept", LATER, true, [LATER]],
+		["not stored in time is not in the mail: it is kept", "LAST", false, ["LAST"]],
+	])
+		test(`a second file added after Send, ${name} (${closes ? "closed" : "left open"})`, async (t) => {
+			const { s, a, one, two, message } = await sentWithASecondFile(t);
+			await a.show(words, { files: [one, two] });
+			if (closes) await a.close();
+			await answerUploads({ s, message }, stored);
+			if (!closes) await a.show(null);
+			await act(async () => message.over());
+			assert.deepEqual(
+				all(),
+				expected.map((subject) => ({ words: subject, draftId: null, state: "later" })),
+			);
+			assert.deepEqual(
+				fileNames(),
+				expected.map(() => ["one.txt", "two.txt"]),
+				"opened again it is whole",
+			);
+		});
+
+test("only what can be read and was not sent is worth a notice, and in doubt it is", () => {
+	const holding = (html, fields) => ({
+		payload: { to: "", cc: "", bcc: "", subject: "S", html, ...fields },
+		attachments: [],
+	});
+	const sent = holding("<p>Hi there, <b>Ann</b></p><p>See you</p>", { to: "Ann <a@x.nl>, b@x.nl" });
+	for (const [adds, html, fields] of [
+		[false, "<p>Hi there, <b>Ann</b></p><p>See you&nbsp;</p>"],
+		[false, "<p>Hi there, <b>Ann</b></p><p>See you</p><p><br></p>"],
+		[false, "<p>Hi there, <b>Ann</b></p><p>See</p><p>you</p>"],
+		[false, "<p>Hi <b>Ann</b></p><p>See you</p>"],
+		[false, "<p>Hi there, <b>Ann</b></p>"],
+		[false, sent.payload.html, { subject: " " }],
+		[false, sent.payload.html, { to: "b@x.nl" }],
+		[true, "<p>Hi there, <b>Ann</b></p><p>See you!</p>"],
+		[true, "<p>Hi there, <b>Ann</b></p><p>See me</p>"],
+		// Every letter of it is in what was sent, and yet it is new.
+		[true, "<p>the you</p>"],
+		[true, "<p><b>Hi</b> there, <b>Ann</b></p><p>See you</p>"],
+		[true, sent.payload.html, { subject: "S2" }],
+		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.nl, c@x.nl" }],
+		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.n" }],
+		[true, sent.payload.html, { bcc: "b@x.nl" }],
+	])
+		assert.equal(kite.addsToRead(holding(html, { to: sent.payload.to, ...fields }), sent), adds, html);
+});
+
+for (const [answer, end, expected] of [
+	["sent, nothing is kept", (m) => m.over(), []],
+	[
+		"refused, they stay away",
+		(m) => m.refused("Sending is off", null),
+		[{ words: "LA", draftId: null, state: "Sending is off" }],
+	],
+])
+	test(`words taken away after Send: ${answer}`, async (t) => {
+		const s = server(t);
+		const a = s.composer();
+		await a.show("LAST");
+		const message = await a.clickSend();
+		await a.show("LA");
+		await a.close();
+		await s.tick(2_000);
+		await act(async () => end(message));
+		assert.deepEqual(all(), expected);
+	});
 
 test("the pictures of a file removed during the send are not taken for something written after it", async (t) => {
 	server(t);

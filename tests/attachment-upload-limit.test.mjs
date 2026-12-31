@@ -15,7 +15,7 @@ const settle = async () => {
  * `setTimeout` is the test's own), because a busy machine can take many turns for one write to disk.
  */
 async function until(reached, what) {
-	for (const start = performance.now(); performance.now() - start < 30_000; ) {
+	for (const start = performance.now(); performance.now() - start < 30_000;) {
 		if (await reached()) return;
 		await new Promise(setImmediate);
 	}

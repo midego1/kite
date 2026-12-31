@@ -73,7 +73,7 @@ export function draftSeen(draftId: string, version: string | undefined) {
 }
 
 /** The versions the draft may hold without anybody else having written it; undefined when that is not known. */
-export function expectedVersions(draftId: string): string[] | undefined {
+function expectedVersions(draftId: string): string[] | undefined {
 	const known = drafts.get(draftId);
 	return known && [known.version, ...known.asked.keys()];
 }

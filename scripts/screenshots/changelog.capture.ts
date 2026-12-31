@@ -682,7 +682,12 @@ async function openClosedUnsaved(page: Page): Promise<Page> {
 /** A draft that was also changed in another tab: the composer offers the choice between the two versions. */
 async function openTwoVersions(page: Page): Promise<Page> {
 	const api = await apiContext(STORAGE_STATE);
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	const mailboxId = mailboxes.find(({ localPart }) => SUPPORT_ADDRESS.startsWith(`${localPart}@`))?.id;
 	const draft = (html: string) => ({
+		mailboxId,
 		from: SUPPORT_ADDRESS,
 		to: "noor@example.org",
 		subject: "Quote for the spring order",

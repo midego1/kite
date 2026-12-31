@@ -38,11 +38,16 @@ export function ToastCard({ toast, actions, className }: ToastCardProps) {
 			)}
 		>
 			<span className="min-w-0 flex-1">{toast.message}</span>
-			{actions?.map(({ label, run, disabled }, index) => (
-				<button key={index} type="button" className={TOAST_ACTION_CLASS} onClick={run} disabled={disabled}>
-					{label}
-				</button>
-			))}
+			{!!actions?.length && (
+				// Together, so that two buttons go under the words side by side and not one of them alone.
+				<div className="flex flex-wrap items-center justify-end gap-4">
+					{actions.map(({ label, run, disabled }, index) => (
+						<button key={index} type="button" className={TOAST_ACTION_CLASS} onClick={run} disabled={disabled}>
+							{label}
+						</button>
+					))}
+				</div>
+			)}
 		</div>
 	);
 }

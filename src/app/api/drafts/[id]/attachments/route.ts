@@ -8,6 +8,7 @@ import { MAX_ATTACHMENT_COUNT, listMessageAttachments, storeMessageAttachments }
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { readFormDataBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
+import { outOfReachResponse, reachStore } from "@/lib/storage/out-of-reach";
 import { userOwnsDraft } from "../../utils";
 import type { DraftAttachmentUploadParams } from "./types";
 
@@ -44,24 +45,24 @@ export async function POST(request: Request, { params }: DraftAttachmentUploadPa
 			{ status: 400 },
 		);
 	try {
-		const attachments = await storeMessageAttachments(
-			env,
-			id,
-			await Promise.all(
-				files.map(async (file) => ({
-					filename: file.name,
-					type: file.type || "application/octet-stream",
-					content: await file.arrayBuffer(),
-					disposition: "attachment" as const,
-				})),
-			),
+		const contents = await Promise.all(
+			files.map(async (file) => ({
+				filename: file.name,
+				type: file.type || "application/octet-stream",
+				content: await file.arrayBuffer(),
+				disposition: "attachment" as const,
+			})),
 		);
+		const attachments = await reachStore(() => storeMessageAttachments(env, id, contents));
 		await db
 			.update(agentDraftMetadata)
 			.set({ revision: sql`${agentDraftMetadata.revision} + 1`, humanEditedAt: new Date() })
 			.where(eq(agentDraftMetadata.draftId, id));
 		return Response.json({ attachments });
 	} catch (error) {
+		// The same files may be stored a moment later, so the composer offers to try again.
+		const outOfReach = outOfReachResponse(error);
+		if (outOfReach) return outOfReach;
 		return Response.json(
 			{ error: error instanceof Error ? error.message : "Could not add attachments" },
 			{ status: 400 },

@@ -78,6 +78,7 @@ async function autosaveUploads(t, failure) {
 		return Response.json({ draft: { id: "draft_1" } });
 	};
 	const errors = [];
+	let unsaved = null;
 	const ids = [];
 	let files = [file];
 	let stored = [];
@@ -87,7 +88,7 @@ async function autosaveUploads(t, failure) {
 		setAttachments: (update) => (files = update(files)),
 		setStoredAttachments: (update) => (stored = update(stored)),
 		reportError: (error) => errors.push(error),
-		setUnsaved: () => {},
+		setUnsaved: (next) => (unsaved = typeof next === "function" ? next(unsaved) : next),
 	};
 	function Harness({ snapshot }) {
 		autosave = useDraftAutosave(snapshot, setters);
@@ -106,11 +107,15 @@ async function autosaveUploads(t, failure) {
 	}
 	await save("First edit");
 	assert.equal(attempts, 1);
-	assert.equal(errors.length, 1);
-	assert.match(errors[0].message, /Could not save the attachments/);
+	// One that may work later stays on screen, with Try again; a refusal for good is said once.
+	const said = [400, 413].includes(failure) ? errors : [unsaved];
+	assert.equal(said.length, 1);
+	assert.match(said[0].message, /Could not save the attachments/);
+	assert.equal(errors.length + (unsaved ? 1 : 0), 1, "said in one place");
 	assert.deepEqual(files, [file], "failed files remain available for sending");
 	assert.deepEqual(stored, []);
 	await save("Later edit");
+	assert.equal(unsaved, null, "nothing is left to try again");
 	return { attempts, files, stored, ids, storedUploads: autosave.storedUploads, attachment };
 }
 

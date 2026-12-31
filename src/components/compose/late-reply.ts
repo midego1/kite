@@ -1,0 +1,31 @@
+import { authFetch } from "@/lib/auth/client";
+
+/** Rises with every composer asked for and every reply started: what was asked for last is what the person wants. */
+let asked = 0;
+
+/** A composer was asked for, so a reply still being made is not wanted on top of it. */
+export function composerAsked() {
+	asked += 1;
+}
+
+/**
+ * Makes the draft of a reply or a forward and opens it, unless the person went on with something else meanwhile: another
+ * composer or reply, another page, or typing anywhere. Then its draft, which holds nothing of theirs, is deleted again.
+ */
+export async function openReplyWhenMade(create: () => Promise<string>, open: (draftId: string) => void) {
+	const own = (asked += 1);
+	const path = window.location.pathname;
+	let typed = false;
+	const noteTyping = () => (typed = true);
+	window.addEventListener("input", noteTyping, true);
+	try {
+		const draftId = await create();
+		if (own === asked && !typed && window.location.pathname === path) return open(draftId);
+		// Best effort: a draft that stays is in Drafts, and nothing is said, since nothing was lost.
+		void authFetch(`/api/drafts/${draftId}`, { method: "DELETE" })
+			.then(() => window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } })))
+			.catch(() => {});
+	} finally {
+		window.removeEventListener("input", noteTyping, true);
+	}
+}

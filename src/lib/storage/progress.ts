@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /** Hears of every chunk that the reads and writes of one file move, and ends them when `signal` says so. */
-export type FileProgress = { moved: () => void; readonly signal: AbortSignal };
+export type FileProgress = {
+	moved: () => void;
+	readonly signal: AbortSignal;
+	/** A large body that is in memory goes out piece by piece, so that it can be seen to move (`piecesOf`). */
+	readonly inPieces?: boolean;
+};
 
 const watched = new AsyncLocalStorage<FileProgress>();
 
@@ -31,4 +36,25 @@ export function watchBody(body: ReadableStream<Uint8Array>): ReadableStream<Uint
 		},
 	});
 	return body.pipeThrough(passing);
+}
+
+const PIECE_BYTES = 64 * 1024;
+/** A smaller body goes out in one piece: it is over before anybody would wonder. */
+const PIECES_FROM_BYTES = 1_000_000;
+
+/** `bytes` as a stream whose every piece counts as moving, or null when nobody asked for that. */
+export function piecesOf(bytes: Uint8Array): ReadableStream<Uint8Array> | null {
+	if (!currentProgress()?.inPieces || bytes.byteLength < PIECES_FROM_BYTES) return null;
+	let from = 0;
+	const pieces = new ReadableStream<Uint8Array>(
+		{
+			pull(controller) {
+				if (from >= bytes.byteLength) return controller.close();
+				controller.enqueue(bytes.subarray(from, from + PIECE_BYTES));
+				from += PIECE_BYTES;
+			},
+		},
+		{ highWaterMark: 0 },
+	);
+	return watchBody(pieces);
 }

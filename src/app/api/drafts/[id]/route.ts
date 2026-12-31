@@ -5,14 +5,13 @@ import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
-import { buildSnippet } from "@/lib/email/parse";
 import type { DraftRouteParams } from "./types";
-import { selectDraftWithBody } from "./utils";
+import { draftChangedResponse, expectedVersions, isOtherVersion, selectDraftWithBody, writeDraft } from "./utils";
 import { loadDraftBody } from "../bodies";
-import { canOffloadHtmlBodies, forgetOffloadedHtmlBody } from "@/lib/email/bodies";
 import { draftSendableFields, getDraftSender, readDraftPayload, userOwnsDraft } from "../utils";
 import { listMessageAttachments } from "@/lib/email/attachments";
 import { withoutNewBrokenPictures } from "@/lib/email/draft-pictures";
+import { draftVersion } from "@/lib/email/draft-version";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { parseAgentScheduledAt } from "@/lib/agent/schedule";
 import { draftSaveChangesPayload } from "@/lib/agent/approvals/snapshot-utils";
@@ -37,6 +36,8 @@ export async function GET(request: Request, { params }: DraftRouteParams) {
 	return NextResponse.json({
 		draft: {
 			...draft,
+			// Of the row as it is stored: a save compares that, without reading a large body from the storage.
+			version: draftVersion(stored),
 			attachments,
 			agent: agent
 				? { revision: agent.revision, origin: agent.origin, scheduledAt: agent.scheduledAt?.toISOString() ?? null }
@@ -44,6 +45,9 @@ export async function GET(request: Request, { params }: DraftRouteParams) {
 		},
 	});
 }
+
+/** How often a save looks again at a draft that changed between its read and its write. */
+const SAVE_TRIES = 3;
 
 export async function PATCH(request: Request, { params }: DraftRouteParams) {
 	const { id } = await params;
@@ -80,35 +84,37 @@ export async function PATCH(request: Request, { params }: DraftRouteParams) {
 		return NextResponse.json({ error: sender.error }, { status: 403 });
 	}
 
-	const next = draftSendableFields(sender, input);
-	// A picture this save brings that has no file (removed meanwhile in another tab, say) is not stored.
-	if (next.htmlBody)
-		next.htmlBody =
-			(await withoutNewBrokenPictures(env, draft, next.htmlBody, await listMessageAttachments(env, id))) || null;
-	// An autosave of an untouched composer writes the same values; it must not count as an edit of an
-	// assistant draft, or it invalidates the send review the user is looking at.
-	if (agent && !draftSaveChangesPayload({ ...draft, scheduledAt: agent.scheduledAt }, { ...next, scheduledAt }))
-		return NextResponse.json({ draft: { id } });
-	const save = db
-		.update(messages)
-		.set({ ...next, snippet: buildSnippet(next.textBody, next.htmlBody) })
-		.where(eq(messages.id, id));
-	// A large imported draft has its HTML outside the row, which a save without HTML would otherwise bring back.
-	const mayBeOutside = !draft.htmlBody || !next.htmlBody;
-	if (mayBeOutside && (await canOffloadHtmlBodies(env))) await db.batch([save, forgetOffloadedHtmlBody(db, id)]);
-	else await save;
-	await markAiAssistedDraft(db, id, input.aiAssisted);
-	if (agent)
-		await db
-			.update(agentDraftMetadata)
-			.set({
-				revision: sql`${agentDraftMetadata.revision} + 1`,
-				humanEditedAt: new Date(),
-				...(scheduledAt !== undefined ? { scheduledAt } : {}),
-			})
-			.where(eq(agentDraftMetadata.draftId, id));
-
-	return NextResponse.json({ draft: { id } });
+	const expected = expectedVersions(input.expected);
+	let stored: typeof draft | undefined = draft;
+	for (let tries = 0; tries < SAVE_TRIES; tries += 1) {
+		if (tries) [stored] = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
+		if (!userOwnsDraft(stored, user.id)) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+		const next = draftSendableFields(sender, input);
+		const version = draftVersion(next);
+		if (isOtherVersion(expected, stored, version)) break;
+		// A picture this save brings that has no file (removed meanwhile in another tab, say) is not stored.
+		if (next.htmlBody)
+			next.htmlBody =
+				(await withoutNewBrokenPictures(env, stored, next.htmlBody, await listMessageAttachments(env, id))) || null;
+		// An autosave of an untouched composer writes the same values; it must not count as an edit of an
+		// assistant draft, or it invalidates the send review the user is looking at.
+		if (agent && !draftSaveChangesPayload({ ...stored, scheduledAt: agent.scheduledAt }, { ...next, scheduledAt }))
+			return NextResponse.json({ draft: { id, version } });
+		// A save that names its versions is written only over the words just compared.
+		if (!(await writeDraft(env, stored, next, { onlyAsRead: !!expected }))) continue;
+		await markAiAssistedDraft(db, id, input.aiAssisted);
+		if (agent)
+			await db
+				.update(agentDraftMetadata)
+				.set({
+					revision: sql`${agentDraftMetadata.revision} + 1`,
+					humanEditedAt: new Date(),
+					...(scheduledAt !== undefined ? { scheduledAt } : {}),
+				})
+				.where(eq(agentDraftMetadata.draftId, id));
+		return NextResponse.json({ draft: { id, version } });
+	}
+	return draftChangedResponse(stored);
 }
 
 export async function DELETE(request: Request, { params }: DraftRouteParams) {
@@ -122,6 +128,11 @@ export async function DELETE(request: Request, { params }: DraftRouteParams) {
 	if (!userOwnsDraft(draft, user.id)) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
 	}
+
+	// After a send: a version that somebody wrote elsewhere meanwhile was not in it, so it stays.
+	const versions = new URL(request.url).searchParams.getAll("expected");
+	if (isOtherVersion(expectedVersions(versions.length ? versions : undefined), draft))
+		return draftChangedResponse(draft);
 
 	await deleteMessageWithObjects(env, db, id, draft.rawR2Key);
 	return NextResponse.json({ ok: true });

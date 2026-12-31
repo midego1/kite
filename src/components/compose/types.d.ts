@@ -13,6 +13,8 @@ export type ComposeDraft = {
 	threadId?: string | null;
 	/** Files already stored on the draft, e.g. carried over by Forward. */
 	attachments?: ComposeStoredAttachment[];
+	/** Which version of the draft this is (`draftVersion`), for the saves made on it. */
+	version?: string;
 	agent?: { revision: number; origin: "chat" | "auto" | "mcp"; scheduledAt: string | null } | null;
 };
 

@@ -1,0 +1,246 @@
+import { expect, test, type APIRequestContext, type Browser, type Page, type Route } from "@playwright/test";
+import { createSignedInAccount } from "./support/auto-read";
+import { dockedComposer } from "./support/composer";
+import { STORAGE_STATE } from "./support/constants";
+import {
+	apiContext,
+	deliverInbound,
+	setSendingSettings,
+	suppressMailboxTour,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
+
+// Writing mail while something else happens to it: a send that does not get away, the same draft in two tabs, a draft
+// that is deleted elsewhere and a reply that comes late. Every order of events is in tests/closed-composer-order.test.mjs.
+
+let user: Awaited<ReturnType<typeof createSignedInAccount>>;
+let username: string;
+let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
+
+test.beforeAll(async () => {
+	test.setTimeout(300_000);
+	username = `tv${uniqueToken("tv").slice(-8)}`;
+	const admin = await apiContext(STORAGE_STATE);
+	user = await createSignedInAccount(admin, username);
+	await admin.dispose();
+	storageState = await user.api.storageState();
+	await setSendingSettings(user.api, { previewEnabled: false, undoSeconds: 0 });
+});
+
+test.afterAll(async () => {
+	await user?.api.dispose();
+});
+
+const draftRoute = /\/api\/drafts(\/[^/?]+)?$/;
+
+async function openPage(browser: Browser) {
+	const context = await browser.newContext({ storageState });
+	const page = await context.newPage();
+	await suppressMailboxTour(page);
+	return { context, page };
+}
+
+async function storedDraft(subject: string, text: string) {
+	const created = await user.api.post("/api/drafts", {
+		data: {
+			mailboxId: user.mailboxId,
+			from: `${username}@example.com`,
+			to: "noor@example.org",
+			subject,
+			html: `<p>${text}</p>`,
+			text,
+		},
+	});
+	expect(created.ok(), await created.text()).toBe(true);
+	return ((await created.json()) as { draft: { id: string } }).draft.id;
+}
+
+type Stored = { id: string; subject: string; htmlBody: string | null; attachments?: { filename: string }[] };
+
+async function drafts(subject: string) {
+	const list = (await (await user.api.get("/api/drafts")).json()) as { drafts: Stored[] };
+	return list.drafts.filter((draft) => draft.subject === subject);
+}
+
+const popupOf = (page: Page) => page.locator("form[data-compose-sheet]");
+const bodyOf = (page: Page) => popupOf(page).getByRole("textbox", { name: "Message body" });
+
+async function openDraft(page: Page, id: string, text: string) {
+	await page.goto(`/drafts/${id}`);
+	await expect(bodyOf(page)).toContainText(text, { timeout: 60_000 });
+}
+
+/** Types at the end of the text. */
+async function add(page: Page, words: string) {
+	await bodyOf(page).click();
+	await page.keyboard.press("ControlOrMeta+End");
+	await page.keyboard.type(words);
+}
+
+const leavingAsks = (page: Page) =>
+	page.evaluate(() => {
+		const event = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(event);
+		return event.defaultPrevented;
+	});
+
+test("a message sent while its save hangs is said not to be sent after closing, and comes back when it is refused", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const subject = `Slow ${uniqueToken("send")}`;
+	const { context, page } = await openPage(browser);
+	await page.goto("/inbox");
+	await expect(page.getByTestId("reading-pane-empty")).toBeVisible({ timeout: 60_000 });
+	await waitForStartupScreen(page);
+	const saves: Route[] = [];
+	await page.route(draftRoute, (route) =>
+		route.request().method() === "POST" ? void saves.push(route) : route.fallback(),
+	);
+	const sends: Route[] = [];
+	await page.route("**/api/send", (route) => void sends.push(route));
+	await page.keyboard.press("c");
+	const popup = popupOf(page);
+	const to = popup.getByLabel("To", { exact: true });
+	await to.fill("noor@example.org");
+	await to.press("Enter");
+	await popup.getByRole("textbox", { name: "Subject" }).fill(subject);
+	await add(page, "The words of a slow send");
+	await expect.poll(() => saves.length).toBe(1);
+
+	await popup.getByRole("button", { name: "Send", exact: true }).click();
+	expect(await leavingAsks(page)).toBe(true);
+	await popup.getByRole("button", { name: "Close composer" }).click();
+	await expect(page.getByRole("status").filter({ hasText: `“${subject}” has not been sent yet.` })).toBeVisible();
+	expect(await leavingAsks(page)).toBe(true);
+
+	// The send goes on without the save, and is refused.
+	await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
+	await sends[0].fulfill({ status: 403, json: { error: "Sending is off" } });
+	const refused = page.getByRole("alert").filter({ hasText: `“${subject}” was not sent (Sending is off).` });
+	await expect(refused).toBeVisible();
+	await refused.getByRole("button", { name: "Open again" }).click();
+	await expect(bodyOf(page)).toContainText("The words of a slow send");
+	await expect(refused).toHaveCount(0);
+	expect(sends).toHaveLength(1);
+	await context.close();
+});
+
+test("a draft changed in another tab is not saved over until one of the two versions is chosen", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const subject = `Two tabs ${uniqueToken("draft")}`;
+	const id = await storedDraft(subject, "As it was.");
+	const { context, page: first } = await openPage(browser);
+	const second = await context.newPage();
+	await suppressMailboxTour(second);
+	await openDraft(first, id, "As it was.");
+	await openDraft(second, id, "As it was.");
+	const stored = async () => (await drafts(subject))[0]?.htmlBody ?? "";
+	const changed = (page: Page) => popupOf(page).getByRole("alert").filter({ hasText: "changed somewhere else" });
+	const answer = (page: Page, name: string) => page.getByRole("alertdialog").getByRole("button", { name }).click();
+
+	await add(second, " From the second tab.");
+	await expect.poll(stored, { timeout: 30_000 }).toContain("From the second tab.");
+	await add(first, " From the first tab.");
+	await expect(changed(first)).toBeVisible({ timeout: 30_000 });
+	expect(await stored()).toContain("From the second tab.");
+	expect(await stored()).not.toContain("From the first tab.");
+	expect(await leavingAsks(first)).toBe(true);
+
+	await changed(first).getByRole("button", { name: "Show the other one" }).click();
+	await answer(first, "Show the other one");
+	await expect(bodyOf(first)).toContainText("From the second tab.");
+	await expect(bodyOf(first)).not.toContainText("From the first tab.");
+	await expect(changed(first)).toHaveCount(0);
+
+	// And the other way round.
+	await add(first, " Once more.");
+	await expect.poll(stored, { timeout: 30_000 }).toContain("Once more.");
+	await add(second, " This one stays.");
+	await expect(changed(second)).toBeVisible({ timeout: 30_000 });
+	await changed(second).getByRole("button", { name: "Keep mine" }).click();
+	await answer(second, "Keep mine");
+	await expect.poll(stored, { timeout: 30_000 }).toContain("This one stays.");
+	expect(await stored()).not.toContain("Once more.");
+	await expect(changed(second)).toHaveCount(0);
+	await user.api.delete(`/api/drafts/${id}`);
+	await context.close();
+});
+
+test("a draft deleted elsewhere is saved as a new one, with the file that was added here", async ({ browser }) => {
+	test.setTimeout(150_000);
+	const subject = `Deleted ${uniqueToken("draft")}`;
+	const id = await storedDraft(subject, "Still needed.");
+	const { context, page } = await openPage(browser);
+	await openDraft(page, id, "Still needed.");
+	const popup = popupOf(page);
+	await popup
+		.locator('input[type="file"]')
+		.first()
+		.setInputFiles({ name: "agenda.txt", mimeType: "text/plain", buffer: Buffer.from("Agenda") });
+	const files = async (draftId: string) =>
+		((await (await user.api.get(`/api/drafts/${draftId}`)).json()) as { draft?: Stored }).draft?.attachments?.map(
+			({ filename }) => filename,
+		);
+	await expect.poll(() => files(id), { timeout: 30_000 }).toEqual(["agenda.txt"]);
+	expect((await user.api.delete(`/api/drafts/${id}`)).ok()).toBe(true);
+
+	await add(page, " And more.");
+	const gone = popup.getByRole("alert").filter({ hasText: "deleted or sent somewhere else" });
+	await expect(gone).toBeVisible({ timeout: 30_000 });
+	await gone.getByRole("button", { name: "Save as a new draft" }).click();
+	await expect(gone).toHaveCount(0);
+	await expect.poll(async () => (await drafts(subject)).length, { timeout: 30_000 }).toBe(1);
+	const [saved] = await drafts(subject);
+	expect(saved.id).not.toBe(id);
+	expect(saved.htmlBody).toContain("And more.");
+	await expect.poll(() => files(saved.id), { timeout: 30_000 }).toEqual(["agenda.txt"]);
+	await expect.poll(() => leavingAsks(page)).toBe(false);
+	await user.api.delete(`/api/drafts/${saved.id}`);
+	await context.close();
+});
+
+test("a reply that comes late does not open over a message started meanwhile, and leaves no draft", async ({
+	browser,
+}) => {
+	test.setTimeout(150_000);
+	const subject = `Plan ${uniqueToken("late")}`;
+	await deliverInbound(user.api, {
+		from: "Noor <noor@example.org>",
+		to: `${username}@example.com`,
+		subject,
+		text: "Dinner is at eight.",
+	});
+	const message = await waitForMessage(user.api, subject);
+	const { context, page } = await openPage(browser);
+	await page.goto(`/inbox/${message.id}`);
+	const reply = page.getByRole("main").getByRole("button", { name: "Reply (r)" }).first();
+	await expect(reply).toBeVisible({ timeout: 60_000 });
+	await waitForStartupScreen(page);
+	let letGo = () => {};
+	const held = new Promise<void>((resolve) => (letGo = resolve));
+	await page.route(draftRoute, async (route) => {
+		const { inReplyTo, subject: named } = (route.request().postDataJSON() ?? {}) as Record<string, string>;
+		if (route.request().method() === "POST" && (inReplyTo || named?.startsWith("Re:"))) await held;
+		await route.fallback();
+	});
+	await reply.click();
+	await page.keyboard.press("c");
+	const own = page.locator('[data-compose-sheet="popup"]');
+	await own.getByRole("textbox", { name: "Subject" }).fill("Written meanwhile");
+	const dropped = page.waitForResponse(
+		(response) => response.request().method() === "DELETE" && draftRoute.test(response.url()),
+	);
+	letGo();
+	expect((await dropped).ok()).toBe(true);
+	await expect(dockedComposer(page)).toHaveCount(0);
+	await expect(own.getByRole("textbox", { name: "Subject" })).toHaveValue("Written meanwhile");
+	expect(await drafts(`Re: ${subject}`)).toHaveLength(0);
+	await expect.poll(async () => (await drafts("Written meanwhile")).length, { timeout: 30_000 }).toBe(1);
+	await user.api.delete(`/api/drafts/${(await drafts("Written meanwhile"))[0].id}`);
+	await context.close();
+});

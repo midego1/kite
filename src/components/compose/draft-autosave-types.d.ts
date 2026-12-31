@@ -21,6 +21,8 @@ export type DraftSaveQueue<T> = {
 	 * is discarded), then resolves with the draft id once that save has finished.
 	 */
 	cancel(): Promise<string | null>;
+	/** Goes on without the save in flight, which may never be answered: a draft it still creates is discarded. */
+	abandon(): void;
 	/** Abandons pending work and makes `draftId` the draft later saves update. */
 	reset(draftId: string | null): void;
 };

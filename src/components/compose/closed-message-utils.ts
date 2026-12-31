@@ -27,7 +27,10 @@ export function closedMessageOf(
 		inReplyTo: payload.inReplyTo,
 		references: payload.references,
 		threadId: payload.threadId,
-		attachments: composer.attachments,
+		// A file stored while the composer closed can be in what it showed and among those stored since.
+		attachments: composer.attachments.filter(
+			({ id }, index, files) => files.findIndex((file) => file.id === id) === index,
+		),
 		agent: composer.agent && {
 			revision: composer.agent.revision,
 			origin: "chat",

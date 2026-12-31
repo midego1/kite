@@ -2,7 +2,9 @@
 
 import { useRef, useSyncExternalStore, type FocusEvent } from "react";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
+import { TOAST_SURFACE_CLASS } from "@/components/ui/toast-styles";
 import { useT } from "@/lib/i18n/use-t";
+import { cn } from "@/lib/utils";
 import { closedMessages, dropClosedMessage, noClosedMessages, subscribeToClosedMessages } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
 import { useCompose } from "./compose-context";
@@ -37,8 +39,16 @@ export function ClosedMessageHost() {
 		requestAnimationFrame(() => setTimeout(() => back?.isConnected && back.focus()));
 	}
 
-	function words({ draft, gone }: ClosedMessage) {
+	function words({ draft, gone, sending, refusal }: ClosedMessage) {
 		const subject = draft.subject?.trim();
+		if (sending)
+			return subject
+				? t("“{subject}” has not been sent yet.", { subject })
+				: t("The message you closed has not been sent yet.");
+		if (refusal)
+			return subject
+				? t("“{subject}” was not sent ({reason}). Open it again to send it.", { subject, reason: refusal })
+				: t("The message you closed was not sent ({reason}). Open it again to send it.", { reason: refusal });
 		if (gone)
 			return subject
 				? t("“{subject}” was deleted or sent somewhere else. What you wrote is kept on this page only.", { subject })
@@ -48,26 +58,36 @@ export function ClosedMessageHost() {
 			: t("The message you closed is not saved. It is kept on this page only.");
 	}
 
-	return closed
-		.filter((message) => !message.saving)
-		.map((message) => (
-			<InSendStack key={message.key}>
-				<div
-					// Waits, on a narrow screen, while a composer is open under it (globals.css).
-					data-kept-notice=""
-					data-under-reply={open && placement === "inline" ? "" : undefined}
-					className="flex max-w-full justify-end"
-					onFocus={noteFocus}
-				>
-					<ToastCard
-						toast={{ type: "error", message: words(message) }}
-						actions={[
-							{ label: t("Open again"), run: () => openClosedMessage(message, cameFrom.current) },
-							{ label: t("Discard"), run: () => void discard(message) },
-						]}
-						className="pointer-events-auto max-w-full flex-wrap justify-end [&>span]:basis-56"
-					/>
-				</div>
-			</InSendStack>
-		));
+	return (
+		closed
+			// While its composer is there, that says what is going on.
+			.filter((message) => (message.sending ? message.sending === "alone" : !message.saving))
+			.map((message) => (
+				<InSendStack key={message.key}>
+					<div
+						// Waits, on a narrow screen, while a composer is open under it (globals.css).
+						data-kept-notice=""
+						data-under-reply={open && placement === "inline" ? "" : undefined}
+						className="flex max-w-full justify-end"
+						onFocus={noteFocus}
+					>
+						{message.sending ? (
+							// Nothing to do about it here: opened again it could be sent twice.
+							<div role="status" className={cn(TOAST_SURFACE_CLASS, "pointer-events-auto max-w-full")}>
+								{words(message)}
+							</div>
+						) : (
+							<ToastCard
+								toast={{ type: "error", message: words(message) }}
+								actions={[
+									{ label: t("Open again"), run: () => openClosedMessage(message, cameFrom.current) },
+									{ label: t("Discard"), run: () => void discard(message) },
+								]}
+								className="pointer-events-auto max-w-full flex-wrap justify-end [&>span]:basis-56"
+							/>
+						)}
+					</div>
+				</InSendStack>
+			))
+	);
 }

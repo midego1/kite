@@ -26,10 +26,13 @@ export function createFollowedSave(uploads: DraftUploads, setters: FileSetters) 
 	/** Takes over which files the earlier composer stored, so none is stored or sent a second time. */
 	function adopt(save: ClosingSave) {
 		if (save !== earlier) return;
-		const { tried, stored, rows } = save.uploads;
+		const { tried, stored, rows, removed, originals } = save.uploads;
 		for (const id of tried) uploads.tried.add(id);
 		for (const id of stored) uploads.stored.add(id);
-		const fresh = rows.filter((row) => !uploads.rows.some((known) => known.id === row.id));
+		for (const id of removed) uploads.removed.add(id);
+		for (const [id, file] of originals) uploads.originals.set(id, file);
+		// Only what was stored since: a file the message had when it was taken over may have been removed here.
+		const fresh = rows.filter((row) => !uploads.removed.has(row.id) && !uploads.rows.some(({ id }) => id === row.id));
 		if (!fresh.length) return;
 		uploads.rows.push(...fresh);
 		setters.setAttachments((current) => withoutAttachmentIds(current, stored));
@@ -40,7 +43,10 @@ export function createFollowedSave(uploads: DraftUploads, setters: FileSetters) 
 	}
 
 	return {
-		follow(save: ClosingSave | null) {
+		/** `files`: what the message that is taken over holds on its draft. */
+		follow(save: ClosingSave | null, files: ComposeStoredAttachment[] = []) {
+			uploads.rows.push(...files);
+			for (const [id, file] of save?.uploads.originals ?? []) uploads.originals.set(id, file);
 			earlier = save;
 			attached = !!save;
 			if (save && !save.settled()) void save.done.then(() => adopt(save));
@@ -65,7 +71,8 @@ export function createFollowedSave(uploads: DraftUploads, setters: FileSetters) 
 		async stored(files: ComposeAttachment[]) {
 			const save = earlier;
 			if (!save || !files.some((file) => save.uploads.tried.has(file.id))) return;
-			if (!save.settled()) await save.done;
+			// Not for its text, which may hang: a file on its way is told apart from that.
+			while (!save.settled() && save.uploads.storing) await save.uploads.storing;
 			adopt(save);
 		},
 		cancel() {

@@ -1,5 +1,6 @@
 import { authFetch } from "@/lib/auth/client";
 import type { ComposeAttachment, ComposeDraft, ComposeThreading, DraftResponse } from "./types";
+import type { SentAnswer } from "./undo-send-types";
 import { isolateDirection } from "@/lib/bidi-utils";
 import { formatOneDecimal, t } from "@/lib/i18n/translator";
 
@@ -57,6 +58,18 @@ export function buildSendFormData(input: {
 		form.append("attachments", attachment.file);
 	}
 	return form;
+}
+
+type SendResult = SentAnswer & { error?: string; code?: string; addresses?: unknown; missing?: string[] };
+
+/** Asks the server to send; `status` is 0 when no answer came. */
+export async function postSend(body: FormData): Promise<{ ok: boolean; status: number; data: SendResult }> {
+	try {
+		const res = await authFetch("/api/send", { method: "POST", body });
+		return { ok: res.ok, status: res.status, data: (await res.json()) as SendResult };
+	} catch (cause) {
+		return { ok: false, status: 0, data: { error: cause instanceof Error ? cause.message : t("Send failed") } };
+	}
 }
 
 export function formatAttachmentSize(size: number): string {

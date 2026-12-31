@@ -6,7 +6,7 @@ import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 import { getNodeEnv } from "@/lib/runtime";
 import { outboundFetch } from "@/lib/security/outbound-fetch";
 import { storageEndpointPolicy, storageFetchPolicy } from "./endpoint-utils";
-import { currentProgress } from "./progress";
+import { currentProgress, piecesOf } from "./progress";
 import {
 	abortIncompleteLifecycleXml,
 	bucketHost,
@@ -281,7 +281,7 @@ export class S3Bucket {
 		if (options?.storageClass) headers["x-amz-storage-class"] = options.storageClass;
 		const response = await this.request(key, {
 			method: "PUT",
-			body,
+			body: (body instanceof Uint8Array && piecesOf(body)) || body,
 			contentLength: length,
 			unsignedPayload: true,
 			headers,

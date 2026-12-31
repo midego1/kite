@@ -4,6 +4,7 @@ import { createContext, useContext, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { keptMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
+import { composerAsked } from "./late-reply";
 import { useSendHolds } from "./use-send-holds";
 import type { OpenRequest, SendHold } from "./use-send-holds-types";
 
@@ -161,7 +162,14 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 		setOpen(true);
 	}
 
+	/** Opens it now, or once the send under way has been answered. */
+	function ask(request: OpenRequest) {
+		composerAsked();
+		if (!defer(request)) show(request);
+	}
+
 	function show({ draftId: nextDraftId, options, closed, returnTo }: OpenRequest) {
+		composerAsked();
 		// Saved or given up while it waited for a send: the draft is the message now, and a discarded one stays gone.
 		const kept = closed && keptMessage(closed.key);
 		if (kept) showClosed(kept, returnTo);
@@ -181,17 +189,10 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
 				setInlineSlot,
 				recall,
 				holdForSend,
-				openComposer: () => {
-					if (!defer({ draftId: null })) showNew();
-				},
-				openDraftComposer: (nextDraftId, options) => {
-					if (!defer({ draftId: nextDraftId, options })) showDraft(nextDraftId, options);
-				},
+				openComposer: () => ask({ draftId: null }),
+				openDraftComposer: (nextDraftId, options) => ask({ draftId: nextDraftId, options }),
 				closedMessage,
-				openClosedMessage: (message, returnTo) => {
-					const request = { draftId: message.draftId, closed: message, returnTo };
-					if (!defer(request)) show(request);
-				},
+				openClosedMessage: (message, returnTo) => ask({ draftId: message.draftId, closed: message, returnTo }),
 				popOut: (poppedDraftId) => {
 					forget(poppedDraftId, redocked, draftId);
 					setRedocked(null);

@@ -26,6 +26,11 @@ await build({
 		contents: [
 			`export { useDraftAutosave } from "./src/components/compose/use-draft-autosave.ts";`,
 			`export * from "./src/components/compose/closed-message-store.ts";`,
+			`export { useSendingMessage } from "./src/components/compose/use-sending-message.ts";`,
+			`export { useUnsavedNotice } from "./src/components/compose/use-unsaved-notice.ts";`,
+			`export { draftSeen, deleteSentDraftPath } from "./src/components/compose/draft-versions.ts";`,
+			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
+			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
 			`export { closedMessageOf } from "./src/components/compose/closed-message-utils.ts";`,
 		].join("\n"),
 		resolveDir: root,
@@ -41,7 +46,7 @@ await build({
 	logLevel: "silent",
 });
 
-const { createElement, act, useMemo } = await import("react");
+const { createElement, act, useMemo, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const kite = await import(pathToFileURL(join(outDir, "entry.mjs")).href);
 
@@ -115,14 +120,41 @@ function composerOn({ tick }) {
 		files: snapshot.attachments,
 	});
 	let autosave;
+	let beginSending;
+	let notices = [];
+	const pages = [];
 	let mounted = true;
 	let shown = null;
-	function Harness({ subject, files, ready }) {
+	function Harness({ subject, files: given, ready }) {
+		// As in the form, files a notice's button brings back are there in the same render as what it started.
+		const [back, setBack] = useState(null);
+		const files = back?.given === given ? back.files : given;
 		const snapshot = useMemo(
 			() => (subject === null ? null : { payload: { subject }, attachments: files, storeAttachments: true }),
 			[subject, files],
 		);
 		autosave = kite.useDraftAutosave(snapshot, setters, { ready, describe });
+		beginSending = kite.useSendingMessage();
+		notices = kite.useUnsavedNotice({
+			unsaved: state.unsaved,
+			setUnsaved: setters.setUnsaved,
+			draftId: autosave.draftSaves.draftId,
+			storedAttachments: state.storedFiles,
+			autosave,
+			showDraft(draft) {
+				state.files = [];
+				state.storedFiles = draft.attachments ?? [];
+				autosave.draftSaves.reset(draft.id);
+				pages.push(draft.subject);
+			},
+			listFiles: setters.setStoredAttachments,
+			leaveDraft(recovered) {
+				state.files = [...recovered, ...state.files];
+				setBack({ given, files: state.files });
+				state.storedFiles = [];
+			},
+			reportError: () => {},
+		});
 		return null;
 	}
 	async function show(subject, { files = state.files, ready = true } = {}) {
@@ -148,6 +180,7 @@ function composerOn({ tick }) {
 				autosave.draftSaves.reset(message ? message.draft.id || null : draftId);
 				if (!message) autosave.markOpened();
 			});
+			state.storedFiles = message?.draft.attachments ?? [];
 			if (message) await show(message.draft.subject, { files: message.files });
 			return message?.draft.subject ?? null;
 		},
@@ -158,19 +191,66 @@ function composerOn({ tick }) {
 			await act(async () => reactRoot.unmount());
 			await turn();
 		},
-		/** What compose-form.tsx does between Send and the request; the draft it names. */
-		async send() {
-			let id;
+		/**
+		 * What compose-form.tsx does for Send. Resolves when the click has been handled; `message.request` settles, with
+		 * the draft it names, when the request leaves.
+		 */
+		async clickSend() {
+			const snapshot = { payload: { subject: shown, html: "" }, attachments: state.files, storeAttachments: true };
+			const message = beginSending(snapshot, autosave.describer(), autosave.draftSaves.draftId);
+			autosave.handOver();
+			const { files } = state;
 			await act(async () => {
-				const earlier = await autosave.leaveEarlier(state.files);
-				autosave.cancelPendingSave();
-				autosave.draftSaves.skip();
-				await autosave.draftSaves.idle();
-				id = autosave.draftSaves.draftId ?? earlier;
-				autosave.draftSaves.reset(null);
+				message.request = (async () => {
+					const earlier = await autosave.leaveEarlier(files);
+					autosave.cancelPendingSave();
+					await autosave.settleForSend();
+					const id = autosave.draftSaves.draftId ?? earlier;
+					autosave.draftSaves.reset(null);
+					message.left = { id, files: files.filter((file) => !autosave.storedUploads.has(file.id)) };
+					return id;
+				})();
+				await settle();
 			});
+			return message;
+		},
+		/** Send, up to the request; the draft it names. */
+		async send() {
+			const message = await this.clickSend();
+			const id = await message.request;
 			await show(null);
+			await act(async () => message.over());
 			return id;
+		},
+		/** What the composer says about its draft: the words, and the names of the buttons. */
+		async says() {
+			await show(shown);
+			return notices.filter(Boolean).map(({ message, retry, actions, dismiss }) => ({
+				message,
+				buttons: [
+					...(actions ?? []).map(({ label }) => label),
+					...(retry ? ["Try again"] : dismiss ? ["Dismiss"] : []),
+				],
+			}));
+		},
+		/** Presses that button, and answers the question it asks. */
+		async press(name, confirm = true) {
+			await show(shown);
+			const { run } = notices.flatMap((notice) => notice?.actions ?? []).find(({ label }) => label === name);
+			await act(async () => {
+				void run();
+				await settle();
+				const stop = kite.subscribeToConfirmations((asked) => asked && kite.settleConfirmation(asked.id, confirm));
+				stop();
+				await settle();
+			});
+			await show(pages.pop() ?? shown);
+		},
+		async removeFile(id) {
+			await act(async () => {
+				autosave.fileRemoved(id);
+				setters.setStoredAttachments((files) => files.filter((file) => file.id !== id));
+			});
 		},
 		/** What compose-form.tsx does for Delete draft; the draft it deletes. */
 		async remove() {
@@ -504,4 +584,287 @@ test("a draft closed as it was opened, before its mailbox's signature came in, i
 	await a.close();
 	await s.answer(s.requests[0], 503, {});
 	assert.deepEqual(kept(), []);
+});
+
+/*
+ * Send (point by point as in compose-form.tsx): from the click until the server has answered the message is asked about
+ * and, once its composer is closed, on screen as not sent yet; then it is gone, or back.
+ */
+const sendingState = () =>
+	kite.closedMessages().map(({ draft, sending, refusal }) => [draft.subject, sending ?? refusal]);
+
+/** A composer of a stored draft whose save hangs, after Send. */
+async function sentWhileTheSaveHangs(t, open = true) {
+	const s = server(t);
+	const a = s.composer();
+	if (open) await a.open("draft_1");
+	await a.type("LAST");
+	assert.equal(s.requests.length, 1, "its save is on its way");
+	const message = await a.clickSend();
+	return { s, a, message };
+}
+
+test("sent while a save hangs: leaving asks and, once closed, a notice says it has not been sent", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	assert.equal(leavingAsks(), true, "from the click");
+	assert.deepEqual(sendingState(), [["LAST", "attended"]]);
+	await a.close();
+	assert.deepEqual(sendingState(), [["LAST", "alone"]], "and no second copy that could be sent again");
+	assert.equal(leavingAsks(), true);
+	assert.equal(kite.closedMessageFor("draft_1"), null, "no composer takes it");
+	await act(async () => message.over());
+	assert.deepEqual(kept(), []);
+	assert.equal(leavingAsks(), false);
+	await s.answer(s.requests[0]);
+	assert.deepEqual(kept(), []);
+});
+
+test("a send goes on without the text of a save that hangs, and that save changes nothing later", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	let left = false;
+	void message.request.then(() => (left = true));
+	await s.tick(2_000);
+	await turn();
+	assert.equal(left, true);
+	assert.equal(message.left.id, "draft_1");
+	await a.show(null);
+	await act(async () => message.over());
+	await s.answer(s.requests[0]);
+	assert.equal(s.requests.length, 1);
+	assert.equal(a.state.unsaved, null);
+});
+
+test("a send does not wait for a hanging save that creates the draft, which is deleted when it arrives", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t, false);
+	await s.tick(2_000);
+	await turn();
+	assert.equal(message.left.id, null);
+	await a.show(null);
+	await act(async () => message.over());
+	await s.answer(s.requests[0]);
+	assert.deepEqual(s.asked(), ["POST  LAST", "DELETE /draft_1 "]);
+});
+
+test("a save that is answered in time is waited for, so the send names its draft", async (t) => {
+	const { s, message } = await sentWhileTheSaveHangs(t, false);
+	await s.answer(s.requests[0]);
+	assert.equal(message.left.id, "draft_1");
+	await act(async () => message.over());
+});
+
+test("a send waits for a file on its way to the draft, and does not send it a second time", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	await a.type("With a file", { files: [file] });
+	await s.answer(s.requests[0]);
+	const message = await a.clickSend();
+	await s.tick(2_000);
+	await turn();
+	assert.equal(message.left, undefined, "the file is still on its way");
+	await a.close();
+	assert.deepEqual(sendingState(), [["With a file", "alone"]]);
+	await s.answer(s.requests[1], 200, { attachments: [{ id: "stored-file", filename: "agenda.txt", size: 6 }] });
+	assert.deepEqual(message.left, { id: "draft_1", files: [] });
+	await act(async () => message.over());
+});
+
+test("refused after its composer closed: the message is kept, with why, and opens again with its files", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	await a.close();
+	await s.tick(2_000);
+	await act(async () => assert.equal(message.refused("Sending is off", "draft_1"), false));
+	assert.deepEqual(sendingState(), [["LAST", "Sending is off"]]);
+	assert.equal(leavingAsks(), true);
+	const b = s.composer();
+	assert.equal(await b.open("draft_1"), "LAST");
+	assert.deepEqual(kept(), []);
+});
+
+test("refused while its composer is there: that has the message back, and nothing is kept beside it", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	await s.tick(2_000);
+	await act(async () => {
+		assert.equal(message.refused("Sending is off", "draft_1"), true);
+		a.autosave().takeUp();
+		a.autosave().draftSaves.reset("draft_1");
+	});
+	assert.deepEqual(kept(), []);
+	await a.type("LAST, better");
+	assert.equal(leavingAsks(), true);
+	await s.answer(s.requests.at(-1));
+	assert.equal(leavingAsks(), false);
+});
+
+test("two sends behind each other are each kept until their own answer", async (t) => {
+	const { s, a, message } = await sentWhileTheSaveHangs(t);
+	await a.close();
+	const b = s.composer();
+	await b.show("Second");
+	const second = await b.clickSend();
+	await b.close();
+	assert.deepEqual(sendingState(), [
+		["LAST", "alone"],
+		["Second", "alone"],
+	]);
+	await act(async () => message.over());
+	assert.deepEqual(sendingState(), [["Second", "alone"]]);
+	await act(async () => second.over());
+	assert.equal(leavingAsks(), false);
+});
+
+/* One draft, two tabs: the server refuses a save made on another version (409 DRAFT_CHANGED). */
+const OTHER = "0123456789abcdef";
+const changed = { error: "This draft was changed somewhere else", code: "DRAFT_CHANGED", version: OTHER };
+
+/** A composer whose save was refused because the draft was changed somewhere else. */
+async function changedElsewhere(t) {
+	const s = server(t);
+	const a = s.composer();
+	kite.draftSeen("draft_1", undefined);
+	kite.draftSeen("draft_1", "aaaaaaaaaaaaaaaa");
+	t.after(() => kite.draftSeen("draft_1", undefined));
+	await a.open("draft_1");
+	await a.show("As stored");
+	await a.type("Mine");
+	assert.deepEqual(s.requests[0].body.expected, ["aaaaaaaaaaaaaaaa"], "the save says what it was made on");
+	await s.answer(s.requests[0], 409, changed);
+	return { s, a };
+}
+
+test("changed somewhere else: the composer says it, offers both, and saves nothing over it", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	const [notice] = await a.says();
+	assert.match(notice.message, /changed somewhere else/);
+	assert.deepEqual(notice.buttons, ["Keep mine", "Show the other one"]);
+	assert.equal(leavingAsks(), true);
+	await a.type("Mine, and more");
+	assert.equal(s.requests.length, 1);
+});
+
+test("Keep mine asks first, then saves over the version that was shown to be there, and no newer one", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	await a.press("Keep mine", false);
+	assert.equal(s.requests.length, 1);
+	await a.press("Keep mine");
+	assert.equal(s.requests[1].url, "/api/drafts/draft_1", "the files the draft holds now");
+	await s.answer(s.requests[1], 200, { draft: { id: "draft_1", attachments: [] } });
+	assert.equal(s.requests[2].body.subject, "Mine");
+	assert.ok(s.requests[2].body.expected.includes(OTHER));
+	await s.answer(s.requests[2]);
+	assert.deepEqual(await a.says(), []);
+	assert.equal(leavingAsks(), false);
+});
+
+test("Show the other one puts that version in the composer, and nothing asks any more", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	await a.press("Show the other one");
+	await s.answer(s.requests[1], 200, { draft: { id: "draft_1", subject: "Theirs", version: OTHER, attachments: [] } });
+	await a.show("Theirs");
+	assert.deepEqual(await a.says(), []);
+	assert.equal(leavingAsks(), false);
+	await a.type("Theirs, and mine");
+	assert.ok(s.requests.at(-1).body.expected.includes(OTHER));
+});
+
+test("closed while two versions are there: mine is kept, and Open again asks the same", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	await a.close();
+	for (const request of s.requests.slice(1)) await s.answer(request, 409, changed);
+	assert.deepEqual(kept(), [["Mine", false]]);
+	const b = s.composer();
+	assert.equal(await b.open("draft_1"), "Mine");
+	await b.type("Mine again");
+	await s.answer(s.requests.at(-1), 409, changed);
+	assert.deepEqual((await b.says())[0].buttons, ["Keep mine", "Show the other one"]);
+});
+
+test("one tab: saves that fail, hang and come late never make a version of somebody else", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	const versions = ["aaaaaaaaaaaaaaaa"];
+	kite.draftSeen("draft_1", undefined);
+	kite.draftSeen("draft_1", versions[0]);
+	t.after(() => kite.draftSeen("draft_1", undefined));
+	const versionOf = ({ subject }) => kite.draftVersion({ subject });
+	await a.open("draft_1");
+	await a.show("As stored");
+	await a.type("One");
+	// The server wrote it, and its answer got lost.
+	await s.answer(s.requests[0], 502, {});
+	await a.type("Two");
+	assert.ok(s.requests[1].body.expected.includes(versionOf(s.requests[0].body)));
+	assert.ok(s.requests[1].body.expected.includes(versions[0]), "it may not have written it either");
+	await s.answer(s.requests[1]);
+	await a.type("Three");
+	assert.ok(s.requests[2].body.expected.includes(versionOf(s.requests[1].body)));
+	// Closed with that save hanging, and opened again.
+	await a.close();
+	const b = s.composer();
+	await b.open("draft_1");
+	await b.type("Four");
+	await s.answer(s.requests[2]);
+	assert.ok(s.requests[3].body.expected.includes(versionOf(s.requests[2].body)));
+	await s.answer(s.requests[3]);
+	assert.deepEqual(await b.says(), []);
+});
+
+test("a draft sent from here is deleted only in a version from here", async (t) => {
+	const { s, a } = await changedElsewhere(t);
+	const path = kite.deleteSentDraftPath("draft_1");
+	assert.match(path, /^\/api\/drafts\/draft_1\?expected=/);
+	assert.ok(!path.includes(OTHER));
+	assert.equal(s.requests.length, 1);
+	await a.close();
+});
+
+/* The draft was deleted, or sent, somewhere else: no save or send can work on it any more. */
+test("gone elsewhere: Save as a new draft saves everything there still is, and names what is not", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	await a.open("draft_1");
+	a.state.storedFiles = [{ id: "forwarded", filename: "contract.pdf", size: 9 }];
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	await a.type("With files", { files: [file] });
+	await s.answer(s.requests[0]);
+	await s.answer(s.requests[1], 200, { attachments: [{ id: "stored-file", filename: "agenda.txt", size: 6 }] });
+	await a.type("With files, changed");
+	await s.answer(s.requests.at(-1), 404, { error: "Draft not found" });
+	assert.deepEqual((await a.says())[0].buttons, ["Save as a new draft"]);
+	const before = s.requests.length;
+	await a.press("Save as a new draft");
+	assert.equal(s.asked()[before], "POST  With files, changed");
+	assert.equal(s.requests[before].body.expected, undefined);
+	await s.answer(s.requests[before], 200, { draft: { id: "draft_2" } });
+	const upload = s.requests[before + 1];
+	assert.equal(upload.url, "/api/drafts/draft_2/attachments");
+	assert.deepEqual(
+		upload.body.getAll("attachments").map(({ name }) => name),
+		["agenda.txt"],
+	);
+	await s.answer(upload, 200, { attachments: [{ id: "stored-again", filename: "agenda.txt", size: 6 }] });
+	const said = await a.says();
+	assert.equal(said.length, 1);
+	assert.match(said[0].message, /contract\.pdf/);
+	assert.doesNotMatch(said[0].message, /agenda/);
+	assert.equal(leavingAsks(), false);
+});
+
+test("a file removed here stays removed when an earlier composer's save is answered later", async (t) => {
+	const s = server(t);
+	const a = s.composer();
+	const file = { id: "local-file", file: new File(["Agenda"], "agenda.txt", { type: "text/plain" }) };
+	const row = { id: "stored-file", filename: "agenda.txt", size: 6 };
+	await a.type("With a file", { files: [file] });
+	await s.answer(s.requests[0]);
+	await s.answer(s.requests[1], 200, { attachments: [row] });
+	await a.show("With a file, and words");
+	await a.close();
+	const late = s.requests.at(-1);
+	const b = s.composer();
+	await b.open("draft_1");
+	assert.deepEqual(b.state.storedFiles, [row]);
+	await b.removeFile(row.id);
+	await s.answer(late);
+	assert.deepEqual(b.state.storedFiles, []);
 });

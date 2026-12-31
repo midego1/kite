@@ -7,6 +7,7 @@ import type { ClosedMessage, ClosingSave } from "./closed-message-types";
  * the last save is on its way, and goes once that save has worked. After a failed save its words are nowhere but here,
  * so they stay while the page lives and ClosedMessageHost says so. A composer opened for the draft takes them in place
  * of the stored version. One is never put in place of another: a composer that did not take one in keeps its own beside it.
+ * A message that is being sent is here too, from Send until the answer (use-sending-message.ts).
  */
 const NONE: ClosedMessage[] = [];
 let closed = NONE;
@@ -61,7 +62,8 @@ export function updateClosedMessage(key: string, patch: Partial<ClosedMessage>) 
 
 /** What was kept last of `draftId`, which a composer opened for that draft shows. */
 export function closedMessageFor(draftId: string | null | undefined): ClosedMessage | null {
-	return (draftId && closed.findLast((item) => item.draftId === draftId && item.account === tabAccount())) || null;
+	const isKept = (item: ClosedMessage) => item.draftId === draftId && item.account === tabAccount() && !item.sending;
+	return (draftId && closed.findLast(isKept)) || null;
 }
 
 export function keptMessage(key: string): ClosedMessage | null {

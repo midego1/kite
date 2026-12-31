@@ -1,0 +1,87 @@
+import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { draftVersion } from "@/lib/email/draft-version";
+import type { ComposeDraftPayload } from "./types";
+
+/*
+ * Which version of each draft this tab knows, so that a save can say on which one it was made and the server refuses it
+ * when another tab or device wrote the draft since. For the whole tab and not for one composer: what a closed composer
+ * is still saving is no other writer to the one that is opened after it.
+ */
+type Known = {
+	/** What the draft held when the server last said so. */
+	version: string;
+	/** The number of the save that wrote it; an answer to an earlier one, come late, says nothing any more. */
+	savedBy: number;
+	/** Saves from here that were not answered, or failed, by number: the draft may hold any of them. */
+	asked: Map<string, number>;
+};
+const drafts = new Map<string, Known>();
+let saves = 0;
+/** More unanswered saves than this say nothing new, and the request stays small. */
+const MOST_ASKED = 30;
+
+const versionOf = (payload: ComposeDraftPayload) =>
+	draftVersion({
+		fromAddr: payload.from,
+		toAddr: payload.to,
+		ccAddr: payload.cc,
+		bccAddr: payload.bcc,
+		subject: payload.subject,
+		textBody: payload.text,
+		htmlBody: payload.html,
+	});
+
+/** A composer shows the draft as the server gave it, or goes over that version on purpose. */
+export function draftSeen(draftId: string, version: string | undefined) {
+	if (!version) return void drafts.delete(draftId);
+	const known = drafts.get(draftId);
+	const asked = new Map(known?.asked);
+	// A save answered while the draft was being read: what was read may be from before it.
+	if (known?.savedBy) asked.set(known.version, known.savedBy);
+	drafts.set(draftId, { version, savedBy: 0, asked });
+}
+
+/** The versions the draft may hold without anybody else having written it; undefined when that is not known. */
+export function expectedVersions(draftId: string): string[] | undefined {
+	const known = drafts.get(draftId);
+	return known && [known.version, ...known.asked.keys()];
+}
+
+/** A save of `payload` goes out: what to send along, and what to call with the answer's status (0: there was none). */
+export function draftAsked(draftId: string | null, payload: ComposeDraftPayload) {
+	const version = versionOf(payload);
+	const number = (saves += 1);
+	const expected = draftId ? expectedVersions(draftId) : undefined;
+	const asked = draftId ? drafts.get(draftId)?.asked : undefined;
+	if (asked) {
+		asked.delete(version);
+		asked.set(version, number);
+		if (asked.size > MOST_ASKED) asked.delete(asked.keys().next().value as string);
+	}
+	return {
+		expected,
+		answered(status: number, savedId: string | null) {
+			if (savedId) saved(savedId, version, number);
+			// Refused, so this one did not write. After an error of the server it may have.
+			else if (draftId && status >= 400 && status < 500 && status !== 408) {
+				const waiting = drafts.get(draftId)?.asked;
+				if (waiting?.get(version) === number) waiting.delete(version);
+			}
+		},
+	};
+}
+
+function saved(draftId: string, version: string, number: number) {
+	const known = drafts.get(draftId);
+	if (known && known.savedBy > number) return;
+	const later = [...(known?.asked ?? [])].filter(([, asked]) => asked > number);
+	drafts.set(draftId, { version, savedBy: number, asked: new Map(later) });
+}
+
+/** The DELETE of a draft whose message was sent: a version from somewhere else, which was not sent, stays. */
+export function deleteSentDraftPath(draftId: string): string {
+	const query = new URLSearchParams((expectedVersions(draftId) ?? []).map((version) => ["expected", version]));
+	return `/api/drafts/${draftId}${query.size ? `?${query}` : ""}`;
+}
+
+if (typeof window !== "undefined") window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => drafts.clear());

@@ -56,8 +56,10 @@ export function ComposeToast({ toast }: { toast: ComposeToastState }) {
 	);
 }
 
-type LastingNotice = {
+export type LastingNotice = {
 	message: string;
+	/** What else can be done about it; the notice goes when one of them has settled it. */
+	actions?: { label: string; run: () => Promise<unknown> | void }[];
 	/** The notice stays while this works: how long it takes says when a try has failed. */
 	retry?: () => Promise<unknown> | void;
 	dismiss?: () => void;
@@ -71,7 +73,15 @@ function LastingNoticeCard({ notice, onAction }: { notice: LastingNotice; onActi
 	const t = useT();
 	const [trying, setTrying] = useState(false);
 	const [failed, setFailed] = useState(0);
-	const { message, retry, dismiss } = notice;
+	const { message, retry, dismiss, actions } = notice;
+	const [acting, setActing] = useState(false);
+
+	async function act(run: () => Promise<unknown> | void) {
+		onAction();
+		setActing(true);
+		await run();
+		setActing(false);
+	}
 
 	async function tryAgain() {
 		onAction();
@@ -96,11 +106,13 @@ function LastingNoticeCard({ notice, onAction }: { notice: LastingNotice; onActi
 		<ToastCard
 			toast={{ type: "error", message: tried ? `${message} ${tried}` : message }}
 			actions={
-				retry
+				actions?.map(({ label, run }) => ({ label, run: () => void act(run), disabled: acting })) ??
+				(retry
 					? [{ label: trying ? t("Trying…") : t("Try again"), run: () => void tryAgain(), disabled: trying }]
-					: dismiss && [{ label: t("Dismiss"), run: close }]
+					: dismiss && [{ label: t("Dismiss"), run: close }])
 			}
-			className="mx-4 my-2 shrink-0"
+			// Two buttons go under the words where they do not fit beside them.
+			className={cn("mx-4 my-2 shrink-0", actions && "flex-wrap justify-end [&>span]:basis-56")}
 		/>
 	);
 }

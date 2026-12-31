@@ -31,7 +31,7 @@ await build({
 			`export { draftSeen, deleteKnownDraft } from "./src/components/compose/draft-versions.ts";`,
 			`export { settleConfirmation, subscribeToConfirmations } from "./src/components/ui/confirm-dialog-utils.ts";`,
 			`export { draftVersion } from "./src/lib/email/draft-version.ts";`,
-			`export { addsToRead, closedMessageOf, holdsMore } from "./src/components/compose/closed-message-utils.ts";`,
+			`export { changesWhatIsRead, closedMessageOf, holdsMore } from "./src/components/compose/closed-message-utils.ts";`,
 			`export { backInComposer } from "./src/components/compose/draft-snapshot-utils.ts";`,
 			`export { requestAgentReview } from "./src/components/compose/agent-review-request.ts";`,
 		].join("\n"),
@@ -1131,41 +1131,39 @@ for (const closes of [true, false])
 			);
 		});
 
-test("only what can be read and was not sent is worth a notice, and in doubt it is", () => {
-	const holding = (html, fields) => ({
-		payload: { to: "", cc: "", bcc: "", subject: "S", html, ...fields },
-		attachments: [],
+for (const [notice, what, html, fields] of [
+	[false, "a space more", '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a>&nbsp;</p>'],
+	[false, "an empty line", '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a></p><p><br></p>'],
+	[false, "a space more in the subject", undefined, { subject: "Meeting on 15:30 " }],
+	[true, "there to here", '<p>Hi here, <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a></p>'],
+	[true, "15:30 to 5:30", '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer-2">at 5:30</a></p>'],
+	[true, "a shorter link address", '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer">at 15:30</a></p>'],
+	[true, "words taken away", '<p>Hi <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a></p>'],
+	[true, "a word more", '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a> ok</p>'],
+	[true, "bold taken away", '<p>Hi there, Ann <a href="https://x.nl/offer-2">at 15:30</a></p>'],
+	[true, "15:30 to 5:30 in the subject", undefined, { subject: "Meeting on 5:30" }],
+	[true, "the subject taken away", undefined, { subject: "" }],
+	[true, "a tag typed in the subject", undefined, { subject: "Meeting on 15:30<br>" }],
+	[true, "an address taken away", undefined, { to: "b@x.nl" }],
+	[true, "an address more", undefined, { to: "Ann <a@x.nl>, b@x.nl, c@x.nl" }],
+	[true, "a shorter address", undefined, { to: "Ann <a@x.nl>, b@x.n" }],
+	[true, "a hidden copy", undefined, { bcc: "c@x.nl" }],
+])
+	test(`changed after Send, ${what}: ${notice ? "the note comes" : "no note"}`, () => {
+		const payload = {
+			to: "Ann <a@x.nl>, b@x.nl",
+			cc: "",
+			bcc: "",
+			subject: "Meeting on 15:30",
+			html: '<p>Hi there, <b>Ann</b> <a href="https://x.nl/offer-2">at 15:30</a></p>',
+		};
+		const now = { payload: { ...payload, html: html ?? payload.html, ...fields }, attachments: [] };
+		assert.equal(kite.changesWhatIsRead(now, { payload, attachments: [] }), notice);
 	});
-	const sent = holding("<p>Hi there, <b>Ann</b></p><p>See you</p>", { to: "Ann <a@x.nl>, b@x.nl" });
-	for (const [adds, html, fields] of [
-		[false, "<p>Hi there, <b>Ann</b></p><p>See you&nbsp;</p>"],
-		[false, "<p>Hi there, <b>Ann</b></p><p>See you</p><p><br></p>"],
-		[false, "<p>Hi there, <b>Ann</b></p><p>See</p><p>you</p>"],
-		[false, "<p>Hi <b>Ann</b></p><p>See you</p>"],
-		[false, "<p>Hi there, <b>Ann</b></p>"],
-		[false, sent.payload.html, { subject: " " }],
-		[false, sent.payload.html, { to: "b@x.nl" }],
-		[true, "<p>Hi there, <b>Ann</b></p><p>See you!</p>"],
-		[true, "<p>Hi there, <b>Ann</b></p><p>See me</p>"],
-		// Every letter of it is in what was sent, and yet it is new.
-		[true, "<p>the you</p>"],
-		[true, "<p><b>Hi</b> there, <b>Ann</b></p><p>See you</p>"],
-		[true, sent.payload.html, { subject: "S2" }],
-		[true, sent.payload.html, { subject: "S<br>" }],
-		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.nl, c@x.nl" }],
-		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.n" }],
-		[true, sent.payload.html, { bcc: "b@x.nl" }],
-	])
-		assert.equal(kite.addsToRead(holding(html, { to: sent.payload.to, ...fields }), sent), adds, html);
-});
 
 for (const [answer, end, expected] of [
-	["sent, nothing is kept", (m) => m.over(), []],
-	[
-		"refused, they stay away",
-		(m) => m.refused("Sending is off", null),
-		[{ words: "LA", draftId: null, state: "Sending is off" }],
-	],
+	["sent, they are kept beside it", (m) => m.over(), { state: "later" }],
+	["refused, they stay away", (m) => m.refused("Sending is off", null), { state: "Sending is off" }],
 ])
 	test(`words taken away after Send: ${answer}`, async (t) => {
 		const s = server(t);
@@ -1176,7 +1174,7 @@ for (const [answer, end, expected] of [
 		await a.close();
 		await s.tick(2_000);
 		await act(async () => end(message));
-		assert.deepEqual(all(), expected);
+		assert.deepEqual(all(), [{ words: "LA", draftId: null, ...expected }]);
 	});
 
 test("the pictures of a file removed during the send are not taken for something written after it", async (t) => {

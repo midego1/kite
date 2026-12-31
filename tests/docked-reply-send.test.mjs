@@ -45,6 +45,7 @@ const FORM = `
 		const [undoOffered, setUndoOffered] = useState(false);
 		const [toast, setToast] = useState(null);
 		const formRef = useRef(null);
+		const sendingRef = useRef(null);
 		const { beginSending, doubt } = useSendingMessage(inline?.shown);
 		const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, formRef, {
 			sending,
@@ -55,7 +56,7 @@ const FORM = `
 			const describe = (snapshot, id) =>
 				closedMessageOf(snapshot, id, { account: null, attachments: [], agent: null, scheduledAt });
 			const snapshot = { payload: { subject: words, html: "" }, attachments: [] };
-			const message = beginSending(snapshot, describe, draftIdToLoad);
+			const message = (sendingRef.current = beginSending(snapshot, describe, draftIdToLoad));
 			setSending(true);
 			setSentInline(true);
 			sentDraftIdRef.current = draftIdToLoad;
@@ -74,6 +75,8 @@ const FORM = `
 		}
 		globalThis.form = {
 			mode, words, toast, sentInline,
+			writtenAfterSend: (subject) =>
+				sendingRef.current.goneOn({ payload: { subject, html: "" }, attachments: [] }),
 			doubt: doubt?.message ?? null,
 			dismissDoubt: doubt?.dismiss,
 			type: setWords,
@@ -314,6 +317,23 @@ test("accepted after the message was left: the notice goes, and nothing is offer
 	assert.equal(page.compose().open, false);
 	assert.equal(page.compose().collapsed, null);
 });
+
+for (const [what, sent, now] of [
+	["there to here", "See you there", "See you here"],
+	["15:30 to 5:30", "Meeting on 15:30", "Meeting on 5:30"],
+	["words only taken away", "Meeting on 15:30", "Meeting"],
+	["one space more", "LAST", "LAST "],
+])
+	test(`a reply changed after Send, ${what}, and accepted after its message was left`, async (t) => {
+		const page = await docked(t);
+		await act(async () => globalThis.form.type(sent));
+		await page.send();
+		globalThis.form.writtenAfterSend(now);
+		await page.read(null);
+		await page.answer("sent");
+		const note = `What you changed in “${now}” after you clicked Send was not sent. It is kept on this page only.`;
+		assert.deepEqual(page.notices(), now.trim() === sent ? [] : [note]);
+	});
 
 test("on a narrow screen the notice waits under a reply that is on screen, not for one that is out of sight", async (t) => {
 	const page = await docked(t);

@@ -65,10 +65,10 @@ export function ClosedMessageHost() {
 		}
 		if (later)
 			return subject
-				? t("What you wrote in “{subject}” after you clicked Send was not sent. It is kept on this page only.", {
+				? t("What you changed in “{subject}” after you clicked Send was not sent. It is kept on this page only.", {
 						subject,
 					})
-				: t("What you wrote after you clicked Send was not sent. It is kept on this page only.");
+				: t("What you changed after you clicked Send was not sent. It is kept on this page only.");
 		if (gone)
 			return subject
 				? t("“{subject}” was deleted or sent somewhere else. What you wrote is kept on this page only.", { subject })

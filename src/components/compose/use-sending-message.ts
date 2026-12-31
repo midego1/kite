@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n/translator";
 import { dropClosedMessage, keepClosedMessage, updateClosedMessage } from "./closed-message-store";
 import type { ClosedMessage } from "./closed-message-types";
-import { addsToRead, holdsMore, onNoDraft } from "./closed-message-utils";
+import { changesWhatIsRead, holdsMore, onNoDraft } from "./closed-message-utils";
 import type { LastingNotice } from "./compose-toast";
 import type { ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 import type { StripPictures } from "./use-pending-removals";
@@ -18,7 +18,7 @@ export type SendingMessage = {
 	storedFiles(draftId: string | null): ComposeStoredAttachment[];
 	/** What the composer shows as it closes or is emptied, which is kept when it is not what was sent. */
 	goneOn(shown: ComposeDraftSnapshot | null): void;
-	/** What was written on since the click, as far as `goneOn` was told. */
+	/** What was changed since the click, as far as `goneOn` was told. */
 	later(): ComposeDraftSnapshot | null;
 	/**
 	 * Sent, or the composer has the message back. What was written on stays kept: as a message of its own, or as that of
@@ -91,8 +91,8 @@ export function useSendingMessage(shown = true) {
 		}
 		const over = (id: string | null = null) => {
 			state.keys.delete(key);
-			// Its draft holds what was there at the click; without one, only what can be read is worth a notice.
-			const more = later(id ? holdsMore : addsToRead) && describe(id);
+			// Its draft holds what was there at the click; without one, only what a reader would see is worth a notice.
+			const more = later(id ? holdsMore : changesWhatIsRead) && describe(id);
 			if (!more) return dropClosedMessage(key);
 			const own = id ? more : { ...onNoDraft(more), later: true };
 			updateClosedMessage(key, { ...own, sending: undefined, saving: false });

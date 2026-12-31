@@ -1,6 +1,5 @@
 import { withoutFilePictures } from "@/lib/email/draft-version";
 import type { ClosedMessage } from "./closed-message-types";
-import { headerToRecipients } from "./recipient-utils";
 import type { ComposeAttachment, ComposeDraft, ComposeDraftSnapshot, ComposeStoredAttachment } from "./types";
 
 /** What a closed composer held, as `ClosedMessage`; `snapshot` is what its next save would have written. */
@@ -76,30 +75,14 @@ export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapsho
 /** Spaces and empty lines, as the HTML of the body writes them. */
 const BLANK_HTML = /\s|&nbsp;|<\/?(?:p|div|br)>/gi;
 
-/** Whether `after` is `before`, or that with one piece taken out; `blank` counts for nothing. */
-function onlyLess(after: string, before: string, blank: RegExp): boolean {
-	const [short, long] = [after, before].map((text) => text.replace(blank, ""));
-	let start = 0;
-	while (start < short.length && short[start] === long[start]) start += 1;
-	return long.length >= short.length && long.endsWith(short.slice(start));
-}
-
 /**
- * Whether what `holdsMore` found has anything to read that was not sent, and not just a space more or words less. In
- * doubt it has: a notice too many is better than words lost.
+ * Whether what `holdsMore` found is something a reader would see, which was then not sent: any difference but spaces
+ * and empty lines, words taken away too.
  */
-export function addsToRead(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
-	if (hasMoreFiles(shown, sent)) return true;
-	const [now, before] = [shown.payload, sent.payload];
-	const less = (["to", "cc", "bcc"] as const).every((field) => {
-		const had = headerToRecipients(before[field]);
-		return headerToRecipients(now[field]).every((address) => had.includes(address));
-	});
-	return (
-		!less ||
-		!onlyLess(now.subject, before.subject, /\s/g) ||
-		!onlyLess(withoutFilePictures(now.html), withoutFilePictures(before.html), BLANK_HTML)
-	);
+export function changesWhatIsRead(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapshot): boolean {
+	const read = ({ payload: { to, cc, bcc, subject, html } }: ComposeDraftSnapshot) =>
+		JSON.stringify([to, cc, bcc, subject]).replace(/\s/g, "") + withoutFilePictures(html).replace(BLANK_HTML, "");
+	return hasMoreFiles(shown, sent) || read(shown) !== read(sent);
 }
 
 /** `message` as one of its own, without the draft that was sent: with the files of that draft this tab still has. */

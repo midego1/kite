@@ -138,8 +138,11 @@ test("a message sent while its save hangs is said not to be sent after closing, 
 	await context.close();
 });
 
-/** Adds a file whose upload is held, which holds the send as well: what is typed after the click is not in it. */
-async function sendWithFileUnderWay(page: Page, composer: Locator, words: string) {
+/**
+ * Adds a file whose upload is held, which holds the send as well: what is typed after the click, in place of the last
+ * `erase` letters, is not in it.
+ */
+async function sendWithFileUnderWay(page: Page, composer: Locator, words: string, erase = 0) {
 	const uploads: Route[] = [];
 	await page.route(/\/api\/drafts\/[^/]+\/attachments$/, (route) => void uploads.push(route));
 	const sends: Route[] = [];
@@ -153,6 +156,7 @@ async function sendWithFileUnderWay(page: Page, composer: Locator, words: string
 	const body = composer.getByRole("textbox", { name: "Message body" });
 	await body.click();
 	await page.keyboard.press("ControlOrMeta+End");
+	for (let letter = 0; letter < erase; letter += 1) await page.keyboard.press("Backspace");
 	await page.keyboard.type(words);
 	await expect(body).toContainText(words.trim());
 	expect(sends).toHaveLength(0);
@@ -171,6 +175,8 @@ for (const { closes, docked } of [
 		const subject = docked ? `Re: ${topic}` : topic;
 		const { context, page } = await openPage(browser);
 		const composer = docked ? dockedComposer(page) : popupOf(page);
+		// In the reply a word becomes a piece of itself, which was not sent either.
+		const later = docked ? "The words that go here" : "One more thing.";
 		if (docked) {
 			await deliverInbound(user.api, {
 				from: "Noor <noor@example.org>",
@@ -184,29 +190,31 @@ for (const { closes, docked } of [
 			await waitForStartupScreen(page);
 			await reply.click();
 			await expect(composer.getByRole("textbox", { name: "Message body" })).toBeFocused();
-			await page.keyboard.type("The words that go out.");
+			await page.keyboard.type("The words that go there");
 		} else await openDraft(page, await storedDraft(subject, "The words that go out."), "The words that go out.");
 
-		const { uploads, sends } = await sendWithFileUnderWay(page, composer, " One more thing.");
+		const { uploads, sends } = docked
+			? await sendWithFileUnderWay(page, composer, "here", "there".length)
+			: await sendWithFileUnderWay(page, composer, ` ${later}`);
 		if (docked) await page.keyboard.press("Escape");
 		else await composer.getByRole("button", { name: "Close composer" }).click();
 		await expect(page.getByRole("status").filter({ hasText: `“${subject}” has not been sent yet.` })).toBeVisible();
 		await uploads[0].continue();
 		await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
-		expect(sends[0].request().postDataBuffer()?.toString()).not.toContain("One more thing.");
+		expect(sends[0].request().postDataBuffer()?.toString()).not.toContain(later);
 		await sends[0].continue();
 
-		const kept = page.getByRole("alert").filter({ hasText: `What you wrote in “${subject}” after you clicked Send` });
+		const kept = page.getByRole("alert").filter({ hasText: `What you changed in “${subject}” after you clicked Send` });
 		await expect(kept).toBeVisible({ timeout: 30_000 });
 		await expect.poll(async () => (await drafts(subject)).length, { timeout: 30_000 }).toBe(0);
 		expect(await leavingAsks(page)).toBe(true);
 		await page.unroute(/\/api\/drafts\/[^/]+\/attachments$/);
 		await kept.getByRole("button", { name: "Open again" }).click();
-		await expect(bodyOf(page)).toContainText("One more thing.");
+		await expect(bodyOf(page)).toContainText(later);
 		await expect(kept).toHaveCount(0);
 		await expect.poll(async () => (await drafts(subject)).length, { timeout: 30_000 }).toBe(1);
 		const [draft] = await drafts(subject);
-		expect(draft.htmlBody).toContain("One more thing.");
+		expect(draft.htmlBody).toContain(later);
 		await expect(popupOf(page).getByText("agenda.txt").first()).toBeVisible();
 		await expect.poll(() => leavingAsks(page), { timeout: 30_000 }).toBe(false);
 		expect(sends).toHaveLength(1);

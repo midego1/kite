@@ -1151,6 +1151,7 @@ test("only what can be read and was not sent is worth a notice, and in doubt it 
 		[true, "<p>the you</p>"],
 		[true, "<p><b>Hi</b> there, <b>Ann</b></p><p>See you</p>"],
 		[true, sent.payload.html, { subject: "S2" }],
+		[true, sent.payload.html, { subject: "S<br>" }],
 		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.nl, c@x.nl" }],
 		[true, sent.payload.html, { to: "Ann <a@x.nl>, b@x.n" }],
 		[true, sent.payload.html, { bcc: "b@x.nl" }],

@@ -73,9 +73,12 @@ export function holdsMore(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapsho
 	return hasMoreFiles(shown, sent) || words(shown) !== words(sent);
 }
 
-/** Whether `after` is `before`, or that with one piece taken out; spaces and empty lines count for nothing. */
-function onlyLess(after: string, before: string): boolean {
-	const [short, long] = [after, before].map((text) => text.replace(/\s|&nbsp;|<\/?(?:p|div|br)>/gi, ""));
+/** Spaces and empty lines, as the HTML of the body writes them. */
+const BLANK_HTML = /\s|&nbsp;|<\/?(?:p|div|br)>/gi;
+
+/** Whether `after` is `before`, or that with one piece taken out; `blank` counts for nothing. */
+function onlyLess(after: string, before: string, blank: RegExp): boolean {
+	const [short, long] = [after, before].map((text) => text.replace(blank, ""));
 	let start = 0;
 	while (start < short.length && short[start] === long[start]) start += 1;
 	return long.length >= short.length && long.endsWith(short.slice(start));
@@ -94,8 +97,8 @@ export function addsToRead(shown: ComposeDraftSnapshot, sent: ComposeDraftSnapsh
 	});
 	return (
 		!less ||
-		!onlyLess(now.subject, before.subject) ||
-		!onlyLess(withoutFilePictures(now.html), withoutFilePictures(before.html))
+		!onlyLess(now.subject, before.subject, /\s/g) ||
+		!onlyLess(withoutFilePictures(now.html), withoutFilePictures(before.html), BLANK_HTML)
 	);
 }
 

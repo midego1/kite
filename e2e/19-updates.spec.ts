@@ -345,6 +345,9 @@ test.describe("the Database updated notice", () => {
 		await openInbox(page);
 		const notice = page.getByRole("region", { name: "Database updates" });
 		await notice.getByRole("button", { name: "Update now" }).click();
+		// The result can appear where the button was, and it waits while the pointer rests on it. So the pointer goes
+		// elsewhere; the test about waiting puts it on the notice itself.
+		await page.mouse.move(5, 5);
 		await expect(notice).toContainText("Database updated");
 		await expect(notice).toContainText("2 database updates applied. A safety backup was saved first.");
 		return notice;

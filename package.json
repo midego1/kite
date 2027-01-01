@@ -1,6 +1,6 @@
 {
 	"name": "kite",
-	"version": "2026.12.30",
+	"version": "2027.1.1",
 	"private": true,
 	"scripts": {
 		"dev": "npm run bundles && vite dev --port 3000",

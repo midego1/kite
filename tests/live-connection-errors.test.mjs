@@ -73,6 +73,22 @@ test(
 	},
 );
 
+test("a live connection to an address that cannot be read is closed", { timeout: 60_000 }, async (t) => {
+	const server = await startServer(t);
+	const other = await server.open();
+	for (let index = 0; index < 3; index++) {
+		const socket = connect(server.port, "127.0.0.1");
+		socket.on("error", () => {});
+		const end = once(socket, "close", { signal: AbortSignal.timeout(5_000) });
+		socket.write(
+			`GET http://[ HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+		);
+		await end;
+	}
+	await assertOthersGoOn(server, other);
+	assert.equal(server.output.text.split("realtime.connect_failed").length, 2, "logged once");
+});
+
 test("a failed session lookup closes the connection that asked", { timeout: 60_000 }, async (t) => {
 	const server = await startServer(t);
 	const other = await server.open();

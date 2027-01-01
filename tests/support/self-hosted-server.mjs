@@ -14,7 +14,8 @@ import { WebSocket } from "ws";
 import { makeBundleDirectory } from "./bundle-directory.mjs";
 
 // The self-hosted server (server/index.ts) in a process of its own. Only Next's pages are left out: every address
-// answers 204, and `/announce` tells the user's live connections about new mail, as a delivery does.
+// answers 204, `/announce` tells the user's live connections about new mail, as a delivery does, and an address with
+// `/fail` in it fails, `/fail-halfway` after its answer began.
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const bundleDirectory = makeBundleDirectory("kite-self-hosted-server-");
@@ -28,6 +29,12 @@ const nextStub = `export default () => ({
 				method: "POST",
 				body: JSON.stringify({ type: "new_message" }),
 			});
+		if (request.url.includes("/fail")) {
+			response.setHeader("Content-Length", "1000");
+			response.setHeader("Set-Cookie", "page=1");
+			if (request.url === "/fail-halfway") await new Promise((resolve) => response.write("half", resolve));
+			throw new Error("The page failed");
+		}
 		response.writeHead(204).end();
 	},
 });`;

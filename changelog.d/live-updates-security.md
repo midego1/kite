@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- On a server you host yourself, a live connection that breaks off no longer affects the others.
+- On a server you host yourself, a live connection that breaks off no longer affects the others. An address that can't be read gets an error page, and others don't notice.

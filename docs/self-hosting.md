@@ -225,8 +225,7 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
   accept request bodies of that size (for nginx, `client_max_body_size 33m`).
   When Drive is routed to an S3 store, browsers send the parts to the store
   directly and the server never sees them.
-- **Updates.** Pull the new image and recreate the container; migrations run
-  at start.
+- **Updates.** See [Updating](#updating).
 - **Logs.** `docker compose logs -f kite`.
 - **Queues.** Jobs are kept in the database on the volume until they are done,
   so a restart loses none: one that was running starts again.
@@ -242,6 +241,36 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
   marked failed after 30 minutes is made again if Kite starts once more before
   03:00 UTC, else at its next time.
   The lock file holds nothing and can stay out of your own copies of the volume.
+
+## Updating
+
+There is no ready-made image to pull: you fetch the new source and build it on
+your own server. Database updates are applied when Kite starts. Back up the
+data first, then run this in the folder you cloned Kite into.
+
+With Docker:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+This builds the new image and replaces the container; the data stays in its
+volume.
+
+Without Docker, stop Kite first, because the second command replaces the
+packages it is running on:
+
+```bash
+git pull
+npm ci
+npm run build:node
+```
+
+Then start Kite again the way you did before
+([Running without Docker](#running-without-docker)).
+
+**Settings → Help & about** shows the version that is running.
 
 ## Email assistant and MCP
 

@@ -10,6 +10,12 @@ export function readAddress(address: string | undefined) {
 	}
 }
 
+/** The trace id Kite gave the answer (`/api/` only), for its log line. */
+export function traceOf(response: ServerResponse): { traceId?: string } {
+	const trace = response.getHeader("traceparent");
+	return typeof trace === "string" ? { traceId: trace.split("-")[1] } : {};
+}
+
 /** One line of text, for a request no page answers. An answer that had already begun is broken off instead. */
 export function answerPlainly(response: ServerResponse, status: number, text: string): void {
 	if (response.writableEnded) return;
@@ -17,8 +23,8 @@ export function answerPlainly(response: ServerResponse, status: number, text: st
 		response.destroy();
 		return;
 	}
-	// What was set for the answer that is not coming, such as its length or its cookies.
-	for (const name of response.getHeaderNames()) response.removeHeader(name);
+	// What was set for the answer that is not coming, such as its length or its cookies. The trace stays.
+	for (const name of response.getHeaderNames()) if (name !== "traceparent") response.removeHeader(name);
 	const line = `${text}\n`;
 	response.writeHead(status, {
 		"Content-Length": Buffer.byteLength(line),

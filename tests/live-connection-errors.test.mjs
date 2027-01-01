@@ -92,11 +92,13 @@ test("a live connection to an address that cannot be read is closed", { timeout:
 test("a failed session lookup closes the connection that asked", { timeout: 60_000 }, async (t) => {
 	const server = await startServer(t);
 	const other = await server.open();
+	// A connection that fails in another way does not keep this one out of the log.
+	await assert.rejects(server.open("ep_session=%"));
 	server.database.exec("ALTER TABLE sessions RENAME TO sessions_away");
 	for (let index = 0; index < 3; index++) await assert.rejects(server.open());
 	server.database.exec("ALTER TABLE sessions_away RENAME TO sessions");
 	await assertOthersGoOn(server, other);
-	assert.equal(server.output.text.split("realtime.connect_failed").length, 2, "logged once");
+	assert.equal(server.output.text.split("realtime.connect_failed").length, 3, "logged once each");
 	assert.ok(!/select|token_hash/i.test(server.output.text), "without the query or its values");
 });
 
@@ -130,7 +132,7 @@ test(
 	},
 );
 
-test("a repeated warning is written once a minute with the number left out", async () => {
+test("a repeated warning is written once a minute per kind of error, with the number left out", async () => {
 	const { createOccasionalWarning } = await bundleModules("kite-live-connection-warning-", [
 		["createOccasionalWarning", "server/runtime/live-connections.ts"],
 	]);
@@ -149,4 +151,16 @@ test("a repeated warning is written once a minute with the number left out", asy
 		["two", 0],
 		["one", 2],
 	]);
+
+	// Another type or code is another kind.
+	written.length = 0;
+	warn("one", new TypeError("x"));
+	warn("one", Object.assign(new Error("x"), { code: "SQLITE_BUSY" }));
+	warn("one", "x");
+	assert.equal(written.length, 3);
+
+	// However many kinds there are, the list ends: the rest of an event counts as one.
+	written.length = 0;
+	for (let index = 0; index < 1_000; index++) warn("many", Object.assign(new Error("x"), { code: `E${index}` }));
+	assert.ok(written.length <= 100, `${written.length} lines`);
 });

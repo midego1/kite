@@ -245,30 +245,77 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
 ## Updating
 
 There is no ready-made image to pull: you fetch the new source and build it on
-your own server. Database updates are applied when Kite starts. Back up the
-data first, then run this in the folder you cloned Kite into.
+your own server. Run the commands below in the folder you cloned Kite into.
 
 With Docker:
 
+1. Stop the `kite` service
+   ([`docker compose stop`](https://docs.docker.com/reference/cli/docker/compose/stop/)).
+   A copy made while Kite is writing may not be usable.
+2. Copy everything in the `mailflare-data` volume to a place outside the source
+   folder, or the copy is sent along into the image build. Docker describes how to
+   [back up a volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
+   Compose puts its project name in front of the volume's name.
+3. Fetch the new source, build the image and replace the container. The data stays
+   in its volume:
+
+   ```bash
+   git pull
+   KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
+   ```
+
+Without Docker:
+
+1. Stop Kite. The update replaces the packages it runs on, and a copy made while
+   it is writing may not be usable.
+2. Copy the data folder (`DATA_DIR`, here `data`) to a place outside the source
+   folder:
+
+   ```bash
+   cp -a data ../kite-data-before-update
+   ```
+
+3. Fetch the new source and build it:
+
+   ```bash
+   git pull
+   npm ci
+   npm run build:node
+   ```
+
+4. Start Kite again the way you did before
+   ([Running without Docker](#running-without-docker)).
+
+Database updates are applied when Kite starts. Before it applies any, Kite saves a
+copy of the database in `backups/pre-migration` in the data folder. That copy holds
+no attachments or other files, so it does not replace your own.
+
+If mail reaches you through the Cloudflare relay, deploy the relay again after the
+server ([Receiving mail](#receiving-mail)).
+
+### Going back
+
+Read [Backup and deployment recovery](runbooks/recovery.md) first: some older
+releases need preparation before they can read newer data. Then stop Kite and check
+out the release you had, for example:
+
 ```bash
-git pull
-KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
+git checkout v2027.01.01.0
 ```
 
-This builds the new image and replaces the container; the data stays in its
-volume.
-
-Without Docker, stop Kite first, because the second command replaces the
-packages it is running on:
+Build and start it with the same commands as above, without `git pull`. If the older
+release cannot use the data as it is now, put your copy back before you start it;
+what came in after the copy is then missing. Without Docker:
 
 ```bash
-git pull
-npm ci
-npm run build:node
+mv data ../kite-data-after-update
+cp -a ../kite-data-before-update data
 ```
 
-Then start Kite again the way you did before
-([Running without Docker](#running-without-docker)).
+With Docker, restore the volume as on Docker's page above. The files must keep their
+owner, because Kite does not run as root in the container.
+
+Run `git switch main` before you update again with `git pull`.
 
 **Settings → Help & about** shows the version and commit that are running.
 

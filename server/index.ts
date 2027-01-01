@@ -43,7 +43,7 @@ import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { resumeInterruptedBackups } from "./runtime/interrupted-backups";
 import { createOccasionalWarning, LIVE_CONNECTION_OPTIONS } from "./runtime/live-connections";
 import { applyMigrations } from "./runtime/migrate";
-import { answerPlainly, readAddress } from "./runtime/plain-answer";
+import { answerPlainly, readAddress, traceOf } from "./runtime/plain-answer";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
 
@@ -173,7 +173,7 @@ async function main() {
 		(request, response) => {
 			// A request that fails ends only itself.
 			answer(request, response).catch((error) => {
-				warnAboutRequest("http.request_failed", error);
+				warnAboutRequest("http.request_failed", error, traceOf(response));
 				answerPlainly(response, 500, "Something went wrong. Try again.");
 			});
 		},

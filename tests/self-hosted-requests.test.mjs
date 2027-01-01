@@ -54,8 +54,10 @@ test("a page that fails gets an error, and the next request is answered", { time
 	const server = await startServer(t);
 	const other = await server.open();
 	// A page, and an address that is not a page.
-	for (const address of ["/fail", "/api/fail"]) {
+	const traces = [];
+	for (const address of ["/api/fail", "/fail"]) {
 		const answer = await ask(server, address);
+		traces.push(/^traceparent: 00-([0-9a-f]{32})-/im.exec(answer)?.[1]);
 		assert.match(answer, /^HTTP\/1\.1 500 /);
 		assert.ok(answer.endsWith("Something went wrong. Try again.\n"));
 		assert.doesNotMatch(answer, /set-cookie|content-length: 1000/i, "nothing of the answer that failed");
@@ -66,5 +68,8 @@ test("a page that fails gets an error, and the next request is answered", { time
 	assert.match(half, /^HTTP\/1\.1 200 /);
 	assert.ok(half.endsWith("half"));
 	await assertServerGoesOn(server, other);
-	assert.equal(logged(server, "http.request_failed").length, 1, "logged once a minute");
+	const lines = logged(server, "http.request_failed");
+	assert.equal(lines.length, 1, "logged once a minute");
+	assert.ok(traces[0], "an API answer keeps its trace");
+	assert.deepEqual([lines[0].traceId, traces[1]], [traces[0], undefined]);
 });

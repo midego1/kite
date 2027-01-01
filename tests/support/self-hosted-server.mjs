@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after } from "node:test";
@@ -78,11 +78,9 @@ async function freePort() {
 	return port;
 }
 
-/** The server on a database of its own with one signed-in account, until the test is over. */
-export async function startServer(t) {
+/** Starts the server on a free port; undefined when something else took that port in the meantime. */
+async function launch(dataDir) {
 	const port = await freePort();
-	const dataDir = join(bundleDirectory, `data-${port}`);
-	mkdirSync(dataDir);
 	const child = spawn(process.execPath, [serverFile], {
 		cwd: root,
 		env: {
@@ -99,6 +97,20 @@ export async function startServer(t) {
 	});
 	const output = { text: "" };
 	for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output.text += data));
+	while (!output.text.includes("Kite listening")) {
+		if (child.exitCode !== null && output.text.includes("EADDRINUSE")) return undefined;
+		assert.equal(child.exitCode, null, output.text);
+		await sleep(50);
+	}
+	return { child, output, port };
+}
+
+/** The server on a database of its own with one signed-in account, until the test is over. */
+export async function startServer(t) {
+	const dataDir = mkdtempSync(join(bundleDirectory, "data-"));
+	const launched = (await launch(dataDir)) ?? (await launch(dataDir));
+	assert.ok(launched, "no free port");
+	const { child, output, port } = launched;
 	const ended = once(child, "exit");
 	const sockets = [];
 	t.after(async () => {
@@ -109,10 +121,6 @@ export async function startServer(t) {
 		await ended;
 		clearTimeout(force);
 	});
-	while (!output.text.includes("Kite listening")) {
-		assert.equal(child.exitCode, null, output.text);
-		await sleep(50);
-	}
 	const database = new Database(
 		join(
 			dataDir,
@@ -129,9 +137,9 @@ export async function startServer(t) {
 		.run(createHash("sha256").update(SESSION).digest("hex"), now + 3600, now);
 
 	const origin = `http://127.0.0.1:${port}`;
-	const open = async () => {
+	const open = async (cookie = `ep_session=${SESSION}`) => {
 		const socket = new WebSocket(`${origin.replace("http", "ws")}/api/realtime`, {
-			headers: { Cookie: `ep_session=${SESSION}`, Origin: origin },
+			headers: { Cookie: cookie, Origin: origin },
 		});
 		sockets.push(socket);
 		await once(socket, "open");

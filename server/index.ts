@@ -41,6 +41,7 @@ import { whenAlone } from "./runtime/data-lock";
 import { createNodeRuntime } from "./runtime/env";
 import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { resumeInterruptedBackups } from "./runtime/interrupted-backups";
+import { LIVE_CONNECTION_OPTIONS, warnAboutLiveConnection } from "./runtime/live-connections";
 import { applyMigrations } from "./runtime/migrate";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
@@ -164,16 +165,18 @@ async function main() {
 		},
 	);
 
-	const wss = new WebSocketServer({ noServer: true });
+	const wss = new WebSocketServer(LIVE_CONNECTION_OPTIONS);
 	server.on("upgrade", (request, socket, head) => {
-		const { pathname } = parse(request.url ?? "/");
-		if (pathname !== "/api/realtime") {
-			// Next's own dev-mode HMR socket, or anything else, is not ours.
-			if (dev) app.getUpgradeHandler()(request, socket, head);
-			else socket.destroy();
-			return;
-		}
+		// For as long as the connection lasts: one that breaks off only ends itself.
+		socket.on("error", () => socket.destroy());
 		void (async () => {
+			const { pathname } = parse(request.url ?? "/");
+			if (pathname !== "/api/realtime") {
+				// Next's own dev-mode HMR socket, or anything else, is not ours.
+				if (dev) await app.getUpgradeHandler()(request, socket, head);
+				else socket.destroy();
+				return;
+			}
 			// A browser's session cookie from this site, or a native app's access token (`authorizeRealtimeConnect`).
 			const caller = await authorizeRealtimeConnect(env, upgradeRequest(request));
 			if (!caller.ok) {
@@ -186,7 +189,7 @@ async function main() {
 			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(caller.userId, ws, caller.credential));
 		})().catch((error) => {
 			// A failed lookup must not leave the socket hanging.
-			console.error("Realtime session lookup failed", error);
+			warnAboutLiveConnection("realtime.connect_failed", error);
 			socket.destroy();
 		});
 	});

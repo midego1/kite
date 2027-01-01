@@ -10,6 +10,7 @@ import {
 } from "@/lib/realtime/hub-utils";
 import type { HubSubscription, HubSubscriptionHandlers } from "@/lib/realtime/subscribe";
 import type { RevisionPing, RevisionNotification } from "@/lib/realtime/types";
+import { warnAboutLiveConnection } from "./live-connections";
 
 /** What the registry needs of a socket: a `ws` WebSocket, or the server end of an in-process subscription. */
 interface RealtimeSocket {
@@ -17,6 +18,7 @@ interface RealtimeSocket {
 	close(code?: number, reason?: string): void;
 	on(event: "message", listener: (data: { toString(): string }) => void): unknown;
 	on(event: "close", listener: () => void): unknown;
+	on(event: "error", listener: (error: Error) => void): unknown;
 }
 
 function closeQuietly(socket: RealtimeSocket, code: number, reason: string): void {
@@ -46,9 +48,13 @@ class InProcessSocket implements RealtimeSocket {
 		this.end(true);
 	}
 
-	on(event: "message" | "close", listener: ((data: { toString(): string }) => void) | (() => void)) {
+	on(
+		event: "message" | "close" | "error",
+		listener: ((data: { toString(): string }) => void) | (() => void) | ((error: Error) => void),
+	) {
 		if (event === "message") this.messageListeners.push(listener as (data: { toString(): string }) => void);
-		else this.closeListeners.push(listener as () => void);
+		// Nothing in this process reports an error on a subscription; it only ends.
+		else if (event === "close") this.closeListeners.push(listener as () => void);
 		return this;
 	}
 
@@ -118,6 +124,8 @@ export class RealtimeHubRegistry {
 				socket.send(JSON.stringify(notification));
 			})().catch(() => socket.close(1011, "Revision lookup failed"));
 		});
+		// An unreadable or too large message: `ws` closes this connection itself, and the others go on.
+		socket.on("error", (error) => warnAboutLiveConnection("realtime.connection_failed", error));
 		socket.on("close", () => {
 			set.delete(socket);
 			if (set.size === 0) this.sockets.delete(userId);

@@ -54,6 +54,8 @@ await build({
 			export { importMessagesToMailbox } from "./src/lib/import/service.ts";
 			export { DELETE as draftFileRoute } from "./src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts";
 			export { DELETE as draftRoute, GET as draftOpenRoute, PATCH as draftSaveRoute } from "./src/app/api/drafts/[id]/route.ts";
+			export { POST as draftFilesRoute } from "./src/app/api/drafts/[id]/attachments/route.ts";
+			export { draftVersion } from "./src/lib/email/draft-version.ts";
 			export { GET as apiMessagesRoute } from "./src/app/api/v1/messages/route.ts";
 			export { deleteMailboxWithContents } from "./src/lib/mailboxes/delete.ts";
 			export { runTrashRetention } from "./src/lib/email/trash-retention.ts";
@@ -180,13 +182,13 @@ const breathe = () => new Promise((resolve) => setImmediate(() => setImmediate(r
 /**
  * `outage` is null, "blocked" (the store's name does not resolve, so the router leaves it out and answers null),
  * "network" (every request to it fails) or "config" (the saved stores cannot be read). `runtime` is "node" or
- * "cloudflare"; Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
+ * "cloudflare"; `state.receive(stream)` reads a file sent in pieces. Cloudflare resolves no names itself, so there a store is blocked by an address Kite refuses.
  *
  * `state.refused` names objects a healthy store refuses for good, by path (a function answers request by request); `state.outageFrom` the one whose request
- * starts an outage. `state.fault(method, path)` answers for any request with what it fails with, or null.
+ * starts an outage. `timers` are further clocks the test moves itself (`setTimeout`). `state.fault(method, path)` answers for any request with what it fails with, or null.
  */
-export async function outageFixture(t, { runtime = "node" } = {}) {
-	t.mock.timers.enable({ apis: ["Date"], now: START });
+export async function outageFixture(t, { runtime = "node", timers = [] } = {}) {
+	t.mock.timers.enable({ apis: ["Date", ...timers], now: START });
 	const database = new app.SqliteDatabase(migrated);
 	const files = mkdtempSync(join(tmpdir(), "kite-storage-outage-"));
 	t.after(() => {
@@ -225,7 +227,10 @@ export async function outageFixture(t, { runtime = "node" } = {}) {
 				return new Response(`<Error><Code>${refusal.code}</Code><Message>No</Message></Error>`, {
 					status: refusal.status,
 				});
-			return answerFromStore(state.objects, url, init);
+			// A large file comes in pieces, as fast as the line of the test lets it.
+			const receive = state.receive ?? ((body) => new Response(body).arrayBuffer());
+			const body = init.body instanceof ReadableStream ? await receive(init.body) : init.body;
+			return answerFromStore(state.objects, url, { ...init, body });
 		}
 		if (url.host === "api.resend.com") {
 			const mail = JSON.parse(init.body);

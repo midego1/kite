@@ -4,6 +4,7 @@ import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { putWhileMoving } from "@/lib/storage/watched-put";
 import { databaseState } from "@/lib/backups/restore-job-store";
 import { isSameDatabase, wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { sha256Hex } from "@/lib/aws/sigv4";
@@ -345,16 +346,28 @@ export function needsOwnObjects(error: unknown): boolean {
 	);
 }
 
-/** Writes `content` as a new object for `row`; the key is unique to the row, so nobody else names it. */
+/**
+ * Writes `content` as a new object for `row`; the key is unique to the row, so nobody else names it. A store that hangs
+ * counts as out of reach (`putWhileMoving`), and what it may still make of the file is deleted.
+ */
 export async function putAttachmentObject(
 	env: CloudflareEnv,
 	row: SharedAttachmentRow,
 	content: ArrayBuffer,
 ): Promise<string> {
 	const r2Key = attachmentObjectKey(row.messageId, row.id);
-	await env.BUCKET.put(r2Key, content, {
-		httpMetadata: { contentType: row.contentType },
-		customMetadata: { filename: row.filename, messageId: row.messageId },
+	const put = () =>
+		env.BUCKET.put(r2Key, content, {
+			httpMetadata: { contentType: row.contentType },
+			customMetadata: { filename: row.filename, messageId: row.messageId },
+		});
+	await putWhileMoving(content.byteLength, put, async (write) => {
+		// A binding cannot be ended: when the file arrives after all it is deleted then, or by the queue.
+		void write.then(
+			() => deleteObjectsOrLater(env, [r2Key]),
+			() => {},
+		);
+		await rememberDeletes(env, { keys: [r2Key], stores: [] });
 	});
 	return r2Key;
 }

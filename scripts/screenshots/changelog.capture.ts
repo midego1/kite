@@ -679,7 +679,45 @@ async function openClosedUnsaved(page: Page): Promise<Page> {
 	return page;
 }
 
+/** A draft that was also changed in another tab: the composer offers the choice between the two versions. */
+async function openTwoVersions(page: Page): Promise<Page> {
+	const api = await apiContext(STORAGE_STATE);
+	const { mailboxes } = (await (await api.get("/api/mailboxes")).json()) as {
+		mailboxes: { id: string; localPart: string }[];
+	};
+	const mailboxId = mailboxes.find(({ localPart }) => SUPPORT_ADDRESS.startsWith(`${localPart}@`))?.id;
+	const draft = (html: string) => ({
+		mailboxId,
+		from: SUPPORT_ADDRESS,
+		to: "noor@example.org",
+		subject: "Quote for the spring order",
+		html: `<p>${html}</p>`,
+		text: html,
+	});
+	const created = await api.post("/api/drafts", { data: draft("Hi Noor, here is the quote.") });
+	expect(created.ok(), await created.text()).toBe(true);
+	const { id } = ((await created.json()) as { draft: { id: string } }).draft;
+	await page.goto(`/drafts/${id}?inbox=classic`);
+	const composer = page.locator("form[data-compose-sheet]");
+	const body = composer.getByRole("textbox", { name: "Message body" });
+	await expect(body).toContainText("here is the quote", { timeout: 60_000 });
+	const changed = await api.patch(`/api/drafts/${id}`, { data: draft("Hi Noor, the quote follows on Monday.") });
+	expect(changed.ok(), await changed.text()).toBe(true);
+	await body.click();
+	await page.keyboard.press("ControlOrMeta+End");
+	await page.keyboard.type(" It is valid until the end of March.");
+	await expect(composer.getByRole("button", { name: "Keep mine" })).toBeVisible();
+	await api.dispose();
+	return page;
+}
+
 const SHOTS: Shot[] = [
+	{
+		name: "2026-12-31-draft-two-versions",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openTwoVersions,
+	},
 	{
 		// A reply closed just before a save that failed: Kite says it is not saved and offers to open it again.
 		name: "2026-12-30-closed-message-unsaved-light",

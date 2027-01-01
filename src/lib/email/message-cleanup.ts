@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { messages } from "@/db/schema";
 import { messageAttachmentKeys } from "@/lib/email/attachments";
@@ -8,22 +8,27 @@ import { htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 /**
  * Deletes a message (drafts, templates, JMAP, import rollback, the assistant) and then the objects only it used. The
  * row goes first and its attachment rows cascade with it; an attachment object shared with another message (a send
- * from this draft, the message it forwards) stays (`docs/specs/attachments-once.md` §5.4).
+ * from this draft, the message it forwards) stays (`docs/specs/attachments-once.md` §5.4). False, with nothing deleted,
+ * when the row does not meet `only` any more.
  */
 export async function deleteMessageWithObjects(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	id: string,
 	rawR2Key: string | null,
-): Promise<void> {
+	only?: SQL,
+): Promise<boolean> {
 	const attachmentKeys = await messageAttachmentKeys(env, [id]);
-	await db.delete(messages).where(eq(messages.id, id));
+	const remove = db.delete(messages).where(and(eq(messages.id, id), only));
+	if (!only) await remove;
+	else if (!(await remove.returning({ id: messages.id })).length) return false;
 	await deleteUnreferencedObjects(env, {
 		attachmentKeys,
 		rawKeys: [rawR2Key],
 		// The offloaded HTML body, when there is one; deleting a missing object is a no-op.
 		ownedKeys: [htmlBodyObjectKey(id)],
 	});
+	return true;
 }
 
 /**

@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useCompose, type InlineDraftKind } from "@/components/compose/compose-context";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
+import { openReplyWhenMade } from "@/components/compose/late-reply";
 import { useInlineComposerHost } from "@/components/compose/inline-composer-host";
 import { reportReadOnlyAnswer } from "@/components/messages/list-action-toast";
 import { useMessageAccess } from "@/components/messages/use-message-access";
@@ -108,19 +109,22 @@ export function useMessageReply({
 			setPending(mode);
 			setError(null);
 			try {
-				const draftId = await createReplyDraft({
-					original: messageMeta,
-					mailboxId,
-					senderAddress,
-					ownAddress,
-					subject,
-					bodyText,
-					bodyHtml,
-					sentAt,
-					recipients: getReplyRecipients(replyable, ownAddresses, mode),
-					threading: getReplyThreading(replyable),
-				});
-				openDraftComposer(draftId, { inlineFor, kind: mode, source });
+				const create = () =>
+					createReplyDraft({
+						original: messageMeta,
+						mailboxId,
+						senderAddress,
+						ownAddress,
+						subject,
+						bodyText,
+						bodyHtml,
+						sentAt,
+						recipients: getReplyRecipients(replyable, ownAddresses, mode),
+						threading: getReplyThreading(replyable),
+					});
+				await openReplyWhenMade(create, (draftId, late) =>
+					openDraftComposer(draftId, { inlineFor, kind: mode, source }, late),
+				);
 			} catch (replyError) {
 				setError(replyError instanceof Error ? replyError.message : t("Could not start reply"));
 			} finally {
@@ -161,14 +165,17 @@ export function useMessageReply({
 		setPending("forward");
 		setError(null);
 		try {
-			const draftId = await createForwardDraft({
-				mailboxId,
-				ownAddress,
-				message: { ...message, ...messageMeta },
-				bodyText,
-				bodyHtml,
-			});
-			openDraftComposer(draftId, { inlineFor, kind: "forward", source });
+			const create = () =>
+				createForwardDraft({
+					mailboxId,
+					ownAddress,
+					message: { ...message, ...messageMeta },
+					bodyText,
+					bodyHtml,
+				});
+			await openReplyWhenMade(create, (draftId, late) =>
+				openDraftComposer(draftId, { inlineFor, kind: "forward", source }, late),
+			);
 		} catch (forwardError) {
 			setError(forwardError instanceof Error ? forwardError.message : t("Could not start forward"));
 		} finally {

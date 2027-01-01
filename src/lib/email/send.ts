@@ -30,8 +30,8 @@ import { recordConnectedSend, requeueAfterRefusal, submissionFor } from "@/lib/e
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { asItLeaves } from "@/lib/email/text-only-mark-utils";
 import { rekeyConversationNotes } from "@/lib/notes/service";
-import { assertNotSuppressed } from "@/lib/email/suppression";
-import { SuppressedRecipientError, suppressedAtDeliveryMessage } from "@/lib/email/suppression-utils";
+import { assertNotSuppressed, assertStillDeliverable } from "@/lib/email/suppression";
+import { noteFailedDelivery } from "@/lib/email/send-outcome";
 
 export type SendEmailInput = {
 	userId: string;
@@ -95,6 +95,8 @@ export type PreparedDelivery = {
 	queued?: true;
 	/** Its time, when Send now took it ahead of its queue message (`giveBackJobClaim`). */
 	requeueFor?: Date;
+	/** Set once it is handed to the provider: from then on a failure may leave open whether it went out. */
+	handedOver?: true;
 };
 
 function toRecipientList(value: string | string[] | undefined): string[] {
@@ -227,6 +229,8 @@ export async function sendEmail(
 		try {
 			await enqueueScheduledDelivery(env, delivery, scheduledAt);
 		} catch (error) {
+			// The queue may have taken it all the same.
+			noteFailedDelivery(error);
 			if ((await dropNewSend(env, messageId, jobId)) === "dropped") throw error;
 		}
 		return { messageId, scheduled: true };
@@ -237,7 +241,10 @@ export async function sendEmail(
 
 /** An immediate send whose claim was taken back before the provider call was not delivered: say so. */
 async function deliverOrThrow(env: CloudflareEnv, delivery: PreparedDelivery): Promise<{ retrying?: true }> {
-	const outcome = await deliverEmail(env, delivery);
+	const outcome = await deliverEmail(env, delivery).catch((error: unknown) => {
+		if (delivery.handedOver) noteFailedDelivery(error);
+		throw error;
+	});
 	if (outcome === "taken_back") throw new Error("The send was taken back before it was delivered");
 	return outcome === "retrying" ? { retrying: true } : {};
 }
@@ -322,6 +329,7 @@ async function deliverEmail(
 			console.warn(`Outbound job ${jobId} for ${messageId} is no longer claimed; not delivering`);
 			return "taken_back";
 		}
+		delivery.handedOver = true;
 		response = await sendThroughProvider(
 			env,
 			provider,
@@ -548,16 +556,6 @@ export function preparedDeliveryFromJob(
 		attempt: Math.max(1, Math.floor(Number(attempt) || 1)),
 		queued: true,
 	};
-}
-
-/** The list check at delivery: the refusal says why the message was not sent and what to do. */
-async function assertStillDeliverable(env: CloudflareEnv, input: SendEmailInput, recipients: string[]) {
-	try {
-		await assertNotSuppressed(env, input.userId, recipients, input.confirmedSuppressed);
-	} catch (error) {
-		if (error instanceof SuppressedRecipientError) throw new Error(suppressedAtDeliveryMessage(error.addresses));
-		throw error;
-	}
 }
 
 /**

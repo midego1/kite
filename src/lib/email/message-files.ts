@@ -21,6 +21,7 @@ import { isAttachmentSharingEnabled } from "./attachment-storage-utils";
 import type { AttachmentRow, SharedAttachmentRow } from "./attachment-storage-types";
 import type { AttachmentMetadata } from "./attachment-types";
 import { rollBackStoredAttachments, storedMetadata } from "./attachments";
+import { rememberDeletes } from "./object-deletes";
 
 const log = createLogger("attachments");
 
@@ -195,8 +196,11 @@ export async function attachFiles(
 			const again = !ownObjects && needsOwnObjects(error);
 			if (message && !again) {
 				await removeNewMessage(env, messageId, message);
-				await removeObjects();
-			} else await rollBackStoredAttachments(env, run.ids, run.written);
+				// A storage that was given up can hang on the delete as well: the queue does that.
+				const keys = [...run.written, ...(message.rawKey ? [message.rawKey] : [])];
+				if (!(error instanceof StorageOutOfReachError)) await removeObjects();
+				else if (keys.length) await rememberDeletes(env, { keys, stores: [] }, error);
+			} else await rollBackStoredAttachments(env, run.ids, run.written, error);
 			if (again) return null;
 			throw error;
 		}

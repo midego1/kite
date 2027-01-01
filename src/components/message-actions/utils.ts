@@ -22,6 +22,7 @@ import {
 	textOnlyQuoteMark,
 	type TextOnlyQuote,
 } from "@/components/compose/text-only-quote-utils";
+import { draftSeen } from "@/components/compose/draft-versions";
 import { bodiesToQuote } from "./original-message";
 import type {
 	BlockMessageContactInput,
@@ -305,11 +306,15 @@ export async function createForwardDraft({ mailboxId, ownAddress, message, bodyT
 			forwardOfMessageId: message.id,
 		}),
 	});
-	const data = (await response.json()) as { draft?: { id: string; missingAttachments?: string[] }; error?: string };
+	const data = (await response.json()) as {
+		draft?: { id: string; version?: string; missingAttachments?: string[] };
+		error?: string;
+	};
 	if (!response.ok || !data.draft) throw new Error(data.error ?? t("Unable to start forward"));
 	const missing = data.draft.missingAttachments ?? [];
 	if (missing.length)
 		toast.error(t("Not in this forward, because they are no longer stored: {names}", { names: missing.join(", ") }));
+	draftSeen(data.draft.id, data.draft.version);
 	return data.draft.id;
 }
 
@@ -346,9 +351,10 @@ export async function createReplyDraft({
 		}),
 	});
 	const data = (await response.json()) as {
-		draft?: { id: string };
+		draft?: { id: string; version?: string };
 		error?: string;
 	};
 	if (!response.ok || !data.draft) throw new Error(data.error ?? t("Unable to create reply draft"));
+	draftSeen(data.draft.id, data.draft.version);
 	return data.draft.id;
 }

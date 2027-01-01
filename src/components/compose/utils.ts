@@ -1,13 +1,17 @@
 import { authFetch } from "@/lib/auth/client";
+import { D1_PRIMARY_READ_HEADER } from "@/lib/d1-session-utils";
 import type { ComposeAttachment, ComposeDraft, ComposeThreading, DraftResponse } from "./types";
+import type { SentAnswer } from "./undo-send-types";
 import { isolateDirection } from "@/lib/bidi-utils";
 import { formatOneDecimal, t } from "@/lib/i18n/translator";
 
 /** The draft no longer exists, or is not this user's. */
 export class DraftGoneError extends Error {}
 
-export async function fetchDraft(draftId: string): Promise<ComposeDraft> {
-	const res = await authFetch(`/api/drafts/${draftId}`);
+/** `primary`: as it is at this moment, for a comparison with what was just saved. */
+export async function fetchDraft(draftId: string, { primary = false } = {}): Promise<ComposeDraft> {
+	const init = primary ? { headers: { [D1_PRIMARY_READ_HEADER]: "1" } } : undefined;
+	const res = await authFetch(`/api/drafts/${draftId}`, init);
 	const json = (await res.json()) as DraftResponse;
 
 	if (!res.ok || !json.draft) {
@@ -57,6 +61,34 @@ export function buildSendFormData(input: {
 		form.append("attachments", attachment.file);
 	}
 	return form;
+}
+
+type SendResult = SentAnswer & {
+	error?: unknown;
+	code?: string;
+	addresses?: unknown;
+	missing?: string[];
+	/** With an error status: the message has certainly not gone out. */
+	notSent?: boolean;
+};
+
+/**
+ * Asks the server to send; `status` is 0 when no answer came, or one that cannot be read. When it was not `ok`, `reason`
+ * says why the message was not sent, or is null when it may have been sent all the same: a failing server, or a proxy
+ * that stopped waiting (408), does not know, unless the server says that it does (`notSent`).
+ */
+export async function postSend(
+	body: FormData,
+): Promise<{ ok: boolean; status: number; data: SendResult; reason: string | null }> {
+	try {
+		const res = await authFetch("/api/send", { method: "POST", body });
+		const data = (await res.json()) as SendResult;
+		const known = (res.status < 500 && res.status !== 408) || data.notSent === true;
+		const reason = typeof data.error === "string" ? data.error : t("Send failed");
+		return { ok: res.ok, status: res.status, data, reason: known ? reason : null };
+	} catch {
+		return { ok: false, status: 0, data: {}, reason: null };
+	}
 }
 
 export function formatAttachmentSize(size: number): string {

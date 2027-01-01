@@ -4,6 +4,7 @@ import { createElement, useRef, useState } from "react";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { Ban, FileCode2, Forward, Mail, MailOpen, MoreVertical, Reply, ReplyAll, Star } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
+import { openReplyWhenMade } from "@/components/compose/late-reply";
 import { useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { MessageSourceDialog } from "@/components/messages/message-source-dialog";
 import { usePaletteSource } from "@/components/shortcuts/palette-registry";
@@ -140,19 +141,20 @@ export function ThreadMessageActions({
 		setPending(true);
 		setError(null);
 		try {
-			const draftId = await createReplyDraft({
-				original: message,
-				mailboxId,
-				senderAddress: message.fromAddr,
-				ownAddress: replyFromAddress,
-				subject: message.subject,
-				bodyText: message.textBody,
-				bodyHtml: message.htmlBody,
-				sentAt: message.createdAt,
-				recipients: getReplyRecipients(message, ownAddresses, mode),
-				threading: getReplyThreading(message),
-			});
-			openDraftComposer(draftId);
+			const create = () =>
+				createReplyDraft({
+					original: message,
+					mailboxId,
+					senderAddress: message.fromAddr,
+					ownAddress: replyFromAddress,
+					subject: message.subject,
+					bodyText: message.textBody,
+					bodyHtml: message.htmlBody,
+					sentAt: message.createdAt,
+					recipients: getReplyRecipients(message, ownAddresses, mode),
+					threading: getReplyThreading(message),
+				});
+			await openReplyWhenMade(create, (draftId, late) => openDraftComposer(draftId, undefined, late));
 		} catch (nextError) {
 			setError(nextError instanceof Error ? nextError.message : t("Could not start reply"));
 		} finally {
@@ -165,14 +167,15 @@ export function ThreadMessageActions({
 		setPending(true);
 		setError(null);
 		try {
-			const draftId = await createForwardDraft({
-				mailboxId,
-				ownAddress: replyFromAddress,
-				message,
-				bodyText: message.textBody,
-				bodyHtml: message.htmlBody,
-			});
-			openDraftComposer(draftId);
+			const create = () =>
+				createForwardDraft({
+					mailboxId,
+					ownAddress: replyFromAddress,
+					message,
+					bodyText: message.textBody,
+					bodyHtml: message.htmlBody,
+				});
+			await openReplyWhenMade(create, (draftId, late) => openDraftComposer(draftId, undefined, late));
 		} catch (nextError) {
 			setError(nextError instanceof Error ? nextError.message : t("Could not start forward"));
 		} finally {

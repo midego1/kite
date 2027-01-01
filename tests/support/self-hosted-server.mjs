@@ -35,7 +35,8 @@ await build({
 	entryPoints: [join(root, "server/index.ts")],
 	outfile: serverFile,
 	bundle: true,
-	sourcemap: "inline",
+	// No source map: a bundle of the whole server stays out of the coverage of files it only carries (`bundleModules`).
+	sourcemap: false,
 	absWorkingDir: root,
 	platform: "node",
 	format: "esm",
@@ -80,7 +81,6 @@ export async function startServer(t) {
 		env: {
 			PATH: process.env.PATH,
 			NODE_ENV: "production",
-			NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE ?? "",
 			DATA_DIR: dataDir,
 			HOST: "127.0.0.1",
 			PORT: String(port),

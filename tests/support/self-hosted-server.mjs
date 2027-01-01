@@ -78,8 +78,11 @@ async function freePort() {
 	return port;
 }
 
-/** Starts the server on a free port; undefined when something else took that port in the meantime. */
-async function launch(dataDir) {
+/**
+ * Starts the server on a free port, and stops it when the test is over, also one that never got as far as listening.
+ * Undefined when something else took that port in the meantime.
+ */
+async function launch(t, dataDir, sockets) {
 	const port = await freePort();
 	const child = spawn(process.execPath, [serverFile], {
 		cwd: root,
@@ -95,24 +98,7 @@ async function launch(dataDir) {
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const output = { text: "" };
-	for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output.text += data));
-	while (!output.text.includes("Kite listening")) {
-		if (child.exitCode !== null && output.text.includes("EADDRINUSE")) return undefined;
-		assert.equal(child.exitCode, null, output.text);
-		await sleep(50);
-	}
-	return { child, output, port };
-}
-
-/** The server on a database of its own with one signed-in account, until the test is over. */
-export async function startServer(t) {
-	const dataDir = mkdtempSync(join(bundleDirectory, "data-"));
-	const launched = (await launch(dataDir)) ?? (await launch(dataDir));
-	assert.ok(launched, "no free port");
-	const { child, output, port } = launched;
 	const ended = once(child, "exit");
-	const sockets = [];
 	t.after(async () => {
 		// The server waits for open connections before it stops.
 		for (const socket of sockets) socket.terminate();
@@ -121,6 +107,24 @@ export async function startServer(t) {
 		await ended;
 		clearTimeout(force);
 	});
+	const output = { text: "" };
+	for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output.text += data));
+	while (!output.text.includes("Kite listening")) {
+		const stopped = child.exitCode !== null || child.signalCode !== null;
+		if (stopped && output.text.includes("EADDRINUSE")) return undefined;
+		assert.ok(!stopped, output.text);
+		await sleep(50);
+	}
+	return { child, output, port };
+}
+
+/** The server on a database of its own with one signed-in account, until the test is over. */
+export async function startServer(t) {
+	const dataDir = mkdtempSync(join(bundleDirectory, "data-"));
+	const sockets = [];
+	const launched = (await launch(t, dataDir, sockets)) ?? (await launch(t, dataDir, sockets));
+	assert.ok(launched, "no free port");
+	const { child, output, port } = launched;
 	const database = new Database(
 		join(
 			dataDir,

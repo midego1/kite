@@ -255,7 +255,8 @@ With Docker:
 2. Copy everything in the `mailflare-data` volume to a place outside the source
    folder, or the copy is sent along into the image build. Docker describes how to
    [back up a volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
-   Compose puts its project name in front of the volume's name.
+   Compose puts its project name in front of the volume's name. Give every copy a
+   name of its own, for example with the date.
 3. Fetch the new source, build the image and replace the container. The data stays
    in its volume:
 
@@ -269,10 +270,11 @@ Without Docker:
 1. Stop Kite. The update replaces the packages it runs on, and a copy made while
    it is writing may not be usable.
 2. Copy the data folder (`DATA_DIR`, here `data`) to a place outside the source
-   folder:
+   folder. The date and time give every copy a name of its own; a folder with that
+   name must not exist yet, or the new copy ends up inside the old one:
 
    ```bash
-   cp -a data ../kite-data-before-update
+   cp -a data ../kite-data-$(date +%Y-%m-%d-%H%M)
    ```
 
 3. Fetch the new source and build it:
@@ -305,15 +307,21 @@ git checkout v2027.01.01.0
 
 Build and start it with the same commands as above, without `git pull`. If the older
 release cannot use the data as it is now, put your copy back before you start it;
-what came in after the copy is then missing. Without Docker:
+what came in after the copy is then missing.
+
+Without Docker, first move the current data folder away, so that no newer file stays
+beside the older database. Then put the copy you made before the update in its place;
+fill in the date and time in its name:
 
 ```bash
-mv data ../kite-data-after-update
-cp -a ../kite-data-before-update data
+mv data ../kite-data-newer-$(date +%Y-%m-%d-%H%M)
+cp -a ../kite-data-2027-01-01-0930 data
 ```
 
-With Docker, restore the volume as on Docker's page above. The files must keep their
-owner, because Kite does not run as root in the container.
+With Docker, restore the copy into an empty or a new volume, as on Docker's page
+above. A newer `kite.sqlite-wal` left beside the older database would bring newer data
+back into it or damage it. The files must keep their owner, because Kite does not run
+as root in the container.
 
 Run `git switch main` before you update again with `git pull`.
 

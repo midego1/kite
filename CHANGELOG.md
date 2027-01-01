@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2027.01.01.1] - 2027-01-01
+
+### Security
+
+- If you host Kite on your own server, [update it](https://github.com/midego1/kite/blob/main/docs/self-hosting.md#operations). Someone with an account on it could slow the server down or make it run out of memory through the connection for live updates. Updating solves this, and there is nothing else to do.
+
 ## [2027.01.01.0] - 2027-01-01
 
 ### Fixed

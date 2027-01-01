@@ -10,7 +10,9 @@ import {
 } from "@/lib/realtime/hub-utils";
 import type { HubSubscription, HubSubscriptionHandlers } from "@/lib/realtime/subscribe";
 import type { RevisionPing, RevisionNotification } from "@/lib/realtime/types";
-import { warnAboutLiveConnection } from "./live-connections";
+import { createOccasionalWarning } from "./live-connections";
+
+const warnAboutLiveConnection = createOccasionalWarning();
 
 /** What the registry needs of a socket: a `ws` WebSocket, or the server end of an in-process subscription. */
 interface RealtimeSocket {

@@ -252,7 +252,7 @@ With Docker:
 
 ```bash
 git pull
-docker compose up -d --build
+KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
 ```
 
 This builds the new image and replaces the container; the data stays in its
@@ -270,7 +270,7 @@ npm run build:node
 Then start Kite again the way you did before
 ([Running without Docker](#running-without-docker)).
 
-**Settings → Help & about** shows the version that is running.
+**Settings → Help & about** shows the version and commit that are running.
 
 ## Email assistant and MCP
 

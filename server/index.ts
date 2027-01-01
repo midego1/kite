@@ -41,7 +41,7 @@ import { whenAlone } from "./runtime/data-lock";
 import { createNodeRuntime } from "./runtime/env";
 import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
 import { resumeInterruptedBackups } from "./runtime/interrupted-backups";
-import { LIVE_CONNECTION_OPTIONS, warnAboutLiveConnection } from "./runtime/live-connections";
+import { createOccasionalWarning, LIVE_CONNECTION_OPTIONS } from "./runtime/live-connections";
 import { applyMigrations } from "./runtime/migrate";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
@@ -52,6 +52,7 @@ import { startSmtpListener } from "./runtime/smtp";
  * schedule, the same jobs worker.ts spreads across Cloudflare products.
  */
 const logger = createLogger("node-http");
+const warnAboutLiveConnection = createOccasionalWarning();
 
 async function main() {
 	const port = Number(process.env.PORT ?? 3000);

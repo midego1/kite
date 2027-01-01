@@ -35,5 +35,3 @@ export function createOccasionalWarning(
 		logger.warn(event, { error, skipped: last?.skipped ?? 0 });
 	};
 }
-
-export const warnAboutLiveConnection = createOccasionalWarning();

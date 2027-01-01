@@ -182,7 +182,7 @@
 			"fflate": "0.7.5"
 		},
 		"mailauth": {
-			"fast-xml-parser": "5.12.1"
+			"fast-xml-parser": "^5.12.1"
 		},
 		"undici": "$undici",
 		"ws": "$ws"

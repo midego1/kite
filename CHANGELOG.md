@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2027.01.01.0] - 2027-01-01
+
+### Fixed
+
+- A message you close is kept until it is saved: if saving fails or gets no answer, Kite says so and you can open it again. Leaving the page asks first while something is not saved.
+  ![A notice that a message is not saved, with Open again and Discard](/changelog/2026-12-30-closed-message-unsaved-light.webp)
+- Replying no longer hangs while the mail storage does not answer, and **Try again** shows when it failed and leaves a quote alone that was changed elsewhere, also after Undo.
+- Removing a domain now says why it did not work.
+- The "Database updated" note now also stays while the pointer rests on it when you clicked **Update now** and did not move the mouse. It used to disappear after eight seconds.
+- On a server you host yourself, half written files that a stopped server left behind are now removed after a week. Before, they stayed on the disk for good, and one could be as large as a whole backup.
+- A backup that several files hold up goes on more often instead of ending as interrupted. A mail file that changed after it was copied no longer counts as missing from that backup.
+- A restored mail file counts as not checked when its copy in the backup is not what was backed up. Before, it could count as checked.
+- One mail file that could not be copied no longer keeps all files after it out of a backup or a restore. Kite leaves that file out, says how many are missing, and tries it again with the next backup or when you choose Retry copying.
+- On a server you host yourself, what an interrupted backup or upload left on the disk is now removed after a week. Before, it stayed there for good.
+- When a message or reply you sent is slow to leave, closing it no longer hides that: a note says it has not been sent yet, and if it can't be sent you get it back. When Kite can't tell whether it was sent, it says so and asks you to look in Sent first.
+- What you still change after you click Send is no longer lost. It isn't in the mail that goes out, so Kite keeps it apart and offers to open it again.
+- A draft you changed in another tab or on another device is no longer overwritten without a word. Kite asks which of the two versions to keep.
+  ![A draft that was changed in another tab, with the choice between Keep mine and Show the other one](/changelog/2026-12-31-draft-two-versions.webp)
+- A draft that was deleted elsewhere can be saved as a new one, and Kite names the files that no longer exist.
+- A slow reply no longer opens over what you have started writing, also when it had to wait for another message to be sent, and a file you removed from a message no longer comes back.
+- A file that can't be stored with a draft is reported after a while, with Try again, instead of waiting forever.
+
 ## [2026.12.30.1] - 2026-12-30
 
 ### Fixed

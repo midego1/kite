@@ -202,7 +202,7 @@ test("MX records of a subdomain that switching Email Routing off leaves are remo
 		cloudflare.before = (request, state) => {
 			if (request.path.endsWith("/email/sending/subdomains")) return refuse(500, 1, "Broken");
 			const record = state.mx.find((item) => request.path.endsWith(`/dns_records/${item.id}`));
-			if (refused && record?.content.endsWith("cloudflare.net")) return refuse(400, 1046, "Locked");
+			if (refused && record?.content.endsWith(".mx.cloudflare.net")) return refuse(400, 1046, "Locked");
 		};
 		const { body } = await call(kite.add, "owner", { ...ADD, hostname, confirmedMxRecords: SHOWN });
 		assert.deepEqual(

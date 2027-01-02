@@ -1010,7 +1010,7 @@
 	"This tab loaded itself several times just now for another account, so it waits for you.": "このタブは、別のアカウントのために短時間に何度も読み込まれたため、待機しています。",
 	"One moment…": "少々お待ちください…",
 	"This tab still has something unfinished for {email}. It is kept, and nothing more is saved or sent until that account is signed in again.": "このタブには、{email}向けの未完了の作業が残っています。その作業は保持され、そのアカウントで再度サインインするまで、それ以上保存も送信もされません。",
-	"A message sent here just now still goes out unless you go back in time to undo it.": "ここで送信したばかりのメッセージは、時間を戻して取り消さない限り、そのまま送信されます。",
+	"A message sent here just now still goes out unless you go back in time to undo it.": "ここで送信したばかりのメッセージは、元のアカウントに戻って取り消し可能な時間内に取り消さない限り、そのまま送信されます。",
 	"The server did not answer. Try again.": "サーバーから応答がありませんでした。もう一度お試しください。",
 	"Sign in again": "再度サインイン",
 	"Go back to {email}": "{email}に戻る",

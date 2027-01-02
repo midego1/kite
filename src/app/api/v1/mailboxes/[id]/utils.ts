@@ -6,7 +6,7 @@ import { mailboxes, users } from "@/db/schema";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { updateMailboxSchema } from "@/lib/validators";
 import { getMailboxUpdateValues } from "@/app/api/mailboxes/[id]/utils";
-import { ensureMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { provisionMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import type { AdminMailboxRouteParams } from "./types";
 import { deleteMailboxWithContents } from "@/lib/mailboxes/delete";
 
@@ -49,7 +49,7 @@ export async function PATCH(request: Request, { params }: AdminMailboxRouteParam
 	const db = getDb(access.env);
 	if (parsed.data.useAllDomains === true) {
 		try {
-			await ensureMailboxDomainRouting(access.env, db, {
+			await provisionMailboxDomainRouting(access.env, db, {
 				id: access.mailbox!.id,
 				domainId: access.mailbox!.domainId,
 				localPart: access.mailbox!.localPart,

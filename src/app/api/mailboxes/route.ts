@@ -9,7 +9,7 @@ import { newId } from "@/lib/ids";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
-import { ensureMailboxDomainRouting, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { provisionMailboxDomainRouting, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
 import { listScreenerSettings, enableScreenerForNewMailbox } from "@/lib/screener/settings";
 import { aiOffMailboxIds } from "@/lib/agent/mailbox-ai";
@@ -126,6 +126,7 @@ export async function POST(request: Request) {
 	if (collision) return NextResponse.json(collision, { status: 409 });
 
 	const id = newId("mbx");
+	const useAllDomains = parsed.data.useAllDomains === true;
 	await db.insert(mailboxes).values({
 		id,
 		userId: ownerUserId,
@@ -133,9 +134,10 @@ export async function POST(request: Request) {
 		localPart,
 		displayName: parsed.data.displayName,
 		type: mailboxType,
+		useAllDomains,
 	});
 	try {
-		await ensureMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains: true });
+		await provisionMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains });
 	} catch (err) {
 		await db.delete(mailboxes).where(eq(mailboxes.id, id));
 		const message = err instanceof Error ? err.message : "Failed to create Cloudflare routing rule";

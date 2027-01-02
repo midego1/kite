@@ -2,7 +2,11 @@ import { and, eq, inArray } from "drizzle-orm";
 import { inJsonArray } from "@/db/chunk-utils";
 import type { AppDatabase } from "@/db";
 import { domains, mailboxAliases, mailboxes } from "@/db/schema";
-import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import {
+	deleteEmailRoutingRuleForAddress,
+	ensureEmailRoutingRuleToWorker,
+	rollbackEmailRoutingRuleChanges,
+} from "@/lib/cloudflare-api";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
@@ -155,12 +159,44 @@ export async function ensureMailboxDomainRouting(
 			const hostname = address.slice(address.lastIndexOf("@") + 1);
 			const domain = domainsByHostname.get(hostname);
 			// Worker routes only matter when Cloudflare is what receives this domain's mail.
-			if (domain && domain.receivingProvider === "cloudflare")
+			if (!domain || domain.receivingProvider !== "cloudflare") return;
+			try {
 				await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				throw new Error(`Could not set up mail for ${address}: ${message}`, { cause: error });
+			}
 		}),
 	);
 	const failure = results.find((result) => result.status === "rejected");
 	if (failure?.status === "rejected") throw failure.reason;
+}
+
+/**
+ * `ensureMailboxDomainRouting` that leaves no trace when it fails: one domain Cloudflare refuses must not leave the
+ * others with rules for a mailbox that was never created. The error names the address that failed, which with
+ * use-all-domains is often not on the mailbox's own domain.
+ */
+export async function provisionMailboxDomainRouting(
+	env: CloudflareEnv,
+	db: AppDatabase,
+	mailbox: MailboxDomainAddressInput,
+): Promise<void> {
+	const changes: CfEmailRoutingRuleChange[] = [];
+	try {
+		await ensureMailboxDomainRouting(env, db, mailbox, changes);
+	} catch (error) {
+		try {
+			await rollbackEmailRoutingRuleChanges(env, changes);
+		} catch (rollbackError) {
+			console.error("rollbackEmailRoutingRuleChanges", rollbackError);
+			const message = error instanceof Error ? error.message : String(error);
+			throw new Error(`${message} Some new routing rules could not be removed. Check Email Routing in Cloudflare.`, {
+				cause: error,
+			});
+		}
+		throw error;
+	}
 }
 
 export async function removeMailboxDomainRouting(

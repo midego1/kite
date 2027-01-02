@@ -5,7 +5,7 @@ import { mailboxes, users } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { ensureMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { provisionMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import { isPrimaryMailbox, tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { syncPersonalIdentity } from "@/lib/profile/sync";
 import { updateMailboxSchema } from "@/lib/validators";
@@ -79,7 +79,7 @@ export async function PATCH(request: Request, { params }: MailboxRouteParams) {
 	}
 	if (parsed.data.useAllDomains === true) {
 		try {
-			await ensureMailboxDomainRouting(env, db, {
+			await provisionMailboxDomainRouting(env, db, {
 				id: existing.id,
 				domainId: existing.domainId,
 				localPart: existing.localPart,

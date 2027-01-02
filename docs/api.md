@@ -139,7 +139,7 @@ Admin API keys cannot read or send mail. Enable **Allow MCP access** when creati
 | `accounts` | `GET /api/v1/accounts/[id]` | Get a managed account |
 | `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes` | List managed mailboxes |
-| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId? }`) |
+| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId?, useAllDomains? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes/[id]` | Get a managed mailbox |
 | `mailboxes` | `PATCH /api/v1/mailboxes/[id]` | Update mailbox settings |
 | `mailboxes` | `DELETE /api/v1/mailboxes/[id]` | Delete a mailbox and its routing rule |
@@ -172,6 +172,16 @@ Pass the same object as `data` to `manage_accounts` with `action: "create"`.
 be active and owned by the admin creating the account. Duplicate addresses and conflicts
 with existing mailboxes or aliases are rejected, including equivalent dot/plus variants.
 An alias shares its mailbox's delivery, message storage, and sending permissions.
+
+### Choose the domains of a new mailbox
+
+In **Admin > Mailboxes > New mailbox**, a mailbox gets its own address only. Enable **Use all domains** to also
+receive and send as that username on every active domain of the admin, including domains added later; it can be
+changed afterwards on the mailbox page. API and MCP requests that omit `useAllDomains` still default to `true`; pass
+`false` for the one address.
+
+Using all domains needs Cloudflare access to each of them. If one domain refuses, nothing is created, the routing
+rules added by that attempt are removed, and the error names the address that failed.
 
 ### Plus-addressing
 

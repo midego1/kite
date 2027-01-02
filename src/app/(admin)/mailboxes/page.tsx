@@ -15,6 +15,7 @@ import {
 	DialogTitle,
 	DialogTrigger,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -38,6 +39,7 @@ export default function MailboxesPage() {
 	const [domainId, setDomainId] = useState("");
 	const [ownerUserId, setOwnerUserId] = useState("");
 	const [mailboxType, setMailboxType] = useState<"personal" | "shared">("personal");
+	const [useAllDomains, setUseAllDomains] = useState(false);
 	const [createOpen, setCreateOpen] = useState(false);
 
 	const account = useAuthMe();
@@ -85,6 +87,7 @@ export default function MailboxesPage() {
 					localPart,
 					displayName: displayName.trim(),
 					type: mailboxType,
+					useAllDomains,
 				}),
 			});
 			const json = (await res.json()) as { id?: string; error?: string };
@@ -93,6 +96,7 @@ export default function MailboxesPage() {
 			setLocalPart("");
 			setDomainId("");
 			setOwnerUserId("");
+			setUseAllDomains(false);
 			return json.id;
 		},
 		onSuccess: (mailboxId) => {
@@ -214,6 +218,19 @@ export default function MailboxesPage() {
 										</Select>
 									</div>
 								</div>
+								<label className="flex items-start gap-3">
+									<Checkbox
+										checked={useAllDomains}
+										onChange={(event) => setUseAllDomains(event.target.checked)}
+										disabled={create.isPending}
+									/>
+									<span>
+										<span className="block text-sm font-medium text-neutral-900">Use all domains</span>
+										<span className="mt-1 block text-sm text-neutral-500">
+											Also receive and send as this username on every active domain in this admin account.
+										</span>
+									</span>
+								</label>
 								{create.isError && (
 									<p role="alert" className="text-sm text-red-600">
 										{(create.error as Error).message}

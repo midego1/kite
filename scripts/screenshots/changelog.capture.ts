@@ -16,7 +16,7 @@ import {
 	waitForMessage,
 	waitForStartupScreen,
 } from "../../e2e/support/helpers";
-import { cloudflareZone, fakeCloudflareDomains, zoneList } from "../../e2e/support/cloudflare-domains";
+import { cloudflareZone, fakeCloudflareDomains, showDomainsSetUp, zoneList } from "../../e2e/support/cloudflare-domains";
 import { widenGlassRail } from "../../e2e/support/nav";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
@@ -736,13 +736,7 @@ async function openDomainSwitch(page: Page): Promise<Page> {
 	const { id } = domains.find((domain) => domain.hostname === "bakery.example")!;
 	await api.patch(`/api/domains/${id}`, { data: { enabled: false } });
 	await api.dispose();
-	await page.route(/\/api\/domains\?includeDns=true$/, async (route) => {
-		const body = (await (await route.fetch()).json()) as { domains: Record<string, unknown>[] };
-		const setUp = { dnsSkipped: false, routingEnabled: true, sendingEnabled: true };
-		for (const domain of body.domains)
-			Object.assign(domain, setUp, { sendingProvider: "cloudflare", receivingProvider: "cloudflare" });
-		await route.fulfill({ json: body });
-	});
+	await showDomainsSetUp(page);
 	await page.goto("/domains?inbox=classic");
 	const control = page.getByRole("switch", { name: "Send and receive mail for bakery.example" });
 	await expect(control).not.toBeChecked();

@@ -5,6 +5,7 @@ import {
 	fakeCloudflareDomains,
 	type FakeCloudflareDomains,
 	ruleElsewhere,
+	showDomainsSetUp,
 	zoneList,
 } from "./support/cloudflare-domains";
 import { BASE_URL, DOMAIN } from "./support/constants";
@@ -230,7 +231,13 @@ test("addresses whose own rule sends mail elsewhere are named before the add whe
 }) => {
 	const cloudflare = await openDomains(page);
 	cloudflare.wakingRules = ruleElsewhere();
-	cloudflare.onAdd = (_body, route) => route.fulfill({ json: { id: "dom-demo", rulesElsewhere: ruleElsewhere() } });
+	const added: string[] = [];
+	await showDomainsSetUp(page, added);
+	cloudflare.onAdd = (_body, route) => {
+		added.push("bakery.example");
+		cloudflare.list = zoneList(zone("bakery.example", "added"), zone("studio.example"));
+		return route.fulfill({ json: { id: "dom-demo", rulesElsewhere: ruleElsewhere() } });
+	};
 	await page.getByRole("button", { name: "Add bakery.example" }).click();
 	const waking = addDialog(page).getByRole("alert").filter({ hasText: "Adding it turns Email Routing on" });
 	await expect(waking).toContainText(LINE);
@@ -238,6 +245,9 @@ test("addresses whose own rule sends mail elsewhere are named before the add whe
 	await expect(addDialog(page)).toBeHidden();
 	const notice = page.getByRole("alert").filter({ hasText: "which stays, so Kite does not get their mail" });
 	await expect(notice).toContainText(LINE);
+	// Both lists show that it was added: it is among the connected domains and no longer among the ones to add.
+	await expect(page.getByRole("button", { name: "Actions for bakery.example" })).toBeVisible();
+	await expect(rows(page)).toHaveText([/^studio\.example/]);
 	await notice.getByRole("button", { name: "Dismiss" }).click();
 	await expect(notice).toHaveCount(0);
 });

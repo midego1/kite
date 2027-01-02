@@ -139,7 +139,7 @@ Admin API keys cannot read or send mail. Enable **Allow MCP access** when creati
 | `accounts` | `GET /api/v1/accounts/[id]` | Get a managed account |
 | `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes` | List managed mailboxes |
-| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId? }`) |
+| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId?, useAllDomains? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes/[id]` | Get a managed mailbox |
 | `mailboxes` | `PATCH /api/v1/mailboxes/[id]` | Update mailbox settings |
 | `mailboxes` | `DELETE /api/v1/mailboxes/[id]` | Delete a mailbox and its routing rule |
@@ -172,6 +172,30 @@ Pass the same object as `data` to `manage_accounts` with `action: "create"`.
 be active and owned by the admin creating the account. Duplicate addresses and conflicts
 with existing mailboxes or aliases are rejected, including equivalent dot/plus variants.
 An alias shares its mailbox's delivery, message storage, and sending permissions.
+
+### Choose the domains of a new mailbox
+
+In **Admin > Mailboxes > New mailbox**, a mailbox gets its own address only. Enable **Use all domains** to also
+receive and send with the same part before the @ on every active domain of the admin, including domains added later; it
+can be changed afterwards on the mailbox page. A mailbox added on an account's page, or made while connecting an
+account, also gets its own address only. The first mailbox made during setup uses all domains.
+
+`POST /api/v1/mailboxes` and the MCP tool `manage_mailboxes` use all domains when `useAllDomains` is left out; pass
+`false` for the one address.
+
+Using all domains needs Cloudflare access to each of them. When one refuses:
+
+- Creating the mailbox fails, and so does turning **Use all domains** on for an existing one. The setting stays as it
+  was. Kite removes the routing rules that attempt added and puts back the ones it changed, also when Cloudflare's answer
+  got lost or the database could not be updated. It keeps a rule whose address a mailbox, an alias or the assistant uses
+  by then.
+- The error names an address that failed. If Kite cannot tell whether everything was undone, it says so: check the
+  mailbox, and Email Routing in Cloudflare. Someone who is not an admin and changes a mailbox sees a general message.
+- Saving a mailbox that already uses all domains only repairs: rules Kite could put back stay, and the error names an
+  address that could not be repaired. Save again once that domain works.
+
+Setting up Cloudflare receiving again on a domain puts back the rules for the mailboxes on it, the mailboxes that use all
+domains and the aliases on it, also those of a mailbox on another domain.
 
 ### Plus-addressing
 

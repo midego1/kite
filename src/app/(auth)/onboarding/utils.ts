@@ -48,7 +48,8 @@ export async function createMailbox(
 	const res = await authFetch("/api/mailboxes", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ domainId, localPart, displayName: localPart }),
+		// The owner's first mailbox answers on the domains added later too.
+		body: JSON.stringify({ domainId, localPart, displayName: localPart, useAllDomains: true }),
 	});
 
 	return {

@@ -1,7 +1,7 @@
 import { and, eq, ne, or } from "drizzle-orm";
 import { getDb } from "@/db";
-import { domains, mailboxes } from "@/db/schema";
-import { disableEmailRouting } from "@/lib/cloudflare-api";
+import { domains, mailboxAliases, mailboxes } from "@/db/schema";
+import { disableEmailRouting, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
 import { deleteDnsRecord } from "@/lib/cloudflare-dns";
 import { deleteEmailRoutingRulesForDomain } from "@/lib/domains/cloudflare-cleanup";
 import { removeMxRecords } from "@/lib/domains/mx-records";
@@ -53,9 +53,20 @@ export async function setupCloudflareReceiving(
 		.where(
 			and(eq(domains.userId, domain.userId), or(eq(mailboxes.domainId, domain.id), eq(mailboxes.useAllDomains, true))),
 		);
-	await Promise.allSettled(
-		mailboxRows.map((mailbox) => ensureMailboxDomainRouting(env, db, { ...mailbox, useAllDomains: true })),
-	);
+	// An alias here of a mailbox that lives elsewhere. The mailboxes above bring their own aliases along.
+	const routed = new Set(mailboxRows.map((mailbox) => mailbox.id));
+	const aliasRows = (
+		await db
+			.select({ mailboxId: mailboxAliases.mailboxId, localPart: mailboxAliases.localPart })
+			.from(mailboxAliases)
+			.where(eq(mailboxAliases.domainId, domain.id))
+	).filter((alias) => !routed.has(alias.mailboxId));
+	await Promise.allSettled([
+		...mailboxRows.map((mailbox) => ensureMailboxDomainRouting(env, db, mailbox)),
+		...aliasRows.map((alias) =>
+			ensureEmailRoutingRuleToWorker(env, domain.zoneId, `${alias.localPart}@${domain.hostname}`),
+		),
+	]);
 }
 
 export async function removeCloudflareReceiving(env: CloudflareEnv, domain: DomainRow): Promise<void> {

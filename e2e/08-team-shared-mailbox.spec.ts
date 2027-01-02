@@ -135,7 +135,12 @@ test("Use all domains can be switched on while creating a mailbox", async ({ pag
 	await expect(useAllDomains).toBeChecked();
 	await dialog.getByRole("button", { name: "Create mailbox" }).click();
 
-	// The mailbox page shows what was stored.
+	// Ask the server too: the page's own checkbox starts out checked while it loads.
 	await expect(page).toHaveURL(/\/mailboxes\/mbx_/);
+	const id = page.url().match(/\/mailboxes\/(mbx_[^/?#]+)/)![1];
+	const stored = (await (await page.request.get(`/api/mailboxes/${id}`)).json()) as {
+		mailbox: { useAllDomains: boolean };
+	};
+	expect(stored.mailbox.useAllDomains).toBe(true);
 	await expect(page.getByRole("checkbox", { name: "Use all domains" })).toBeChecked();
 });

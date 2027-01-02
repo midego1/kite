@@ -1,6 +1,6 @@
 ### Changed
 
-- A new mailbox now gets its own address only. Turn on **Use all domains** in **New mailbox** to use the name on your other domains too. Mailboxes you already have do not change.
+- A new mailbox now gets its own address only. Turn on **Use all domains** in [Admin → Mailboxes](/mailboxes) to use the name on your other domains too. Mailboxes you already have do not change.
 
 ### Fixed
 

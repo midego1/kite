@@ -177,7 +177,9 @@ for (const kind of ["dashboard", "api"]) {
 		const f = await fixture(t, { refused: ["zone-three"] });
 		await f.create(kind, { useAllDomains: false });
 		const { id } = f.mailbox();
-		assert.equal((await f.update(kind, id, { useAllDomains: true })).status, 502);
+		const response = await f.update(kind, id, { useAllDomains: true });
+		assert.equal(response.status, 502);
+		assert.match((await response.json()).error, /^Could not set up mail for hello@three\.test: /);
 		assert.equal(f.mailbox().use_all_domains, 0);
 		assert.deepEqual(f.addresses(), ["hello@one.test"]);
 	});

@@ -88,7 +88,7 @@ export async function PATCH(request: Request, { params }: MailboxRouteParams) {
 		} catch (error) {
 			console.error("ensureMailboxDomainRouting", error);
 			return NextResponse.json(
-				{ error: "Failed to configure inbound routing for all domains. Please try saving again." },
+				{ error: error instanceof Error ? error.message : "Failed to configure inbound routing for all domains." },
 				{ status: 502 },
 			);
 		}

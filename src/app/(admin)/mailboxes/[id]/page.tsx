@@ -255,8 +255,8 @@ export default function MailboxSettingsPage() {
 							{aliases.error instanceof Error ? aliases.error.message : "Failed to load aliases"}
 						</p>
 					)}
-					<div className="flex flex-col gap-2 sm:flex-row">
-						<div className={cn(ADDRESS_BOX_CLASS, "sm:flex-1")}>
+					<div className="flex flex-wrap gap-2">
+						<div className={cn(ADDRESS_BOX_CLASS, "grow basis-72")}>
 							<Input
 								aria-label="New alias"
 								value={aliasLocalPart}
@@ -283,7 +283,6 @@ export default function MailboxSettingsPage() {
 						</div>
 						<Button
 							type="button"
-							className="self-start"
 							disabled={!aliasLocalPart.trim() || !aliasDomainId || addAlias.isPending}
 							onClick={() => addAlias.mutate()}
 						>

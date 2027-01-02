@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { DOMAIN, SUPPORT_ADDRESS } from "./constants";
+import { DOMAIN } from "./constants";
 import { chooseOption } from "./select";
 
 /** An invented domain of ordinary length, and one no form has room for. */
@@ -53,8 +53,8 @@ export async function openAccountForm(page: Page, domain: string): Promise<Locat
 /** Admin → Mailboxes → a mailbox, with a new alias on `domain` filled in; returns its Aliases card. */
 export async function openAliasForm(page: Page, domain: string): Promise<Locator> {
 	const response = await page.request.get("/api/mailboxes");
-	const { mailboxes } = (await response.json()) as { mailboxes: { id: string; address: string }[] };
-	await page.goto(`/mailboxes/${mailboxes.find((mailbox) => mailbox.address === SUPPORT_ADDRESS)!.id}`);
+	const { mailboxes } = (await response.json()) as { mailboxes: { id: string }[] };
+	await page.goto(`/mailboxes/${mailboxes[0].id}`);
 	const card = page.locator(".ui-card").filter({ has: page.getByLabel("New alias", { exact: true }) });
 	await card.getByLabel("New alias", { exact: true }).fill("sales");
 	await chooseOption(card.getByRole("combobox", { name: "New alias domain" }), { label: domain });

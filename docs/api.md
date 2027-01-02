@@ -14,7 +14,8 @@ Adding or removing a domain from Kite also updates Cloudflare Email Routing and 
 | `POST /api/domains` | Connect a domain and configure Cloudflare; with `{ hostname, skipDns: true }` the domain is recorded without checking or changing DNS ([Skipping DNS setup](providers.md#skipping-dns-setup)). Answers `409 MX_CONFLICT` with `records` when another mail service's MX records are in the way ([Confirming MX records and the catch-all](#confirming-mx-records-and-the-catch-all)), and `409 CATCH_ALL_CONFLICT` when its catch-all sends mail elsewhere |
 | `GET /api/domains/available` | The Cloudflare account's zones, for adding one (admins who can manage domains); see [Domains on the Cloudflare account](#domains-on-the-cloudflare-account) |
 | `GET /api/domains/[id]` | Get a connected domain |
-| `PATCH /api/domains/[id]` | Set or clear the DNS-skipped reminder (`{ dnsSkipped: boolean }`, nothing else) |
+| `PATCH /api/domains/[id]` | Switch the domain on or off (`{ enabled: boolean }`), or set or clear the DNS-skipped reminder (`{ dnsSkipped: boolean }`); one of the two, nothing else. See [Switching a domain off](#switching-a-domain-off) |
+| `GET /api/domains/[id]/switch` | What switching the domain off would stop, for the question asked first (admins who can manage domains) |
 | `DELETE /api/domains/[id]` | Remove a domain and clean up its Cloudflare resources; 409 while the database is being restored |
 | `GET /api/domains/[id]/dns` | View its routing and sending DNS status |
 | `PUT /api/domains/[id]/sending` | Choose the sending provider (`{ provider: "none" \| "cloudflare" \| "resend" \| "ses" }`) |
@@ -42,6 +43,19 @@ The same operations are available to scripts through admin API keys with the `do
 | `POST /api/v1/domains/[id]/dns/setup` | Create a missing record (`{ record: "mx" \| "spf" \| "dkim" \| "dmarc" }`) |
 
 `GET /api/v1/domains` returns `{ domains, dns }`, where `dns[id].auth` reports `ok` / `missing` / `unknown` for MX, SPF, DKIM and DMARC. `GET /api/v1/domains/[id]/dns` returns the full audit, including the names queried and the values found. The `setup` route provisions MX/SPF through Email Routing, DKIM through the sending subdomain, and a `v=DMARC1; p=none` TXT for DMARC; on a self-hosted install where DNS is managed manually it returns an error, since Kite cannot write the zone.
+
+### Switching a domain off
+
+`PATCH /api/domains/[id]` with `{ "enabled": false }` switches a domain off: `disabledAt` in its row becomes the time, where it is `null` while the domain is on. Nothing else changes, in Kite or at a provider. `{ "enabled": true }` switches it on again. What is on and off is described in [Switching a domain off and on](providers.md#switching-a-domain-off-and-on).
+
+- **Answer.** `{ domain, unroutedAddresses, keptAddresses }`. On the way on, Kite makes the Cloudflare rules that addresses added meanwhile did not get; `unroutedAddresses` names those whose rule could not be checked or made, and `keptAddresses` those whose mail a rule in Cloudflare sends elsewhere: that rule stays and Kite makes no second one. Both are normally empty. Asking for what the domain already is answers 200 and changes nothing.
+- **Before the database update** (migration 0123) both routes answer `409 MIGRATION_PENDING`, and every domain is on.
+- **The preview** answers `{ sendsSystemMail, onlySystemSender, waitingMessages, recoveryAddresses, receivingProvider }`: whether Kite's own mail goes out from the domain now, whether no other domain could take that over, how many scheduled or waiting messages are from it, and how many people have a recovery address on it. Counts only.
+- **Sending** from an address on it is refused with 403 and "example.com is switched off. ..." by `/api/send`, `/api/v1/send` and the other ways to send; JMAP answers `forbidden` with the same words. Drafts can still be saved.
+- **Mailboxes.** `GET /api/mailboxes` lists an address on it under `switchedOffAddresses` instead of `senderAddresses`, and JMAP offers no identity for it.
+- **Activity.** Each change is one `domain.switched_off` or `domain.switched_on` row in the audit log.
+
+The `/api/v1` routes show `disabledAt` and cannot change it.
 
 ### Domains on the Cloudflare account
 

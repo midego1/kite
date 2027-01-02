@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import { appSettings, domains } from "@/db/schema";
 import { requireAwsConfig } from "@/lib/aws/config";
 import { sendSesEmail } from "@/lib/aws/ses";
+import { assertSenderDomainOn } from "@/lib/domains/switched-off";
 import { getEmailAddress } from "@/lib/email/address";
 import type {
 	OutboundProviderConfig,
@@ -53,6 +54,8 @@ export async function getOutboundProviderConfig(
 	fromAddress: string,
 	submission?: Omit<SmtpSubmissionConfig, "provider"> | null,
 ): Promise<OutboundProviderConfig> {
+	// Before anything else, so a send that waited (scheduled, held for Undo, tried again) is refused as well.
+	await assertSenderDomainOn(getDb(env), fromAddress);
 	if (submission) return { provider: "smtp", ...submission };
 	const hostname = getEmailAddress(fromAddress).split("@")[1]?.toLowerCase();
 	const [domain] = hostname

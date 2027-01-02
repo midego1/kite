@@ -7,6 +7,7 @@ import { requireSessionAdmin } from "@/lib/api/auth";
 import { canManageDomains } from "@/lib/auth/admin";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
+import { isSwitchedOff } from "@/lib/domains/switched-off";
 import { ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import { newId } from "@/lib/ids";
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
 
 	const id = newId("asa");
 	await db.insert(assistantAddresses).values({ id, domainId: domain.id, localPart, createdByUserId: auth.user.id });
-	if (domain.receivingProvider === "cloudflare") {
+	if (domain.receivingProvider === "cloudflare" && !(await isSwitchedOff(db, domain.hostname))) {
 		try {
 			// Without this, Cloudflare never forwards mail for the address to the Worker at all: creating the row
 			// alone would silently do nothing on a real domain, exactly like a mailbox or alias

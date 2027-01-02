@@ -1,3 +1,4 @@
+import { isSwitchedOffMessage } from "@/lib/domains/switched-off-utils";
 import { SEND_LIMIT_ERROR_PREFIX } from "@/lib/email/send-limits-utils";
 
 export function getSendErrorStatus(message: string): number {
@@ -18,6 +19,7 @@ export function getSendErrorStatus(message: string): number {
 		message === "Sender account not found" ||
 		message === "You do not have permission to send from this mailbox" ||
 		message === "Sender address does not match the selected mailbox" ||
+		isSwitchedOffMessage(message) ||
 		message.startsWith("You cannot send from this address right now") ||
 		message.startsWith("Sending as a connected account works only from")
 	) {

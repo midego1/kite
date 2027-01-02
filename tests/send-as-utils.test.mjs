@@ -32,6 +32,7 @@ const {
 	EXTERNAL_ACCOUNT_PRESETS,
 	mailboxOwnAddresses,
 	mailboxSendableAddresses,
+	mailboxKnownAddresses,
 	senderOptionsFor,
 	senderOptionLabel,
 	sentToastMessage,
@@ -46,7 +47,7 @@ const {
 	["buildReply", "src/lib/smtp/protocol-utils.ts"],
 	["findPreset, EXTERNAL_ACCOUNT_PRESETS", "src/lib/external-accounts/presets-utils.ts"],
 	[
-		"mailboxOwnAddresses, mailboxSendableAddresses, senderOptionsFor, senderOptionLabel, sentToastMessage",
+		"mailboxOwnAddresses, mailboxSendableAddresses, mailboxKnownAddresses, senderOptionsFor, senderOptionLabel, sentToastMessage",
 		"src/components/compose/sender-options-utils.ts",
 	],
 	["sendEmailSchema", "src/lib/validators.ts"],
@@ -242,6 +243,29 @@ test("the From menu lists each mailbox's own addresses, then its connected ones;
 		senderOptionLabel({ address: "x@y.com", identity: identity("x@y.com", { action: "test_connection" }) }),
 		"x@y.com (Test the connection in Settings)",
 	);
+});
+
+test("an address on a domain that is switched off is listed but cannot be chosen, and stays the person's own", () => {
+	const mailbox = {
+		id: "m1",
+		localPart: "me",
+		hostname: "off.test",
+		senderAddresses: ["me@on.test"],
+		switchedOffAddresses: ["me@off.test"],
+	};
+	const listed = (mailboxes) =>
+		senderOptionsFor(mailboxes).map((option) => [option.address, option.disabled, senderOptionLabel(option)]);
+	assert.deepEqual(listed([mailbox]), [
+		["me@on.test", false, "me@on.test"],
+		["me@off.test", true, "me@off.test (domain switched off)"],
+	]);
+	assert.deepEqual(mailboxSendableAddresses(mailbox), ["me@on.test"]);
+	assert.deepEqual(mailboxKnownAddresses(mailbox), ["me@on.test", "me@off.test"]);
+	// With every domain off a draft keeps its From; the menu says why it does not send.
+	const allOff = { ...mailbox, senderAddresses: [] };
+	assert.deepEqual(mailboxSendableAddresses(allOff), ["me@off.test"]);
+	assert.deepEqual(mailboxKnownAddresses(allOff), ["me@off.test"]);
+	assert.deepEqual(listed([allOff]), [["me@off.test", true, "me@off.test (domain switched off)"]]);
 });
 
 test("a request body cannot switch on connected accounts: the send schema drops the flag", () => {

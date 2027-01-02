@@ -44,10 +44,15 @@ export async function resolveIncomingMail(
 	}
 }
 
-/** Whether to refuse a recipient before the message is there: nothing here takes it, and that is certain. */
+/**
+ * Whether to refuse a recipient before the message is there: nothing here takes it, or its
+ * domain is switched off, and that is certain.
+ */
 export async function isUnknownRecipient(env: CloudflareEnv, to: string): Promise<boolean> {
 	const since = Date.now();
-	if (await resolveInboundAddress(getDb(env), to)) return false;
+	const decision = await resolveInboundAddress(getDb(env), to);
+	// A routing rule's refusal has its own words, which the sender gets once the message is there.
+	if (decision && !decision.domainSwitchedOff) return false;
 	return wasWholeSince(await databaseState(env), since);
 }
 

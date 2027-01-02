@@ -17,6 +17,7 @@ import { dropNewSend, storeNewSend } from "@/lib/email/new-send";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { MissingAttachmentError } from "@/lib/email/missing-attachment";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
+import { assertSenderDomainOn } from "@/lib/domains/switched-off";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
 import { prepareCloudflareAttachments } from "@/lib/email/cloud-attachment-utils";
 import { runPostDeliveryStep } from "@/lib/email/post-delivery-utils";
@@ -122,6 +123,8 @@ export async function sendEmail(
 ): Promise<{ messageId: string; scheduled?: boolean; retrying?: boolean }> {
 	const db = getDb(env);
 	const sender = await getAuthorizedSenderAddress(env, input);
+	// Before anything is stored, so the draft stays what it is. Saving a draft from such an address still works.
+	await assertSenderDomainOn(db, sender.fromAddr);
 	await assertWithinSendLimits(env, input.userId);
 	const attachments = input.attachments ?? [];
 	validateAttachments(attachments);

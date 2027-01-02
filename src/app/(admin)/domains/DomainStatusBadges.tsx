@@ -1,4 +1,4 @@
-import { AlertTriangle, Check } from "lucide-react";
+import { AlertTriangle, Check, PowerOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { Domain } from "./types";
@@ -67,7 +67,13 @@ function SendingBadge({ item }: { item: Domain }) {
 /** The status, DNS-skipped and provider badges under a domain's hostname. */
 export default function DomainStatusBadges({ item }: { item: Domain }) {
 	return (
-		<div className="flex flex-wrap gap-2">
+		<div className={cn("flex flex-wrap gap-2", item.disabledAt && "[&>*:not([data-off-badge])]:opacity-50")}>
+			{item.disabledAt && (
+				<Badge data-off-badge="" variant="secondary" className="gap-1">
+					<PowerOff className="h-3 w-3" />
+					off
+				</Badge>
+			)}
 			<Badge variant={item.status === "active" ? "success" : "secondary"} className="gap-1">
 				<StatusIcon ok={item.status === "active"} className="h-3 w-3" />
 				{item.status}

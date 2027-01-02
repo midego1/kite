@@ -40,7 +40,10 @@ export type MailboxOption = {
 	type?: "personal" | "shared";
 	permission?: "read_only" | "send_as" | "send_on_behalf" | "full_access";
 	isPrimary?: boolean;
+	/** Its own addresses it can send from; never one on a domain that is switched off. */
 	senderAddresses?: string[];
+	/** Its own addresses on a domain that is switched off, absent without any. */
+	switchedOffAddresses?: string[];
 	/** The user's connected addresses that deliver into this mailbox; only `available` ones can be chosen as From. */
 	externalIdentities?: SendIdentity[];
 	/** Null when the mailbox has no Screener settings (off). */

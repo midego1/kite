@@ -31,6 +31,8 @@ export type ActivityMetadata = {
 	moduleId?: string;
 	allowed?: boolean;
 	ref?: { kind: string; id: string };
+	/** A domain switched on or off. */
+	hostname?: string;
 	/** Saved AI provider changes: the provider's name and, for a switch, the one used before. */
 	name?: string;
 	previous?: string | null;

@@ -5,6 +5,7 @@ import { getDb } from "@/db";
 import { auditLogs, users } from "@/db/schema";
 import { authorizeActivityRead } from "@/lib/auth/activity-access";
 import { MODULE_AUDIT_ACTIONS } from "@/lib/modules/admin-utils";
+import { DOMAIN_SWITCH_ACTIONS } from "@/lib/domains/switched-off-utils";
 import { TELEMETRY_AUDIT_ACTIONS } from "@/lib/telemetry/telemetry-utils";
 import { AGENT_PROVIDER_AUDIT_ACTIONS } from "@/lib/agent/provider-constants";
 import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
@@ -40,6 +41,7 @@ export async function GET(request: Request) {
 				APP_SIGNED_IN_ACTION,
 				APP_SIGNED_OUT_ACTION,
 				...MODULE_AUDIT_ACTIONS,
+				...DOMAIN_SWITCH_ACTIONS,
 				...TELEMETRY_AUDIT_ACTIONS,
 				...AGENT_PROVIDER_AUDIT_ACTIONS,
 				UNSUBSCRIBE_ONE_CLICK_ACTION,

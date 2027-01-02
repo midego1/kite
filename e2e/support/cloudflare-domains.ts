@@ -85,3 +85,33 @@ export async function fakeCloudflareDomains(
 	});
 	return state;
 }
+
+/**
+ * Shows every connected domain as set up on Cloudflare with its DNS records in place, which no domain of the e2e server
+ * is. The names in `added` are shown as connected too; a test adds to them when its add went through.
+ */
+export async function showDomainsSetUp(page: Page, added: string[] = []): Promise<void> {
+	const setUp = {
+		status: "active",
+		dnsSkipped: false,
+		routingEnabled: true,
+		sendingEnabled: true,
+		sendingProvider: "cloudflare",
+		receivingProvider: "cloudflare",
+	};
+	const healthy = {
+		routing: { configured: true, missing: [] },
+		sending: { configured: true, records: [] },
+		auth: { mx: "ok", spf: "ok", dkim: "ok", dmarc: "ok" },
+	};
+	await page.route(/\/api\/domains(?:\?.*)?$/, async (route) => {
+		if (route.request().method() !== "GET") return route.fallback();
+		const body = (await (await route.fetch()).json()) as { domains: { id: string }[]; dns?: object };
+		const domains = [
+			...body.domains.map((domain) => ({ ...domain, ...setUp })),
+			...added.map((hostname) => ({ id: `dom-${hostname}`, hostname, zoneId: `zone-${hostname}`, ...setUp })),
+		];
+		const dns = body.dns && Object.fromEntries(domains.map(({ id }) => [id, healthy]));
+		await route.fulfill({ json: { domains, dns } });
+	});
+}

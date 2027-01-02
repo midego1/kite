@@ -862,6 +862,13 @@
       "when": 1795996800000,
       "tag": "0122_contact_name_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "6",
+      "when": 1796083200000,
+      "tag": "0123_domain_switch",
+      "breakpoints": true
     }
   ]
 }

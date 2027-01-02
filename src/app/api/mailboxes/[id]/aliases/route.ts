@@ -6,6 +6,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import type { SessionUser } from "@/lib/auth/types";
 import { getEnv } from "@/lib/cloudflare";
 import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import { isSwitchedOff } from "@/lib/domains/switched-off";
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
 import { newId } from "@/lib/ids";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
@@ -140,7 +141,9 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 	}
 
 	try {
-		await ensureEmailRoutingRuleToWorker(env, domain.zoneId, `${localPart}@${domain.hostname}`);
+		// A domain that is switched off gets its rules when it is switched on again.
+		if (!(await isSwitchedOff(db, domain.hostname)))
+			await ensureEmailRoutingRuleToWorker(env, domain.zoneId, `${localPart}@${domain.hostname}`);
 	} catch (error) {
 		console.error("ensureEmailRoutingRuleToWorker", error);
 		await db.delete(mailboxAliases).where(eq(mailboxAliases.id, aliasId));

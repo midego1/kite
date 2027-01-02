@@ -3,6 +3,7 @@
 	"“{subject}” is not saved. It is kept on this page only.": "‘{subject}’ is niet opgeslagen. Het wordt alleen op deze pagina bewaard.",
 	"(no subject)": "(geen onderwerp)",
 	"(opens in a new tab)": "(opent in een nieuw tabblad)",
+	"{address} (domain switched off)": "{address} (domein staat uit)",
 	"{count, plural, one {Tried again, without success.} other {Tried again # times, without success.}}": "{count, plural, one {Opnieuw geprobeerd, zonder succes.} other {# keer opnieuw geprobeerd, zonder succes.}}",
 	"1 sender is now blocked.": "1 afzender is nu geblokkeerd.",
 	"A folder with that name already exists.": "Er bestaat al een map met die naam.",

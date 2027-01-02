@@ -88,6 +88,7 @@ const LATER_MIGRATIONS = [
 	"0120_add_mail_changes.sql",
 	"0121_kite_app_mail_changes.sql",
 	"0122_contact_name_keys.sql",
+	"0123_domain_switch.sql",
 ];
 /** Columns a later migration adds to a table this test pins; everything else must stay as it was. */
 const LATER_COLUMNS = {

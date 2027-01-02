@@ -1,4 +1,5 @@
 import { CLIENT_MODULES } from "@/lib/modules/client-data";
+import { DOMAIN_SWITCH_ACTIONS, SWITCHED_OFF_ACTION, SWITCHED_ON_ACTION } from "@/lib/domains/switched-off-utils";
 import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
 import { MAIL_FILES_LEFT_ACTION } from "@/lib/email/object-deletes-utils";
 import { NOTICE_REFUSED_ACTION } from "@/lib/email/provider-notice-utils";
@@ -28,6 +29,8 @@ const LABELS: Record<string, string> = {
 	"module.enabled": "Module on",
 	"module.disabled": "Module off",
 	"module.user_access": "Module access",
+	[SWITCHED_ON_ACTION]: "Domain on",
+	[SWITCHED_OFF_ACTION]: "Domain off",
 	"telemetry.enabled": "Usage statistics on",
 	"telemetry.disabled": "Usage statistics off",
 	"agent.provider_added": "AI provider added",
@@ -42,7 +45,12 @@ const LABELS: Record<string, string> = {
 
 /** Besides the module changes. */
 const FILES_LEFT_ACTIONS = [FILES_LEFT_ACTION, MAIL_FILES_LEFT_ACTION];
-const DEVICELESS = [UNSUBSCRIBE_ONE_CLICK_ACTION, NOTICE_REFUSED_ACTION, ...FILES_LEFT_ACTIONS];
+const DEVICELESS = [
+	...DOMAIN_SWITCH_ACTIONS,
+	UNSUBSCRIBE_ONE_CLICK_ACTION,
+	NOTICE_REFUSED_ACTION,
+	...FILES_LEFT_ACTIONS,
+];
 
 function getActivityLabel(action: string): string {
 	return Object.hasOwn(LABELS, action) ? LABELS[action] : action;
@@ -106,6 +114,12 @@ function describeModuleActivity(row: ActivityRow, metadata: ActivityMetadata): s
 	return metadata.allowed ? `Allowed ${user} to use ${name}` : `Restricted ${user} from ${name}`;
 }
 
+/** One plain sentence for a domain switched on or off, or null for any other activity. */
+function describeDomainActivity(action: string, metadata: ActivityMetadata): string | null {
+	if (!DOMAIN_SWITCH_ACTIONS.includes(action)) return null;
+	return `Switched ${metadata.hostname ?? "a domain"} ${action === SWITCHED_ON_ACTION ? "on" : "off"}`;
+}
+
 /** One plain sentence for files that stayed in their store, or null for any other activity. */
 function describeFilesLeftActivity(action: string, metadata: ActivityMetadata): string | null {
 	if (!FILES_LEFT_ACTIONS.includes(action)) return null;
@@ -122,8 +136,8 @@ function describeNoticeActivity(action: string, metadata: ActivityMetadata): str
 }
 
 function activityIcon(action: string): ActivityIcon {
-	if (isModuleActivity(action) || action === NOTICE_REFUSED_ACTION || FILES_LEFT_ACTIONS.includes(action))
-		return "module";
+	if ([...DOMAIN_SWITCH_ACTIONS, ...FILES_LEFT_ACTIONS].includes(action)) return "module";
+	if (isModuleActivity(action) || action === NOTICE_REFUSED_ACTION) return "module";
 	if (action === UNSUBSCRIBE_ONE_CLICK_ACTION) return "unsubscribe";
 	return action === "auth.logout" || action === APP_SIGNED_OUT_ACTION ? "signOut" : "signIn";
 }
@@ -142,6 +156,7 @@ export function describeActivity(row: ActivityRow): ActivityText {
 	const metadata = parseActivityMetadata(row.metadata);
 	const summary =
 		describeModuleActivity(row, metadata) ??
+		describeDomainActivity(row.action, metadata) ??
 		describeAgentProviderActivity(row.action, metadata) ??
 		describeAppActivity(row.action, metadata) ??
 		describeUnsubscribeActivity(row.action, metadata) ??

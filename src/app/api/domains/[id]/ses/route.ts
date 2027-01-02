@@ -6,6 +6,7 @@ import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getAwsConfig } from "@/lib/aws/config";
 import { getSesSendingView, setupSesSending } from "@/lib/aws/ses-sending";
 import { AwsError } from "@/lib/aws/client";
+import { DomainSwitchedOffError } from "@/lib/domains/switched-off-utils";
 import { getDomainForUser } from "@/lib/domains/service";
 import { sendSystemEmail } from "@/lib/email/system-mail";
 
@@ -52,6 +53,8 @@ export async function POST(request: Request, { params }: Params) {
 	const body = (await request.json().catch(() => ({}))) as { action?: string };
 	try {
 		if (body.action === "test") {
+			if (domain.disabledAt)
+				return NextResponse.json({ error: new DomainSwitchedOffError(domain.hostname).message }, { status: 409 });
 			const sent = await sendSystemEmail(env, {
 				to: user.email,
 				subject: "Kite test email",

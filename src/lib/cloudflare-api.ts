@@ -182,6 +182,21 @@ function isRuleForAddress(rule: CfEmailRoutingRule, normalizedAddress: string): 
 	);
 }
 
+/** Which of `addresses` have no rule of their own in the zone that is on and goes to this Worker. */
+export async function addressesWithoutWorkerRule(
+	env: CloudflareEnv,
+	zoneId: string,
+	addresses: string[],
+): Promise<string[]> {
+	const workerName = getEmailWorkerName();
+	const working = (await listEmailRoutingRules(env, zoneId)).filter(
+		(rule) => rule.enabled && sendsToWorker(rule, [workerName]),
+	);
+	return addresses.filter(
+		(address) => !working.some((rule) => isWorkerRouteForAddress(rule, address.toLowerCase(), workerName)),
+	);
+}
+
 function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: string, workerName: string): boolean {
 	return Boolean(
 		isRuleForAddress(rule, normalizedAddress) && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]),

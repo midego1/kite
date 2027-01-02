@@ -14,3 +14,6 @@ coverage
 .env.*
 !.env.docker.example
 screenshots
+
+# Repository settings for coding sessions; nothing in the image reads them.
+.claude

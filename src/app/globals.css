@@ -47,19 +47,16 @@
 	--no-font-mono: var(--font-geist-mono);
 }
 
-/* The bundled fonts cover Latin only, so Japanese text falls back to a named system font
-   instead of whatever system-ui happens to pick on each platform. The unicode-range keeps
-   the named fonts to Japanese characters, so other languages keep their own glyph forms. */
-@font-face {
-	font-family: "Kite Japanese";
-	src:
-		local("Hiragino Kaku Gothic ProN"), local("Hiragino Sans"), local("Yu Gothic UI"), local("Yu Gothic"),
-		local("Noto Sans JP");
-	font-weight: 100 900;
-	unicode-range: U+3000-30FF, U+31F0-31FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+1F200-1F2FF, U+20000-2FA1F;
-}
+/* The bundled fonts cover Latin only, so a Japanese interface names Japanese system fonts
+   in its stacks instead of leaving the choice to system-ui on each platform. A plain list,
+   not an @font-face: a face claiming every weight hides the real bold, and one scoped by
+   unicode-range would draw Chinese text with Japanese letter forms in every language.
+   Outside Japanese the variable is system-ui, which the stacks name next anyway. */
 :root {
-	--font-japanese: "Kite Japanese";
+	--font-japanese: system-ui;
+}
+:root:lang(ja) {
+	--font-japanese: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Noto Sans JP";
 }
 
 /* The next/font variables live on <html>, so --font-ui must be declared there too to resolve. */

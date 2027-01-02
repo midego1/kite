@@ -325,8 +325,8 @@
 	--ease: cubic-bezier(0.16, 1, 0.3, 1);
 	/* Type */
 	--sans:
-		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu",
-		var(--font-japanese), system-ui, -apple-system, "Segoe UI", sans-serif;
+		"Fira Sans", "Fira Sans Fallback", "Fira Sans Fallback Roboto", "Fira Sans Fallback DejaVu", var(--font-japanese),
+		system-ui, -apple-system, "Segoe UI", sans-serif;
 	--cond: "Fira Sans Condensed", "Fira Sans", var(--font-japanese), system-ui, sans-serif;
 }
 

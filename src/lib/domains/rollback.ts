@@ -1,6 +1,7 @@
 import { deleteEmailRoutingRuleForAddress, deleteSendingSubdomain, disableEmailRouting } from "@/lib/cloudflare-api";
 import { restoreEmailRoutingCatchAll } from "@/lib/domains/catch-all-routing";
 import { restoreMxRecords } from "@/lib/domains/mx-records";
+import type { CfDnsRecord } from "@/lib/cloudflare-api.types";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 
 async function attempt(label: string, run: () => Promise<unknown>): Promise<void> {
@@ -18,12 +19,13 @@ async function attempt(label: string, run: () => Promise<unknown>): Promise<void
  * signup or domain add leaves the Cloudflare account as it was rather than
  * stranding Email Routing and a sending subdomain with nothing referencing them.
  *
- * Anything the attempt merely reused is deliberately left alone.
+ * Anything the attempt merely reused is deliberately left alone. Returns the MX records it deleted and could not put
+ * back: mail for the domain goes nowhere until somebody does, so the caller has to say so (`withLostMx`).
  */
 export async function rollbackDomainProvisioning(
 	env: CloudflareEnv,
 	changes: DomainProvisioningChanges,
-): Promise<void> {
+): Promise<CfDnsRecord[]> {
 	const { zoneId } = changes;
 
 	for (const address of changes.createdAddressRules) {
@@ -51,7 +53,15 @@ export async function rollbackDomainProvisioning(
 		await attempt("disableEmailRouting", () => disableEmailRouting(env, zoneId));
 	}
 
-	if (changes.deletedMxRecords.length > 0) {
-		await attempt("restoreMxRecords", () => restoreMxRecords(env, zoneId, changes.deletedMxRecords));
-	}
+	return restoreMxRecords(env, zoneId, changes.deletedMxRecords);
+}
+
+/** The error of a failed attempt, naming the MX records that are gone because of it. */
+export function withLostMx(error: unknown, lost: CfDnsRecord[]): unknown {
+	if (lost.length === 0) return error;
+	const reason = error instanceof Error ? error.message : "Domain setup failed";
+	const records = lost.map((record) => `${record.priority} ${record.content}`).join(", ");
+	return new Error(
+		`${reason} These MX records were deleted and could not be put back. Add them again in Cloudflare, or mail for the domain does not arrive: ${records}`,
+	);
 }

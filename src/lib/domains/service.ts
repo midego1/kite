@@ -16,7 +16,9 @@ import {
 import { deleteEmailRoutingRulesForDomain } from "@/lib/domains/cloudflare-cleanup";
 import { isManualZone, provisionDomainOnCloudflare } from "@/lib/domains/provision";
 import { getManualDomainDns } from "@/lib/domains/manual-dns";
-import { rollbackDomainProvisioning } from "@/lib/domains/rollback";
+import { rollbackDomainProvisioning, withLostMx } from "@/lib/domains/rollback";
+import { withoutMxReplacement } from "@/lib/domains/errors";
+import type { MxReplacement } from "@/lib/domains/mx-conflict-types";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 import { findSendingSubdomain } from "@/lib/domains/sending-status";
 import { preflightDomain } from "@/lib/domains/preflight";
@@ -120,7 +122,8 @@ export async function addDomainForUser(
 	options?: {
 		enableRouting?: boolean;
 		enableSending?: boolean;
-		replaceMxRecords?: boolean;
+		/** Consent to delete another mail service's MX records; a list counts only for exactly those. */
+		replaceMxRecords?: MxReplacement;
 		receivingProvider?: "none" | "cloudflare" | "resend" | "ses";
 		sendingProvider?: "none" | "cloudflare" | "resend" | "ses";
 	},
@@ -157,6 +160,9 @@ export async function addDomainForUser(
 		enableSending: requestedSending === "cloudflare",
 		enableRouting: receivingProvider === "cloudflare" ? (options?.enableRouting ?? true) : false,
 		replaceMxRecords: receivingProvider === "cloudflare" ? options?.replaceMxRecords : false,
+	}).catch((error: unknown) => {
+		// Nothing would receive the domain's mail once its records were gone, so replacing them is not offered here.
+		throw receivingProvider === "cloudflare" ? error : withoutMxReplacement(error);
 	});
 	let insertedDomainId: string | null = null;
 	let domain: typeof domains.$inferSelect;
@@ -206,7 +212,7 @@ export async function addDomainForUser(
 		// The zone was already provisioned above. Anything that fails after that —
 		// a hostname owned by another user, an unmigrated D1 schema — would otherwise
 		// strand Email Routing and the sending subdomain with nothing referencing them.
-		await rollbackDomainProvisioning(env, provisioned.changes);
+		const lostMx = await rollbackDomainProvisioning(env, provisioned.changes);
 		if (insertedDomainId) {
 			try {
 				await db.delete(domains).where(eq(domains.id, insertedDomainId));
@@ -214,7 +220,7 @@ export async function addDomainForUser(
 				console.warn("addDomainForUser: failed to remove partial domain row", cleanupError);
 			}
 		}
-		throw err;
+		throw withLostMx(err, lostMx);
 	}
 
 	// Read the DNS view outside the rollback scope: the domain is fully set up by
@@ -244,7 +250,7 @@ export function addDomainAsRequested(
 	return addDomainForUser(env, userId, input.hostname, {
 		enableRouting: input.enableRouting,
 		enableSending: input.enableSending,
-		replaceMxRecords: input.replaceMxRecords,
+		replaceMxRecords: input.confirmedMxRecords ?? input.replaceMxRecords,
 		receivingProvider: input.receivingProvider,
 		sendingProvider: input.sendingProvider,
 	});

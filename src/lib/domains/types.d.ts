@@ -1,4 +1,5 @@
 import type { domains } from "@/db/schema";
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import type { CfDnsRecord, CfEmailRoutingRule } from "@/lib/cloudflare-api.types";
 
 /**
@@ -26,6 +27,8 @@ export type DomainProvisioningError = {
 	message: string;
 	code?: "MX_RECORDS_CONFLICT" | "MIGRATION_PENDING";
 	status: number;
+	/** The MX records in the way, exactly as Cloudflare gives them. */
+	records?: MxRecordView[];
 };
 
 export type DomainProvisioningResult = {

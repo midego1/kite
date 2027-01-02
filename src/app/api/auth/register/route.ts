@@ -10,7 +10,7 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
 import { newId } from "@/lib/ids";
 import { firstRunRegisterSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { addDomainForUser, addSkippedDomainForUser } from "@/lib/domains/service";
-import { rollbackDomainProvisioning } from "@/lib/domains/rollback";
+import { rollbackDomainProvisioning, withLostMx } from "@/lib/domains/rollback";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 import { ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
 import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
@@ -120,14 +120,14 @@ export async function POST(request: Request) {
 			useAllDomains: true,
 		});
 	} catch (err) {
-		if (changes) await rollbackDomainProvisioning(env, changes);
+		const lostMx = changes ? await rollbackDomainProvisioning(env, changes) : [];
 		try {
 			// The domain row cascades with the user.
 			await db.delete(users).where(eq(users.id, userId));
 		} catch (cleanupError) {
 			console.warn("Failed to remove the partial user after registration failure", cleanupError);
 		}
-		const failure = getDomainProvisioningError(err, "Domain setup failed", 502);
+		const failure = getDomainProvisioningError(withLostMx(err, lostMx), "Domain setup failed", 502);
 		return NextResponse.json({ error: failure.message, code: failure.code }, { status: failure.status });
 	}
 

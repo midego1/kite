@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import type { DomainCreateResult, DomainListResult, DomainPreflightResponse, MailboxCreateResult } from "./types";
 
 export async function getDomains(): Promise<DomainListResult> {
@@ -19,7 +20,7 @@ export async function checkDomain(hostname: string): Promise<DomainPreflightResp
 /** Adds the domain; with `skipDns` it is recorded without checking or changing any DNS. */
 export async function createDomain(
 	hostname: string,
-	options: { enableSending?: boolean; replaceMxRecords?: boolean; skipDns?: boolean },
+	options: { enableSending?: boolean; confirmedMxRecords?: MxRecordView[]; skipDns?: boolean },
 ): Promise<{ ok: boolean; data: DomainCreateResult }> {
 	const body = options.skipDns
 		? { hostname, skipDns: true }
@@ -27,7 +28,7 @@ export async function createDomain(
 				hostname,
 				enableRouting: true,
 				enableSending: options.enableSending ?? false,
-				replaceMxRecords: options.replaceMxRecords ?? false,
+				confirmedMxRecords: options.confirmedMxRecords,
 			};
 	const res = await authFetch("/api/domains", {
 		method: "POST",

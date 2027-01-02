@@ -17,7 +17,11 @@ Mail accounts at other providers (Gmail, iCloud, Fastmail, Yahoo and other IMAP 
 
 ## Choosing at add time
 
+With Cloudflare credentials, **Admin → Domains** lists the domains on the Cloudflare account that are not in Kite yet, under **In Cloudflare, not added yet**. **Add** opens **New domain** with the name filled in and checked; nothing is added until you confirm there. Only domains the API token can read are listed (**Zone: Read**, for all zones or the ones you chose), so a missing domain can still be added by typing its name. One that is not active in Cloudflare yet, or that belongs with a domain of another Kite account, is shown without being addable. A domain of which only a subdomain is in Kite stays in the list and names that subdomain.
+
 **New domain** asks which service receives the domain's mail (**Receive mail with**) and which sends it (**Send mail with**), each a dropdown of Cloudflare, Resend, Amazon SES or Not selected. Cloudflare Email Routing and the Cloudflare sending subdomain are only enabled on the zone for the Cloudflare choice. For Resend or SES the domain is added without touching either; finish from the domain page once the credentials are in. The same choices are available over the API as `receivingProvider` and `sendingProvider` (see [API](api.md#domain-management)).
+
+If the domain still has another mail service's MX records and you choose Cloudflare to receive, Kite shows those records and asks before it replaces them. See [MX records and switching receiving provider](#mx-records-and-switching-receiving-provider).
 
 ### Skipping DNS setup
 
@@ -71,7 +75,7 @@ Each message is read from your own bucket, handed to the normal inbound pipeline
 
 ## MX records and switching receiving provider
 
-Only one service can own a domain's MX records. When a provider's Setup finds MX records for something else (including Cloudflare Email Routing's), it stops and shows them, and replaces them only after you confirm. Confirming means the previous service stops receiving mail for that domain.
+Only one service can own a domain's MX records. When a provider's Setup finds MX records for something else (including Cloudflare Email Routing's), it stops and shows them, and replaces them only after you confirm. Confirming means the previous service stops receiving mail for that domain. Adding a domain that receives through Cloudflare works the same way, and there Kite asks again when the records changed after they were shown.
 
 Per-address routes to the Kite Worker are only created for domains that receive through Cloudflare, and are recreated when you set Cloudflare up again.
 

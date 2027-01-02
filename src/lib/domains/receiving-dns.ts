@@ -1,19 +1,11 @@
 import { createDnsRecord, deleteDnsRecord, listMxRecords } from "@/lib/cloudflare-dns";
 import { queryDns } from "@/lib/dns-query";
 import { isManualZone } from "@/lib/domains/provision";
+import { MxConflictError, mxRecordViews } from "@/lib/domains/mx-conflict";
 import type { CfDnsRecord } from "@/lib/cloudflare-api.types";
 import type { DomainRow } from "@/lib/domains/types";
 
-/** Thrown when other mail servers' MX records would shadow the one being added. */
-export class MxConflictError extends Error {
-	readonly code = "MX_CONFLICT";
-	constructor(
-		readonly records: { content: string; priority: number }[],
-		message = "This domain has MX records for another mail service. Replace them to receive mail here.",
-	) {
-		super(message);
-	}
-}
+export { MxConflictError };
 
 const same = (a: string, b: string) =>
 	a.trim().toLowerCase().replace(/\.$/, "") === b.trim().toLowerCase().replace(/\.$/, "");
@@ -76,9 +68,7 @@ export async function publishMx(
 	const existing = await listDomainMx(env, domain);
 	const others = existing.filter((record) => !same(record.content ?? "", content));
 	if (others.length > 0 && !options.replace) {
-		throw new MxConflictError(
-			others.map((record) => ({ content: record.content ?? "", priority: record.priority ?? 0 })),
-		);
+		throw new MxConflictError(mxRecordViews(others));
 	}
 	for (const record of others) if (record.id) await deleteDnsRecord(env, domain.zoneId, record.id);
 	if (!existing.some((record) => same(record.content ?? "", content))) {

@@ -143,6 +143,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/domains/[id]`                                          | DELETE, GET, PATCH     | [source](../src/app/api/domains/[id]/route.ts)                                          |
 | `/api/domains/[id]/sending`                                  | DELETE, GET, PUT       | [source](../src/app/api/domains/[id]/sending/route.ts)                                  |
 | `/api/domains/[id]/ses`                                      | GET, POST              | [source](../src/app/api/domains/[id]/ses/route.ts)                                      |
+| `/api/domains/available`                                     | GET                    | [source](../src/app/api/domains/available/route.ts)                                     |
 | `/api/domains/check`                                         | POST                   | [source](../src/app/api/domains/check/route.ts)                                         |
 | `/api/domains`                                               | GET, POST              | [source](../src/app/api/domains/route.ts)                                               |
 | `/api/drafts/[id]/attachments/[attachmentId]`                | DELETE                 | [source](../src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts)                |

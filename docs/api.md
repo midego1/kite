@@ -11,7 +11,8 @@ Adding or removing a domain from Kite also updates Cloudflare Email Routing and 
 | Kite route | Purpose |
 | --- | --- |
 | `GET /api/domains` | List connected domains |
-| `POST /api/domains` | Connect a domain and configure Cloudflare; with `{ hostname, skipDns: true }` the domain is recorded without checking or changing DNS ([Skipping DNS setup](providers.md#skipping-dns-setup)) |
+| `POST /api/domains` | Connect a domain and configure Cloudflare; with `{ hostname, skipDns: true }` the domain is recorded without checking or changing DNS ([Skipping DNS setup](providers.md#skipping-dns-setup)). Answers `409 MX_CONFLICT` with `records` when another mail service's MX records are in the way ([Confirming MX records](#confirming-mx-records)) |
+| `GET /api/domains/available` | The Cloudflare account's zones, for adding one (admins who can manage domains); see [Domains on the Cloudflare account](#domains-on-the-cloudflare-account) |
 | `GET /api/domains/[id]` | Get a connected domain |
 | `PATCH /api/domains/[id]` | Set or clear the DNS-skipped reminder (`{ dnsSkipped: boolean }`, nothing else) |
 | `DELETE /api/domains/[id]` | Remove a domain and clean up its Cloudflare resources; 409 while the database is being restored |
@@ -34,13 +35,32 @@ The same operations are available to scripts through admin API keys with the `do
 | Kite route | Purpose |
 | --- | --- |
 | `GET /api/v1/domains` | List connected domains with their DNS status |
-| `POST /api/v1/domains` | Connect a domain and configure Cloudflare (`{ hostname, enableRouting?, enableSending?, replaceMxRecords?, receivingProvider?, sendingProvider?, skipDns? }`; `receivingProvider` defaults to `cloudflare`, and with another value Email Routing is not enabled. `sendingProvider` defaults to `cloudflare` (or `none` when `enableSending` is `false`), and the Cloudflare sending subdomain is only created for `cloudflare`; `skipDns: true` records the domain without checking or changing DNS and ignores the other options) |
+| `POST /api/v1/domains` | Connect a domain and configure Cloudflare (`{ hostname, enableRouting?, enableSending?, replaceMxRecords?, confirmedMxRecords?, receivingProvider?, sendingProvider?, skipDns? }`; `receivingProvider` defaults to `cloudflare`, and with another value Email Routing is not enabled. `sendingProvider` defaults to `cloudflare` (or `none` when `enableSending` is `false`), and the Cloudflare sending subdomain is only created for `cloudflare`; `skipDns: true` records the domain without checking or changing DNS and ignores the other options). Answers `409 MX_RECORDS_CONFLICT` with `records` when another mail service's MX records are in the way ([Confirming MX records](#confirming-mx-records)) |
 | `GET /api/v1/domains/[id]` | Get a connected domain |
 | `DELETE /api/v1/domains/[id]` | Remove a domain and clean up its Cloudflare resources; 409 while the database is being restored |
 | `GET /api/v1/domains/[id]/dns` | View its routing, sending and authentication DNS status |
 | `POST /api/v1/domains/[id]/dns/setup` | Create a missing record (`{ record: "mx" \| "spf" \| "dkim" \| "dmarc" }`) |
 
 `GET /api/v1/domains` returns `{ domains, dns }`, where `dns[id].auth` reports `ok` / `missing` / `unknown` for MX, SPF, DKIM and DMARC. `GET /api/v1/domains/[id]/dns` returns the full audit, including the names queried and the values found. The `setup` route provisions MX/SPF through Email Routing, DKIM through the sending subdomain, and a `v=DMARC1; p=none` TXT for DMARC; on a self-hosted install where DNS is managed manually it returns an error, since Kite cannot write the zone.
+
+### Domains on the Cloudflare account
+
+`GET /api/domains/available` lists the zones `CF_TOKEN` can read, for the session of an admin who can manage domains (401 or 403 otherwise). It answers `{ available: true, zones, truncated }`, never cached, where each zone is `{ id, name, state, subdomains }`:
+
+| `state` | Meaning |
+| --- | --- |
+| `available` | It can be added. `subdomains` names those of its subdomains that are in Kite already |
+| `added` | The domain itself is in Kite |
+| `pending` | The zone is not active in Cloudflare (yet) |
+| `unavailable` | It belongs with a domain of another Kite account; nothing more is said about it |
+
+Up to 2,000 zones are read, and `truncated` is true when there may be more. Without Cloudflare credentials the answer is `{ available: false }` and Cloudflare is not asked. It answers 429 `RATE_LIMITED` after too many lookups in a minute, 502 `ZONES_FORBIDDEN` when Cloudflare refuses the token and 502 `ZONES_FAILED` when Cloudflare fails or takes longer than 20 seconds.
+
+### Confirming MX records
+
+A domain that is to receive through Cloudflare can have only Cloudflare's MX records. When it has others, adding it answers 409 before anything is changed, with `records`: each as `{ content, priority }`, exactly as Cloudflare gives it. To replace them, send the same request again with those records as `confirmedMxRecords`. Kite deletes them only when they are still exactly the ones that are there; otherwise it answers 409 again with the current ones. When a later step fails it puts them back, and names any it could not put back.
+
+`POST /api/domains` accepts nothing but that list. `POST /api/v1/domains` also still takes `replaceMxRecords: true`, which replaces whatever is there; a `confirmedMxRecords` beside it wins.
 
 ### Inbound provider endpoints
 

@@ -116,6 +116,11 @@ export const addDomainSchema = z.object({
 	enableRouting: z.boolean().optional(),
 	enableSending: z.boolean().optional(),
 	replaceMxRecords: z.boolean().optional(),
+	/** The other service's MX records the person saw and agreed to delete; refused unless they are still the same. */
+	confirmedMxRecords: z
+		.array(z.object({ content: z.string().max(1024), priority: z.number().int().min(0).max(65535) }))
+		.max(200)
+		.optional(),
 	/** Record the domain without checking or changing DNS; a dashboard warning shows until it is marked done. */
 	skipDns: z.boolean().optional(),
 	/** Which service sends mail for the domain; derived from `enableSending` when omitted. */

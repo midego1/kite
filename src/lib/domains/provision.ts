@@ -1,10 +1,12 @@
 import { enableEmailRouting, findZoneByHostname, getEmailRoutingSettings } from "@/lib/cloudflare-api";
+import { isCloudflareApiErrorCode } from "@/lib/cloudflare-api-error";
 import { ensureEmailRoutingCatchAllToWorker, getEmailRoutingCatchAll } from "@/lib/domains/catch-all-routing";
 import { isZoneApex } from "@/lib/domains/utils";
 import { hasCloudflareCredentials, isNodeRuntime } from "@/lib/runtime";
 import type { DomainProvisioningChanges, DomainProvisioningResult } from "@/lib/domains/types";
-import { removeMxRecords } from "@/lib/domains/mx-records";
-import { rollbackDomainProvisioning } from "@/lib/domains/rollback";
+import { deleteMxRecords, replaceableMxRecords } from "@/lib/domains/mx-records";
+import type { MxReplacement } from "@/lib/domains/mx-conflict-types";
+import { rollbackDomainProvisioning, withLostMx } from "@/lib/domains/rollback";
 import { ensureSendingSubdomain } from "@/lib/domains/sending-subdomain";
 
 /** Node/Docker has no Email Worker; a catch-all PUT to one 404s (CF 2016). */
@@ -26,7 +28,7 @@ export function isManualZone(zoneId: string | null | undefined): boolean {
 export async function provisionDomainOnCloudflare(
 	env: CloudflareEnv,
 	hostname: string,
-	options?: { enableRouting?: boolean; enableSending?: boolean; replaceMxRecords?: boolean },
+	options?: { enableRouting?: boolean; enableSending?: boolean; replaceMxRecords?: MxReplacement },
 ): Promise<DomainProvisioningResult> {
 	const normalized = hostname.toLowerCase().trim();
 	if (!hasCloudflareCredentials(env)) {
@@ -73,6 +75,9 @@ export async function provisionDomainOnCloudflare(
 
 	try {
 		if (enableRouting) {
+			// Asked before anything is changed, and not left to Cloudflare's own refusal, which names no records.
+			const replacedMx = await replaceableMxRecords(env, zone.id, normalized, options?.replaceMxRecords);
+
 			// Record the zone's prior state before changing it: rolling back must only
 			// undo what this call did, never Email Routing the account already had.
 			// If the state cannot be read, assume it was already on — leaving an orphan
@@ -88,10 +93,12 @@ export async function provisionDomainOnCloudflare(
 			changes.previousCatchAll = routingWasEnabled ? await getEmailRoutingCatchAll(env, zone.id) : null;
 
 			const routingName = isZoneApex(normalized, zone.name) ? undefined : normalized;
-			if (options?.replaceMxRecords) {
-				await removeMxRecords(env, zone.id, routingName ?? zone.name, changes.deletedMxRecords);
-			}
-			const routing = await enableEmailRouting(env, zone.id, routingName);
+			// Only the records that were confirmed: one added since then makes Cloudflare refuse, and is asked about.
+			await deleteMxRecords(env, zone.id, replacedMx, changes.deletedMxRecords);
+			const routing = await enableEmailRouting(env, zone.id, routingName).catch(async (error: unknown) => {
+				if (isCloudflareApiErrorCode(error, 2008)) await replaceableMxRecords(env, zone.id, normalized, undefined);
+				throw error;
+			});
 			changes.enabledEmailRouting = !routingWasEnabled;
 			routingEnabled = routing.enabled ?? true;
 			routingStatus = routing.status;
@@ -112,8 +119,7 @@ export async function provisionDomainOnCloudflare(
 			if (created) changes.createdSendingSubdomainTag = subdomain.tag;
 		}
 	} catch (error) {
-		await rollbackDomainProvisioning(env, changes);
-		throw error;
+		throw withLostMx(error, await rollbackDomainProvisioning(env, changes));
 	}
 
 	return {

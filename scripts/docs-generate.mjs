@@ -165,11 +165,46 @@ async function handlerFunctions(filename, source) {
 	return functions;
 }
 
+const MX_RECORDS_SCHEMA = {
+	type: "array",
+	maxItems: 200,
+	items: {
+		type: "object",
+		required: ["content", "priority"],
+		properties: { content: { type: "string" }, priority: { type: "integer" } },
+	},
+};
+
 /**
  * What the route exports cannot show, by "METHOD /path": request properties worth naming and responses with a
  * body of their own. Everything else stays the generic object and Error.
  */
 const OPERATION_DETAILS = {
+	"POST /api/v1/domains": {
+		requestProperties: {
+			confirmedMxRecords: {
+				...MX_RECORDS_SCHEMA,
+				description:
+					"Another mail service's MX records to replace, as named by a 409 MX_RECORDS_CONFLICT answer. Refused again when they are no longer exactly these. See docs/api.md#confirming-mx-records.",
+			},
+		},
+		responses: {
+			409: {
+				description:
+					"Another mail service's MX records are in the way (code MX_RECORDS_CONFLICT, with the records), or another conflict.",
+				content: {
+					"application/json": {
+						schema: {
+							allOf: [
+								{ $ref: "#/components/schemas/Error" },
+								{ type: "object", properties: { records: MX_RECORDS_SCHEMA } },
+							],
+						},
+					},
+				},
+			},
+		},
+	},
 	"GET /api/v1/messages": {
 		responses: {
 			200: {

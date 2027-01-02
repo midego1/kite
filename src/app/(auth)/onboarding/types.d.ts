@@ -1,3 +1,5 @@
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
+
 export type DomainListResult = {
 	domains?: { id: string; hostname: string }[];
 };
@@ -5,7 +7,8 @@ export type DomainListResult = {
 export type DomainCreateResult = {
 	domain?: { id: string };
 	error?: string;
-	code?: "MX_RECORDS_CONFLICT";
+	code?: "MX_CONFLICT" | "MX_RECORDS_CONFLICT";
+	records?: MxRecordView[];
 };
 
 export type DomainPreflight = {

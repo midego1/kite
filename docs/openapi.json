@@ -129,12 +129,58 @@
 				"operationId": "postDomains",
 				"security": [{ "bearerAuth": ["domains"] }],
 				"x-requires-admin": true,
-				"requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+				"requestBody": {
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"confirmedMxRecords": {
+										"type": "array",
+										"maxItems": 200,
+										"items": {
+											"type": "object",
+											"required": ["content", "priority"],
+											"properties": { "content": { "type": "string" }, "priority": { "type": "integer" } }
+										},
+										"description": "Another mail service's MX records to replace, as named by a 409 MX_RECORDS_CONFLICT answer. Refused again when they are no longer exactly these. See docs/api.md#confirming-mx-records."
+									}
+								}
+							}
+						}
+					}
+				},
 				"responses": {
 					"200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
 					"400": { "$ref": "#/components/responses/Error" },
 					"401": { "$ref": "#/components/responses/Error" },
-					"403": { "$ref": "#/components/responses/Error" }
+					"403": { "$ref": "#/components/responses/Error" },
+					"409": {
+						"description": "Another mail service's MX records are in the way (code MX_RECORDS_CONFLICT, with the records), or another conflict.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"allOf": [
+										{ "$ref": "#/components/schemas/Error" },
+										{
+											"type": "object",
+											"properties": {
+												"records": {
+													"type": "array",
+													"maxItems": 200,
+													"items": {
+														"type": "object",
+														"required": ["content", "priority"],
+														"properties": { "content": { "type": "string" }, "priority": { "type": "integer" } }
+													}
+												}
+											}
+										}
+									]
+								}
+							}
+						}
+					}
 				}
 			}
 		},

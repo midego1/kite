@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 
 /** A rejected response that keeps its parsed body, for callers that need more than `error`. */
@@ -27,17 +28,48 @@ export async function requestJson<T>(url: string, method: string, body?: unknown
 
 export const postJson = <T>(url: string, method: string, body: unknown) => requestJson<T>(url, method, body);
 
-type SetupResponse = { error?: string; code?: string; records?: { content: string; priority: number }[] };
+type SetupResponse = { error?: string; code?: string; records?: MxRecordView[] };
+
+/** Asks whether the other service's MX records may be replaced, listing each exactly as Cloudflare gives it. */
+function askToReplaceMx(
+	reason: string | undefined,
+	records: MxRecordView[],
+	options: { changed?: boolean; returnFocus?: () => void } = {},
+): Promise<boolean> {
+	const list = records.map((record) => `  ${record.priority} ${record.content}`).join("\n");
+	return requestConfirmation({
+		title: options.changed ? "The MX records have changed. Replace these?" : "Replace the existing MX records?",
+		description: `${reason ?? "Other MX records exist for this domain."}\n\n${list}\n\nMail will stop going to the current service.`,
+		confirmLabel: "Replace records",
+		returnFocus: options.returnFocus,
+	});
+}
 
 /** Whether a response is a 409 MX_CONFLICT the user agreed to resolve by replacing the listed MX records. */
 export async function confirmMxReplacement(response: Response, data: SetupResponse): Promise<boolean> {
 	if (response.status !== 409 || data.code !== "MX_CONFLICT") return false;
-	const list = (data.records ?? []).map((record) => `  ${record.priority} ${record.content}`).join("\n");
-	return requestConfirmation({
-		title: "Replace the existing MX records?",
-		description: `${data.error ?? "Other MX records exist for this domain."}\n\n${list}\n\nMail will stop going to the current service.`,
-		confirmLabel: "Replace records",
-	});
+	return askToReplaceMx(data.error, data.records ?? []);
+}
+
+/**
+ * Adds a domain. When another mail service's MX records are in the way the server refuses and names them; the add is
+ * sent again with exactly the records that were confirmed, and the question returns when they changed in between.
+ * Returns false when the user declined, and then nothing was changed.
+ */
+export async function addDomain(body: Record<string, unknown>, returnFocus?: () => void): Promise<boolean> {
+	let confirmedMxRecords: MxRecordView[] | undefined;
+	for (;;) {
+		try {
+			await postJson("/api/domains", "POST", { ...body, confirmedMxRecords });
+			return true;
+		} catch (error) {
+			const data = error instanceof ApiError ? (error.data as SetupResponse) : null;
+			if (data?.code !== "MX_CONFLICT" || !data.records?.length) throw error;
+			const changed = confirmedMxRecords !== undefined;
+			if (!(await askToReplaceMx(data.error, data.records, { changed, returnFocus }))) return false;
+			confirmedMxRecords = data.records;
+		}
+	}
 }
 
 /**

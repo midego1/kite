@@ -4,6 +4,7 @@ import type {
 	CfEmailRoutingRuleChange,
 	CfResponse,
 	CfSendingSubdomain,
+	CfZone,
 } from "@/lib/cloudflare-api.types";
 import {
 	formatCloudflareError,
@@ -43,6 +44,22 @@ export async function cfRequest<T>(env: CloudflareEnv, path: string, init?: Requ
 
 export async function getZone(env: CloudflareEnv, zoneId: string): Promise<{ id: string; name: string }> {
 	return cfRequest<{ id: string; name: string }>(env, `/zones/${zoneId}`);
+}
+
+const ZONES_PER_PAGE = 50;
+const ZONE_PAGE_LIMIT = 40;
+/** As many zones as `listZones` reads; an account with more has zones that are not in the list. */
+export const ZONE_LIST_LIMIT = ZONES_PER_PAGE * ZONE_PAGE_LIMIT;
+
+/** Every zone the credentials can read, whatever its status, up to `ZONE_LIST_LIMIT`. */
+export async function listZones(env: CloudflareEnv, signal?: AbortSignal): Promise<CfZone[]> {
+	const zones: CfZone[] = [];
+	for (let page = 1; page <= ZONE_PAGE_LIMIT; page += 1) {
+		const batch = await cfRequest<CfZone[]>(env, `/zones?page=${page}&per_page=${ZONES_PER_PAGE}`, { signal });
+		zones.push(...(batch ?? []).map(({ id, name, status }) => ({ id, name, status })));
+		if (!batch || batch.length < ZONES_PER_PAGE) break;
+	}
+	return zones;
 }
 
 export async function findZoneByHostname(

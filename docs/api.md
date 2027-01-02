@@ -176,12 +176,26 @@ An alias shares its mailbox's delivery, message storage, and sending permissions
 ### Choose the domains of a new mailbox
 
 In **Admin > Mailboxes > New mailbox**, a mailbox gets its own address only. Enable **Use all domains** to also
-receive and send as that username on every active domain of the admin, including domains added later; it can be
-changed afterwards on the mailbox page. API and MCP requests that omit `useAllDomains` still default to `true`; pass
+receive and send with the same part before the @ on every active domain of the admin, including domains added later; it
+can be changed afterwards on the mailbox page. A mailbox added on an account's page, or made while connecting an
+account, also gets its own address only. The first mailbox made during setup uses all domains.
+
+`POST /api/v1/mailboxes` and the MCP tool `manage_mailboxes` use all domains when `useAllDomains` is left out; pass
 `false` for the one address.
 
-Using all domains needs Cloudflare access to each of them. If one domain refuses, nothing is created, the routing
-rules added by that attempt are removed, and the error names the address that failed.
+Using all domains needs Cloudflare access to each of them. When one refuses:
+
+- Creating the mailbox fails, and so does turning **Use all domains** on for an existing one. The setting stays as it
+  was. Kite removes the routing rules that attempt added and puts back the ones it changed, also when Cloudflare's answer
+  got lost or the database could not be updated. It keeps a rule whose address a mailbox, an alias or the assistant uses
+  by then.
+- The error names an address that failed. If Kite cannot tell whether everything was undone, it says so: check the
+  mailbox, and Email Routing in Cloudflare. Someone who is not an admin and changes a mailbox sees a general message.
+- Saving a mailbox that already uses all domains only repairs: rules Kite could put back stay, and the error names an
+  address that could not be repaired. Save again once that domain works.
+
+Setting up Cloudflare receiving again on a domain puts back the rules for the mailboxes on it, the mailboxes that use all
+domains and the aliases on it, also those of a mailbox on another domain.
 
 ### Plus-addressing
 

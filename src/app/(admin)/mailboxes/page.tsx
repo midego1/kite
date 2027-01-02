@@ -18,6 +18,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
 import { Select } from "@/components/ui/select";
 import { List, ListRow } from "@/components/ui/list";
 import { SectionRowSkeleton } from "@/components/page-skeletons";
@@ -218,7 +219,7 @@ export default function MailboxesPage() {
 										</Select>
 									</div>
 								</div>
-								<label className="flex items-start gap-3">
+								<label className={SETTING_ROW_CLASS}>
 									<Checkbox
 										checked={useAllDomains}
 										onChange={(event) => setUseAllDomains(event.target.checked)}
@@ -227,7 +228,8 @@ export default function MailboxesPage() {
 									<span>
 										<span className="block text-sm font-medium text-neutral-900">Use all domains</span>
 										<span className="mt-1 block text-sm text-neutral-500">
-											Also receive and send as this address on every other active domain in this admin account.
+											Also receive and send with this part before the @ on your other active domains, including ones you
+											add later.
 										</span>
 									</span>
 								</label>

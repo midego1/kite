@@ -118,3 +118,22 @@ test("an admin shares a team mailbox with one account and not another", async ({
 	});
 	await admin.dispose();
 });
+
+test("Use all domains can be switched on while creating a mailbox", async ({ page }) => {
+	const token = uniqueToken("a");
+	await page.goto("/mailboxes");
+	await page.getByRole("button", { name: "New mailbox" }).click();
+	const dialog = page.getByRole("dialog", { name: "Create mailbox" });
+	await dialog.getByLabel("Name").fill(`All ${token}`);
+	await dialog.getByLabel("Email address").fill(`all${token}`);
+	await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
+	const useAllDomains = dialog.getByRole("checkbox", { name: "Use all domains" });
+	await expect(useAllDomains).not.toBeChecked();
+	await dialog.getByText("Use all domains", { exact: true }).click();
+	await expect(useAllDomains).toBeChecked();
+	await dialog.getByRole("button", { name: "Create mailbox" }).click();
+
+	// The mailbox page shows what was stored.
+	await expect(page).toHaveURL(/\/mailboxes\/mbx_/);
+	await expect(page.getByRole("checkbox", { name: "Use all domains" })).toBeChecked();
+});

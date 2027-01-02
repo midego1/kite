@@ -7,7 +7,7 @@ import { selectRow } from "@/lib/db/pending-columns";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { newId } from "@/lib/ids";
 import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
-import { provisionMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { routeNewMailbox } from "@/lib/mailboxes/provision-routing";
 import { enableScreenerForNewMailbox } from "@/lib/screener/settings";
 
 export async function GET(request: Request) {
@@ -85,9 +85,8 @@ export async function POST(request: Request) {
 		useAllDomains,
 	});
 	try {
-		await provisionMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains });
+		await routeNewMailbox(env, db, { id, domainId: domain.id, localPart, useAllDomains });
 	} catch (error) {
-		await db.delete(mailboxes).where(eq(mailboxes.id, id));
 		return NextResponse.json(
 			{ error: error instanceof Error ? error.message : "Failed to create Cloudflare routing rule" },
 			{ status: 502 },

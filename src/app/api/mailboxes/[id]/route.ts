@@ -5,7 +5,8 @@ import { mailboxes, users } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { provisionMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { MailboxRoutingError, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { saveMailboxSettings } from "@/lib/mailboxes/provision-routing";
 import { isPrimaryMailbox, tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { syncPersonalIdentity } from "@/lib/profile/sync";
 import { updateMailboxSchema } from "@/lib/validators";
@@ -77,24 +78,17 @@ export async function PATCH(request: Request, { params }: MailboxRouteParams) {
 		});
 		delete updateValues.displayName;
 	}
-	if (parsed.data.useAllDomains === true) {
-		try {
-			await provisionMailboxDomainRouting(env, db, {
-				id: existing.id,
-				domainId: existing.domainId,
-				localPart: existing.localPart,
-				useAllDomains: true,
-			});
-		} catch (error) {
-			console.error("ensureMailboxDomainRouting", error);
-			return NextResponse.json(
-				{ error: error instanceof Error ? error.message : "Failed to configure inbound routing for all domains." },
-				{ status: 502 },
-			);
-		}
-	}
-	if (Object.keys(updateValues).length > 0) {
-		await db.update(mailboxes).set(updateValues).where(eq(mailboxes.id, id));
+	try {
+		await saveMailboxSettings(env, db, existing, updateValues);
+	} catch (error) {
+		if (!(error instanceof MailboxRoutingError)) throw error;
+		console.error("saveMailboxSettings", error);
+		// The detail names the admin's other domains and their Cloudflare setup, which a member has no part in.
+		const message =
+			user.role === "admin"
+				? error.message
+				: "Failed to configure inbound routing for all domains. Please try saving again.";
+		return NextResponse.json({ error: message }, { status: 502 });
 	}
 
 	const [mailbox] = await selectMailboxForUser(db, user.id, id);

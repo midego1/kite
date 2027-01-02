@@ -1,8 +1,8 @@
 # Translations
 
-Kite's interface is available in English and Dutch, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
+Kite's interface is available in English, Dutch and Japanese, with Arabic as an opt-in draft. Pick one under **Language** in **Settings → Appearance**, or with **Language** in the command palette. The choice is saved to your account like the reading layout, unless this device keeps its own layout.
 
-**Automatic** takes Dutch from a browser set to Dutch and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once it has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
+**Automatic** takes Dutch or Japanese from a browser set to either and uses English otherwise. Arabic has not been reviewed by a native speaker yet, so Automatic never picks it: you get it only by choosing العربية. Once a language has been reviewed it can follow the browser too (`automatic` in `INTERFACE_LANGUAGES`).
 
 **Direction** on Automatic follows the interface language: right to left when Arabic is the chosen language, left to right otherwise. An explicit Left to right or Right to left always wins.
 
@@ -20,7 +20,7 @@ A translation is kept complete by someone. Its entry in `INTERFACE_LANGUAGES` (`
 
 | | Languages we keep | Community languages |
 | --- | --- | --- |
-| Which | Dutch and Arabic | those marked `keptBy: "community"`; there are none yet |
+| Which | Dutch and Arabic | Japanese |
 | Kept by | the Kite project | people who speak the language |
 | A new or changed text | translated in the same pull request | left for the community |
 | A missing or unused text | fails the test | is listed by the test, and fails nothing |

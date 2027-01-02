@@ -12,7 +12,7 @@ export type TranslationKey<K extends string> = K & (string extends K ? MessageKe
 
 export type Translate = <K extends string>(key: TranslationKey<K>, values?: MessageValues) => string;
 
-export type InterfaceLanguage = "en" | "nl" | "ar";
+export type InterfaceLanguage = "en" | "nl" | "ar" | "ja";
 
 /** The language in use and how to format for it. */
 export interface Translator {

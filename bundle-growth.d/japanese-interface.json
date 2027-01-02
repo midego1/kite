@@ -1,0 +1,4 @@
+{
+	"reason": "A whole Japanese catalog (1,092 texts) ships as its own client chunk, loaded only by someone reading Japanese; the catalogs stay out of the Worker, which grows by about 700 raw bytes.",
+	"client": { "bytes": 34000, "gzipBytes": 13500 }
+}

@@ -220,11 +220,12 @@ test("English stands in for a missing text with its own plural forms and every v
 	assert.equal(englishTranslator().t(files, { count: 1, folder: "Sent" }), "1 file in Sent", "the server's render");
 });
 
-test("Automatic takes Dutch from the browser; Arabic, still a draft, only by choice", () => {
+test("Automatic takes Dutch and Japanese from the browser; Arabic, still a draft, only by choice", () => {
 	for (const [preference, browser, expected] of [
 		["auto", "nl-BE", "nl"],
 		["auto", "NL", "nl"],
 		["auto", "nl_NL", "nl"],
+		["auto", "ja-JP", "ja"],
 		["auto", "ar", "en"],
 		["auto", "AR-eg", "en"],
 		["auto", "en-GB", "en"],

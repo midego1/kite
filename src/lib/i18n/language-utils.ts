@@ -22,6 +22,7 @@ export const INTERFACE_LANGUAGES: {
 	{ value: "en", label: "English", automatic: true },
 	{ value: "nl", label: "Nederlands", automatic: true },
 	{ value: "ar", label: "العربية", automatic: false },
+	{ value: "ja", label: "日本語", automatic: true, keptBy: "community" },
 ];
 
 const TRANSLATED = new Set<string>(INTERFACE_LANGUAGES.map((language) => language.value));

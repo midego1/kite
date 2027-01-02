@@ -2,8 +2,8 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
 import { chooseFromPalette } from "./support/layout";
 
-// The Language setting (ROADMAP milestone 1): Automatic takes Dutch from the browser, Arabic needs a choice while it is an
-// unreviewed draft, a choice is stored like the reading layout and a language's catalog is fetched only by someone reading
+// The Language setting (ROADMAP milestone 1): Automatic takes Dutch and Japanese from the browser, Arabic needs a choice while it is
+// an unreviewed draft, a choice is stored like the reading layout and a language's catalog is fetched only by someone reading
 // it. Automatic direction follows the language, and public pages stay English and left to right.
 
 const LANGUAGE_KEY = "kite-interface-language";
@@ -87,6 +87,20 @@ test.describe("interface language", () => {
 		await page.context().close();
 	});
 
+	test("Japanese translates when chosen, and a reload keeps it", async ({ browser }) => {
+		const page = await openBrowser(browser, "en-US");
+		await openInbox(page);
+		await chooseFromPalette(page, "language", "ja");
+		await expect(nav(page, "送信済み")).toBeVisible();
+		await expect(nav(page, "下書き")).toBeVisible();
+		await expectHtml(page, "ja", "ltr");
+
+		await page.reload();
+		await expect(nav(page, "送信済み")).toBeVisible();
+		await expectHtml(page, "ja", "ltr");
+		await page.context().close();
+	});
+
 	test("dates follow the language, and English keeps the browser's", async ({ browser }) => {
 		const longDate = (locale: string) => new Intl.DateTimeFormat(locale, { month: "long" }).format(new Date());
 		for (const [locale, chosen, expected] of [
@@ -101,10 +115,13 @@ test.describe("interface language", () => {
 		}
 	});
 
-	test("Automatic takes Dutch from the browser; Arabic and languages Kite lacks stay English", async ({ browser }) => {
+	test("Automatic takes Dutch and Japanese from the browser; Arabic and languages Kite lacks stay English", async ({
+		browser,
+	}) => {
 		for (const [locale, sent, lang, dir] of [
 			["nl-BE", "Verzonden", "nl", "ltr"],
 			["ar-EG", "Sent", "en", "ltr"],
+			["ja-JP", "送信済み", "ja", "ltr"],
 			["he-IL", "Sent", "en", "ltr"],
 			["fr-FR", "Sent", "en", "ltr"],
 		] as const) {

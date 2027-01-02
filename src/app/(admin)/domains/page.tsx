@@ -20,6 +20,7 @@ import { SectionRowSkeleton } from "@/components/page-skeletons";
 import { AddDomainDialog } from "./add-domain-dialog";
 import { CLOUDFLARE_ZONES_QUERY_KEY, CloudflareZonesSection } from "./cloudflare-zones-section";
 import { useAddDomain } from "./use-add-domain";
+import { useDomainSwitch } from "./use-domain-switch";
 import { confirmMxReplacement } from "./api";
 import toast from "react-hot-toast";
 import { EmptyState, PageHeader } from "@/components/ui/page";
@@ -41,6 +42,7 @@ export default function DomainsPage() {
 		void qc.invalidateQueries({ queryKey: CLOUDFLARE_ZONES_QUERY_KEY });
 	};
 	const add = useAddDomain(refreshLists);
+	const domainSwitch = useDomainSwitch();
 	const [setupFeedback, setSetupFeedback] = useState<DnsSetupFeedback | null>(null);
 	const [expandedDomainId, setExpandedDomainId] = useState<string | null>(null);
 	const expandedIdRef = useRef<string | null>(null);
@@ -294,6 +296,9 @@ export default function DomainsPage() {
 								item={d}
 								managesDns={managesDns}
 								remove={remove}
+								onSwitch={domainSwitch.toggle}
+								switching={domainSwitch.pending.has(d.id)}
+								switchProblem={domainSwitch.problems[d.id]}
 							/>
 						);
 					})}

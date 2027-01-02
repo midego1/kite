@@ -183,3 +183,9 @@ and a rename it makes still clears a stored key through the trigger. A backup ta
 after 0122 restores into an older release without the column (the restore keeps
 only the columns the database has), and every restore empties the column, so the
 release that reads it works the keys out again.
+
+Migration 0123 adds one column to domains (`disabled_at`). The release before it runs
+on the migrated schema but does not read the column, so **every domain that is
+switched off sends and receives again** until the newer release is back; the stored
+switch is kept. A backup taken after 0123 restores into an older release without the
+column, and every domain is then on. A backup from before 0123 leaves every domain on.

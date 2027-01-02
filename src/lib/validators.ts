@@ -583,5 +583,8 @@ export const webhookUpdateSchema = z.object({
 	rotateSecret: z.literal(true).optional(),
 });
 
-/** PATCH /api/domains/[id]: only the "DNS skipped" flag can be changed there. */
-export const domainUpdateSchema = z.object({ dnsSkipped: z.boolean() }).strict();
+/** PATCH /api/domains/[id]: the "DNS skipped" flag or the on/off switch, one at a time; nothing else. */
+export const domainUpdateSchema = z.union([
+	z.object({ dnsSkipped: z.boolean() }).strict(),
+	z.object({ enabled: z.boolean() }).strict(),
+]);

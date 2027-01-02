@@ -728,6 +728,27 @@ async function openCloudflareDomains(page: Page): Promise<Page> {
 	return page;
 }
 
+/** Admin → Domains with one domain that is switched off, shown as on an install with both set up on Cloudflare. */
+async function openDomainSwitch(page: Page): Promise<Page> {
+	const api = await apiContext(STORAGE_STATE);
+	await api.post("/api/domains", { data: { hostname: "bakery.example", skipDns: true } });
+	const { domains } = (await (await api.get("/api/domains")).json()) as { domains: { id: string; hostname: string }[] };
+	const { id } = domains.find((domain) => domain.hostname === "bakery.example")!;
+	await api.patch(`/api/domains/${id}`, { data: { enabled: false } });
+	await api.dispose();
+	await page.route(/\/api\/domains\?includeDns=true$/, async (route) => {
+		const body = (await (await route.fetch()).json()) as { domains: Record<string, unknown>[] };
+		const setUp = { dnsSkipped: false, routingEnabled: true, sendingEnabled: true };
+		for (const domain of body.domains)
+			Object.assign(domain, setUp, { sendingProvider: "cloudflare", receivingProvider: "cloudflare" });
+		await route.fulfill({ json: body });
+	});
+	await page.goto("/domains?inbox=classic");
+	const control = page.getByRole("switch", { name: "Send and receive mail for bakery.example" });
+	await expect(control).not.toBeChecked();
+	return page;
+}
+
 /** Admin → Mailboxes → New mailbox, filled in, with Use all domains left off as it starts. */
 async function openNewMailbox(page: Page): Promise<Locator> {
 	await page.goto("/mailboxes?inbox=classic");
@@ -742,6 +763,13 @@ async function openNewMailbox(page: Page): Promise<Locator> {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// Admin → Domains: one domain on and one switched off.
+		name: "2027-01-02-domain-switch",
+		theme: "light",
+		viewport: { width: 1280, height: 620 },
+		open: openDomainSwitch,
+	},
 	{
 		// Admin → Domains: the Cloudflare account's domains that are not in Kite yet.
 		name: "2027-01-02-cloudflare-domains",

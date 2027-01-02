@@ -14,6 +14,8 @@ export type Domain = {
 	zoneId: string;
 	/** Added with "Skip DNS setup": Kite has not checked or changed its DNS. Absent before the migration. */
 	dnsSkipped?: boolean;
+	/** Since when it is switched off (an ISO time); null or absent while it is on. */
+	disabledAt?: string | null;
 };
 
 export type AddDomainProviderFieldsProps = {
@@ -112,6 +114,10 @@ export type DomainItemCardProps = {
 	dnsLoading?: boolean;
 	dnsError?: string | null;
 	expanded?: boolean;
+	onSwitch: (domain: Domain, enabled: boolean, returnFocus: () => void) => void;
+	switching: boolean;
+	/** Why the last try to switch it did not work. */
+	switchProblem?: string;
 	remove: {
 		mutate: (id: string) => void;
 		isPending: boolean;

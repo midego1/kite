@@ -4,6 +4,7 @@ import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { acceptAssistantRequest } from "@/lib/agent/email/intake";
 import { createAuditLog } from "@/lib/mailboxes/audit";
+import { takenInAt } from "@/lib/domains/switched-off-utils";
 import { RECEIVE_GIVEN_UP_ACTION } from "@/lib/email/inbound-queue-utils";
 import { resolveInboundAddress } from "@/lib/email/routing";
 import { getMessageContactNames } from "@/lib/contacts/service";
@@ -77,7 +78,7 @@ export async function processInboundMessage(
 	const since = Date.now();
 	// The sender is passed so that sender-based block rules resolve the same way here as they
 	// do in the Worker email handler.
-	const decision = await resolveInboundAddress(db, payload.to, payload.from);
+	const decision = await resolveInboundAddress(db, payload.to, payload.from, takenInAt(payload));
 
 	// Nothing is stored on these three paths, so nothing would reference the raw object (Mailflare #219), unless an
 	// earlier delivery of this queue message stored it before its mailbox changed. A thrown error never gets here:

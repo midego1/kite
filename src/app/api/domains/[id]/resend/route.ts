@@ -3,6 +3,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
 import { canManageDomains } from "@/lib/auth/admin";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { DomainSwitchedOffError } from "@/lib/domains/switched-off-utils";
 import { getDomainForUser } from "@/lib/domains/service";
 import { ResendRestrictedKeyError } from "@/lib/email/resend-api";
 import { getResendKeyStatus } from "@/lib/email/outbound-provider";
@@ -56,6 +57,8 @@ export async function POST(request: Request, { params }: Params) {
 		return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 	try {
 		if (body.action === "test") {
+			if (domain.disabledAt)
+				return NextResponse.json({ error: new DomainSwitchedOffError(domain.hostname).message }, { status: 409 });
 			const sent = await sendSystemEmail(env, {
 				to: user.email,
 				subject: "Kite test email",

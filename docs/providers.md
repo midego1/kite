@@ -81,6 +81,22 @@ A domain on Cloudflare Email Routing has one catch-all, which gets the mail for 
 
 Per-address routes to the Kite Worker are only created for domains that receive through Cloudflare, and are recreated when you set Cloudflare up again.
 
+## Switching a domain off and on
+
+The switch on a domain's row under **Admin → Domains** stops all mail of that domain at once, and brings it back without setting anything up again. Kite asks before it switches a domain off, and not before it switches one on.
+
+While a domain is off:
+
+- **Everything stays**: its mailboxes, aliases, mail, rules, providers and DNS records. Nothing changes at Cloudflare, Resend or Amazon SES.
+- **Nobody sends from it.** The composer lists its addresses as switched off, and every other way to send refuses. A scheduled message that is due meanwhile fails with the reason; it is not sent later by itself, and **Edit and resend** on the message sends it again. A connected account whose own address is on that domain is refused too.
+- **It receives nothing.** Mail is refused before any rule, mailbox or catch-all is looked at. With Cloudflare and with Kite's own mail server the sender gets it back. Resend and Amazon SES have accepted the mail by then, so it is dropped and the sender is not told. Mail Kite had accepted before the switch is still delivered. Mail that arrives while a backup is being restored waits, and the restored switch decides.
+- **Kite's own mail** (password reset links, sign-in notices, alerts) goes out from another domain that can send. When there is none it is not sent, and the log says `system_mail.domain_switched_off`. The question before the switch warns about this, because someone who then forgets their password needs an administrator to set a new one under **Admin → Accounts**. It also says how many people have a recovery address on the domain, where a reset link would not arrive.
+- **Nothing new is set up for it.** Mailboxes and aliases can be added; their rules in Cloudflare are made when the domain is switched on. Deleting one still removes its rules.
+
+A subdomain that is a domain of its own in Kite has its own switch and is not affected.
+
+The switch needs a database update (migration 0123). Until it is applied every domain is on, and the switch says that the update is needed.
+
 ## Cleaning up the provider you left
 
 If a provider you are not using still has configuration for the domain, its card shows **Clean up**:

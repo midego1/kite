@@ -7,6 +7,8 @@ import {
 	ensureEmailRoutingRuleToWorker,
 	RoutedElsewhereError,
 } from "@/lib/cloudflare-api";
+import { switchedOffHostnames } from "@/lib/domains/switched-off";
+import { splitBySwitch } from "@/lib/domains/switched-off-utils";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
@@ -142,8 +144,24 @@ export async function getMailboxesDomainAddresses(
 }
 
 /**
+ * `getMailboxDomainAddresses` without those on a domain that is switched off: the addresses that can be sent from and
+ * that get a rule in Cloudflare. Whoever asks which addresses are the mailbox's own, or removes its rules, takes all.
+ */
+export async function getMailboxUsableAddresses(
+	db: AppDatabase,
+	mailbox: MailboxDomainAddressInput,
+): Promise<string[]> {
+	const [addresses, switchedOff] = await Promise.all([
+		getMailboxDomainAddresses(db, mailbox),
+		switchedOffHostnames(db),
+	]);
+	return splitBySwitch(addresses, switchedOff).on;
+}
+
+/**
  * Makes the rules for a mailbox's addresses. With `keep`, an address whose mail a rule in Cloudflare sends elsewhere
- * gets none and is returned; `keep.newDomain` is the hostname being added, if any.
+ * gets none and is returned; `keep.newDomain` is the hostname being added, if any. A domain that is switched off gets
+ * none until it is switched on again.
  */
 export async function ensureMailboxDomainRouting(
 	env: CloudflareEnv,
@@ -153,7 +171,7 @@ export async function ensureMailboxDomainRouting(
 	keep?: { newDomain?: string },
 ): Promise<string[]> {
 	const kept: string[] = [];
-	const addresses = await getMailboxDomainAddresses(db, mailbox);
+	const addresses = await getMailboxUsableAddresses(db, mailbox);
 	if (addresses.length === 0) return kept;
 	const [primaryDomain] = await db
 		.select({ userId: domains.userId })
@@ -194,6 +212,7 @@ export async function ensureMailboxDomainRouting(
 	return kept;
 }
 
+/** Removes the mailbox's rules in Cloudflare, those on a domain that is switched off too. */
 export async function removeMailboxDomainRouting(
 	env: CloudflareEnv,
 	db: AppDatabase,

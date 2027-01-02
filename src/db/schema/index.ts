@@ -75,6 +75,8 @@ export const domains = sqliteTable(
 		routingEnabled: integer("routing_enabled", { mode: "boolean" }).notNull().default(false),
 		/** Added with DNS setup skipped; set until an admin marks the records done. */
 		dnsSkipped: integer("dns_skipped", { mode: "boolean" }).notNull().default(false),
+		/** Since when the domain is switched off: it keeps everything and neither sends nor receives. Null while it is on. */
+		disabledAt: integer("disabled_at", { mode: "timestamp" }),
 		createdAt: integer("created_at", { mode: "timestamp" })
 			.notNull()
 			.$defaultFn(() => new Date()),

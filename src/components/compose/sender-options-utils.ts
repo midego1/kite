@@ -5,15 +5,31 @@ type SenderMailbox = {
 	localPart: string;
 	hostname: string;
 	senderAddresses?: string[];
+	switchedOffAddresses?: string[];
 	externalIdentities?: SendIdentity[];
 };
 
 /** A From choice: one of the mailbox's own addresses, or a connected account's address (`identity`). */
-export type SenderOption<M> = { mailbox: M; address: string; identity: SendIdentity | null; disabled: boolean };
+export type SenderOption<M> = {
+	mailbox: M;
+	address: string;
+	identity: SendIdentity | null;
+	disabled: boolean;
+	switchedOff?: true;
+};
 
-/** The mailbox's own addresses (its domains), or its primary address when the list is not loaded. @public Exercised by the unit tests. */
+/**
+ * The mailbox's own addresses it can send from. Its primary address when the list is not loaded, and when every domain
+ * it is on is switched off: a draft still needs a From, and the server says why such a message is not sent. @public
+ * Exercised by the unit tests.
+ */
 export function mailboxOwnAddresses(mailbox: SenderMailbox): string[] {
 	return mailbox.senderAddresses?.length ? mailbox.senderAddresses : [`${mailbox.localPart}@${mailbox.hostname}`];
+}
+
+/** Every address that is the person's in this mailbox, those on a domain that is switched off too. */
+export function mailboxKnownAddresses(mailbox: SenderMailbox): string[] {
+	return [...new Set([...mailboxSendableAddresses(mailbox), ...(mailbox.switchedOffAddresses ?? [])])];
 }
 
 /**
@@ -31,9 +47,11 @@ export function mailboxSendableAddresses(mailbox: SenderMailbox): string[] {
 /** The From menu: each mailbox's own addresses, then its connected ones, unavailable ones listed but disabled. */
 export function senderOptionsFor<M extends SenderMailbox>(mailboxes: readonly M[]): SenderOption<M>[] {
 	return mailboxes.flatMap((mailbox) => {
-		const own = mailboxOwnAddresses(mailbox);
+		const off = mailbox.switchedOffAddresses ?? [];
+		const own = mailboxOwnAddresses(mailbox).filter((address) => !off.includes(address));
 		return [
 			...own.map((address) => ({ mailbox, address, identity: null, disabled: false })),
+			...off.map((address) => ({ mailbox, address, identity: null, disabled: true, switchedOff: true as const })),
 			...(mailbox.externalIdentities ?? [])
 				.filter((identity) => !own.includes(identity.address))
 				.map((identity) => ({ mailbox, address: identity.address, identity, disabled: !identity.available })),
@@ -42,8 +60,13 @@ export function senderOptionsFor<M extends SenderMailbox>(mailboxes: readonly M[
 }
 
 /** `me@gmail.com (via Gmail)`, or with what to do first: `me@gmail.com (Reconnect in Settings)`. */
-export function senderOptionLabel(option: { address: string; identity: SendIdentity | null }): string {
+export function senderOptionLabel(option: {
+	address: string;
+	identity: SendIdentity | null;
+	switchedOff?: true;
+}): string {
 	const { identity } = option;
+	if (option.switchedOff) return t("{address} (domain switched off)", { address: option.address });
 	if (!identity) return option.address;
 	if (identity.action === "reconnect") return `${option.address} (Reconnect in Settings)`;
 	if (identity.action === "test_connection") return `${option.address} (Test the connection in Settings)`;

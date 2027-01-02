@@ -10,6 +10,7 @@ import { requireSessionUser } from "@/lib/api/auth";
 import { canManageDomains } from "@/lib/auth/admin";
 import { DatabaseRestoringError } from "@/lib/backups/restore-job-store";
 import { getDomainForUser, removeDomainForUser } from "@/lib/domains/service";
+import { switchDomain } from "@/lib/domains/switch";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 type Params = { params: Promise<{ id: string }> };
@@ -24,16 +25,21 @@ export async function GET(request: Request, { params }: Params) {
 	return NextResponse.json({ domain });
 }
 
-/** Sets or clears the "DNS skipped" warning, for when the admin has set the records up by hand. */
+/**
+ * Switches the domain on or off (`enabled`), or sets or clears the "DNS skipped" warning (`dnsSkipped`), for when the
+ * admin has set the records up by hand.
+ */
 export async function PATCH(request: Request, { params }: Params) {
 	const { id } = await params;
 	const env = getEnv();
-	const { domain, error } = await requireManagedDomain(env, request, id);
+	const { user, domain, error } = await requireManagedDomain(env, request, id);
 	if (error) return error;
 	const parsed = domainUpdateSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success)
-		return NextResponse.json({ error: "Only dnsSkipped (true or false) can be changed" }, { status: 400 });
+		return NextResponse.json({ error: "Send either enabled or dnsSkipped, true or false" }, { status: 400 });
 	try {
+		if ("enabled" in parsed.data)
+			return NextResponse.json(await switchDomain(env, user.id, domain, parsed.data.enabled));
 		await getDb(env).update(domains).set({ dnsSkipped: parsed.data.dnsSkipped }).where(eq(domains.id, domain.id));
 	} catch (err) {
 		const failure = getDomainProvisioningError(err, "Failed to update domain", 500);

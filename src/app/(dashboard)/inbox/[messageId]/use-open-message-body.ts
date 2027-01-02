@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { mailboxSendableAddresses } from "@/components/compose/sender-options-utils";
+import { mailboxKnownAddresses } from "@/components/compose/sender-options-utils";
 import type { MailboxOption } from "@/components/mailbox-provider";
 import { useLoadRemoteImages } from "@/components/messages/use-load-remote-images";
 import { useReaderBody, useTranslatedReaderBody } from "@/components/messages/use-reader-body";
@@ -27,7 +27,7 @@ export function useOpenMessageBody(
 	const [remoteImagesShownFor, setRemoteImagesShownFor] = useState<string | null>(null);
 	const message = data?.message;
 	// Connected addresses count as the mailbox's own, so a reply goes out from the address the mail came to.
-	const ownAddresses = mailbox ? mailboxSendableAddresses(mailbox) : [];
+	const ownAddresses = mailbox ? mailboxKnownAddresses(mailbox) : [];
 	const ownAddress = message ? getOwnAddressForMessage(message, ownAddresses) : "";
 	const blockRemoteImages = !alwaysLoadRemoteImages && remoteImagesShownFor !== message?.id;
 	const input = message

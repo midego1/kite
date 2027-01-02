@@ -95,6 +95,7 @@ function toMailboxOptions(data: MailboxesAnswer): MailboxOption[] {
 		permission: m.permission,
 		isPrimary: m.isPrimary,
 		senderAddresses: m.senderAddresses,
+		switchedOffAddresses: m.switchedOffAddresses,
 		externalIdentities: m.externalIdentities,
 		screener: m.screener,
 		aiDisabled: m.aiDisabled === true,

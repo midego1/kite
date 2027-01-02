@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { queryInChunks } from "@/db/chunk-utils";
 import { folders, mailboxes } from "@/db/schema";
 import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
-import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { getMailboxUsableAddresses } from "@/lib/mailboxes/domain-addresses";
 import type { AccessibleMailbox, JmapContext } from "./types";
 
 /**
@@ -71,5 +71,5 @@ export async function listSendableAddresses(ctx: JmapContext, mailbox: Accessibl
 		.where(and(eq(mailboxes.id, mailbox.id)))
 		.limit(1);
 	if (!row) return [];
-	return getMailboxDomainAddresses(ctx.db, row);
+	return getMailboxUsableAddresses(ctx.db, row);
 }

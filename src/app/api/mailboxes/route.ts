@@ -3,6 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { domains, mailboxAliases, mailboxes, users } from "@/db/schema";
+import { switchedOffHostnames } from "@/lib/domains/switched-off";
+import { splitBySwitch } from "@/lib/domains/switched-off-utils";
 import { selectRow } from "@/lib/db/pending-columns";
 import { requireSessionUser } from "@/lib/api/auth";
 import { newId } from "@/lib/ids";
@@ -53,18 +55,24 @@ export async function GET(request: Request) {
 	const rows = await ensurePersonalMailbox(env, db, user);
 	const mailboxIds = rows.map((mailbox) => mailbox.id);
 	// Everything below depends only on the mailbox list, so it is read in one round.
-	const [screener, aiOff, identities, semanticSettings, assistantEnabled, senderAddresses] = await Promise.all([
-		listScreenerSettings(db, mailboxIds),
-		// "No AI for this mailbox": the UI hides or explains its AI features there; the server refuses them either way.
-		aiOffMailboxIds(db, mailboxIds),
-		// The user's own connected addresses, offered as From after each mailbox's own (spec §7.3).
-		listSendIdentities(env, user.id),
-		// Whether the By meaning search chip has anything to do: the feature's install switch and the assistant kill
-		// switch, not a transient provider failure (a search still attempts meaning and reports that per request).
-		getSemanticInstallSettings(env),
-		getAgentEnabled(env),
-		getMailboxesDomainAddresses(db, rows),
-	]);
+	const [screener, aiOff, identities, semanticSettings, assistantEnabled, ownAddresses, switchedOff] =
+		await Promise.all([
+			listScreenerSettings(db, mailboxIds),
+			// "No AI for this mailbox": the UI hides or explains its AI features there; the server refuses them either way.
+			aiOffMailboxIds(db, mailboxIds),
+			// The user's own connected addresses, offered as From after each mailbox's own (spec §7.3).
+			listSendIdentities(env, user.id),
+			// Whether the By meaning search chip has anything to do: the feature's install switch and the assistant kill
+			// switch, not a transient provider failure (a search still attempts meaning and reports that per request).
+			getSemanticInstallSettings(env),
+			getAgentEnabled(env),
+			getMailboxesDomainAddresses(db, rows),
+			switchedOffHostnames(db),
+		]);
+	const addresses = (mailboxId: string) => {
+		const { on, off } = splitBySwitch(ownAddresses.get(mailboxId) ?? [], switchedOff);
+		return { senderAddresses: on, ...(off.length ? { switchedOffAddresses: off } : {}) };
+	};
 	return NextResponse.json(
 		{
 			mailboxes: rows.map((mailbox) => ({
@@ -72,7 +80,7 @@ export async function GET(request: Request) {
 				...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
 					? { displayName: user.name, hasAvatar: !!user.avatarKey }
 					: {}),
-				senderAddresses: senderAddresses.get(mailbox.id) ?? [],
+				...addresses(mailbox.id),
 				externalIdentities: identities.get(mailbox.id) ?? [],
 				screener: screener.get(mailbox.id) ?? null,
 				aiDisabled: aiOff.has(mailbox.id),

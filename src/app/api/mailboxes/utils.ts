@@ -26,7 +26,7 @@ export async function ensurePersonalMailbox(env: CloudflareEnv, db: AppDatabase,
 	if (existing) return current;
 
 	try {
-		await ensureEmailRoutingRuleToWorker(env, domain.zoneId, user.email);
+		if (!domain.disabledAt) await ensureEmailRoutingRuleToWorker(env, domain.zoneId, user.email);
 	} catch {
 		// Mailbox visibility should not depend on routing API availability.
 	}

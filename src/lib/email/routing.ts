@@ -3,6 +3,7 @@ import type { AppDatabase } from "@/db";
 import { assistantAddresses } from "@/db/schema/assistant-email";
 import { domains, folders, mailboxAliases, mailboxes, routingRules } from "@/db/schema";
 import { selectRow } from "@/lib/db/pending-columns";
+import { SWITCHED_OFF_REJECT_REASON, wasTakenInBefore } from "@/lib/domains/switched-off-utils";
 import { getEmailAddress } from "@/lib/email/address";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
@@ -25,6 +26,8 @@ export type RoutingDecision = {
 	/** Forward rules drop the message unless the rule also keeps a copy in the mailbox. */
 	keepCopy?: boolean;
 	rejectReason?: string;
+	/** Set when the mail is refused because its domain is switched off: nothing here takes it, whoever it is for. */
+	domainSwitchedOff?: true;
 	/** Set when a domain-scope rule produced this decision, so the caller can record a match. */
 	ruleId?: string;
 	/** Set only for `action: "assistant"` (docs/specs/assistant-by-email.md §4): which address matched. */
@@ -54,11 +57,15 @@ export type RuleMatchInput = {
  *   2. exact mailbox, then multi-domain mailbox aliases.
  *   3. remaining `forward` / `store` rules — the catch-all fallback.
  * Within each phase rules run by descending priority, then oldest first.
+ *
+ * Before all of them comes the domain's switch: while it is off all mail for it is refused. Only the queue passes
+ * `acceptedAt`, when the message came in (`takenInAt`): mail let in before the switch is still delivered.
  */
 export async function resolveInboundAddress(
 	db: AppDatabase,
 	toAddress: string,
 	fromAddress?: string | null,
+	acceptedAt?: number,
 ): Promise<RoutingDecision | null> {
 	const parsed = parseRecipientAddress(toAddress);
 	if (!parsed) return null;
@@ -66,21 +73,16 @@ export async function resolveInboundAddress(
 	const domain = await selectRow(db, domains, and(eq(domains.hostname, parsed.domain), eq(domains.status, "active")));
 
 	if (!domain) return null;
+	if (domain.disabledAt && !wasTakenInBefore(domain.disabledAt, acceptedAt))
+		return { action: "reject", rejectReason: SWITCHED_OFF_REJECT_REASON, domainSwitchedOff: true };
 
 	const domainRules = await listDomainRules(db, domain.id);
 	const matchInput: RuleMatchInput = { toAddress, fromAddress };
 
 	// Phase 1 — block rules run before any mailbox lookup so they can block a sender
 	// even when the recipient is a real mailbox.
-	for (const rule of domainRules) {
-		if (rule.action !== "reject") continue;
-		if (!matchesRule(rule, matchInput)) continue;
-		return {
-			action: "reject",
-			rejectReason: rule.rejectReason?.trim() || "Message rejected by routing rule",
-			ruleId: rule.id,
-		};
-	}
+	const blocked = blockedByRule(domainRules, matchInput);
+	if (blocked) return blocked;
 
 	// Phase 2 — a real mailbox always wins over a catch-all.
 	const mailbox = await findAddressMailbox(db, domain.id, parsed);
@@ -124,6 +126,16 @@ export async function resolveInboundAddress(
 	}
 
 	return null;
+}
+
+function blockedByRule(rules: RuleRow[], input: RuleMatchInput): RoutingDecision | null {
+	const rule = rules.find((candidate) => candidate.action === "reject" && matchesRule(candidate, input));
+	if (!rule) return null;
+	return {
+		action: "reject",
+		rejectReason: rule.rejectReason?.trim() || "Message rejected by routing rule",
+		ruleId: rule.id,
+	};
 }
 
 /** The mailbox an address on `domainId` delivers to: exact mailbox, then alias, then use-all-domains mailbox. */

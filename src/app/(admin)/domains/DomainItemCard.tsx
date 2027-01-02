@@ -8,6 +8,8 @@ import { dnsAuthRecords, getDnsAuthStatusLabel } from "./utils";
 import { ChevronDown, ChevronRight, Globe2, MoreVertical, Trash2 } from "lucide-react";
 import DomainStatusBadges, { StatusIcon } from "./DomainStatusBadges";
 import type { DomainItemCardProps } from "./types";
+import { DomainSwitch } from "./domain-switch";
+import { cn } from "@/lib/utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 
 export default function DomainItemCard({
@@ -25,6 +27,9 @@ export default function DomainItemCard({
 	dnsLoading = false,
 	dnsError,
 	expanded = false,
+	onSwitch,
+	switching,
+	switchProblem,
 	remove,
 	onToggleDns,
 	onSetup,
@@ -32,11 +37,19 @@ export default function DomainItemCard({
 	setupStatus,
 }: DomainItemCardProps) {
 	const auth = dns?.auth;
+	const off = !!item.disabledAt;
+	const noteId = `domain-switch-note-${item.id}`;
 
 	return (
-		<ListRow className="group relative flex-col items-stretch gap-3 max-md:rounded-none max-md:border-b max-md:border-neutral-200 max-md:px-0 max-md:py-4 max-md:last:border-b-0">
-			<div className="flex flex-col items-start gap-3 md:flex-row md:gap-4">
-				<span className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-neutral-100 text-neutral-600">
+		<ListRow className="group @container relative flex-col items-stretch gap-3 max-md:rounded-none max-md:border-b max-md:border-neutral-200 max-md:px-0 max-md:py-4 max-md:last:border-b-0">
+			{/* By the row's own width: beside the menu of a tablet it can be narrower than on a phone. */}
+			<div className="flex flex-col items-start gap-3 pt-11 @[9rem]:pt-0 @md:flex-row @md:gap-4">
+				<span
+					className={cn(
+						"relative hidden h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-neutral-100 text-neutral-600 @[9rem]:flex",
+						off && "opacity-50 grayscale",
+					)}
+				>
 					<Globe2 className="h-5 w-5" />
 					<img
 						src={`https://${item.hostname}/favicon.ico`}
@@ -47,9 +60,26 @@ export default function DomainItemCard({
 				</span>
 
 				<div className="flex w-full min-w-0 flex-1 flex-col gap-2">
-					<span className="min-w-0 truncate pe-12 text-sm font-semibold text-neutral-900">{item.hostname}</span>
+					<span
+						className={cn(
+							"min-w-0 truncate text-sm font-semibold @md:me-28",
+							off ? "text-neutral-500" : "text-neutral-900",
+						)}
+					>
+						{item.hostname}
+					</span>
 
 					<DomainStatusBadges item={item} />
+					{off && (
+						<p id={noteId} className="text-xs leading-5 text-neutral-600">
+							Switched off: it sends and receives no mail. Everything else is kept.
+						</p>
+					)}
+					{switchProblem && (
+						<p role="alert" className="text-sm text-red-600">
+							{switchProblem}
+						</p>
+					)}
 
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
 						{auth &&
@@ -115,6 +145,13 @@ export default function DomainItemCard({
 					{remove.error?.message}
 				</div>
 			)}
+
+			<DomainSwitch
+				item={item}
+				busy={switching}
+				describedBy={off ? noteId : undefined}
+				onChange={(enabled, returnFocus) => onSwitch(item, enabled, returnFocus)}
+			/>
 
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger asChild>

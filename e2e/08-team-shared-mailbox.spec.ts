@@ -55,6 +55,8 @@ test("an admin shares a team mailbox with one account and not another", async ({
 		await dialog.getByLabel("Name").fill(sharedName);
 		await dialog.getByLabel("Email address").fill(sharedLocalPart);
 		await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
+		// A new mailbox stays on its own domain unless this is turned on.
+		await expect(dialog.getByRole("checkbox", { name: "Use all domains" })).not.toBeChecked();
 		await dialog.getByRole("button", { name: "Create mailbox" }).click();
 		await expect(page).toHaveURL(/\/mailboxes\/mbx_/);
 		await expect(page.getByText("Shared access")).toBeVisible();

@@ -227,7 +227,7 @@ export default function MailboxesPage() {
 									<span>
 										<span className="block text-sm font-medium text-neutral-900">Use all domains</span>
 										<span className="mt-1 block text-sm text-neutral-500">
-											Also receive and send as this username on every active domain in this admin account.
+											Also receive and send as this address on every other active domain in this admin account.
 										</span>
 									</span>
 								</label>

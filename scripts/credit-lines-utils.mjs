@@ -7,25 +7,37 @@
 /** Whose pull requests are checked. Everyone else's pass. */
 export const CHECKED_AUTHOR = "midego1";
 
-const TOOL_ACCOUNT = /^claude(\[bot\])?$/i;
-const TOOL_ADDRESS = /@(?:[a-z0-9-]+\.)*anthropic\.com(?![a-z0-9-]|\.[a-z0-9])/i;
-// "Claude" as a word of its own in a co-author's name: not "Claudette" or "Jean-Claude".
-const TOOL_IN_NAME = /(?<![\p{L}\p{N}_-])claude(?![\p{L}\p{N}_-])/iu;
+// "Claude" or "Claude Code" as words of their own in a name: "Claude Opus 4.5", "claude[bot]" and "Claude-Code" too,
+// not "Claudette" or "Jean-Claude".
+const TOOL_NAME = /(?<![\p{L}\p{N}_-])claude(?:[ -]?code)?(?![\p{L}\p{N}_-])/iu;
+const TOOL_ADDRESS =
+	/@(?:[a-z0-9-]+\.)*anthropic\.com(?![a-z0-9-]|\.[a-z0-9])|209825114\+claude\[bot\]@users\.noreply\.github\.com/i;
 
-const CO_AUTHOR = /^\s*co-authored-by\s*:(.*)$/i;
-const SESSION_LINE = /^\s*claude-session\s*:/i;
+// The patterns below stay linear on a long line: where one part repeats, no two of its alternatives, and not the part
+// after it, can take the same characters in more than one way.
+
+// What may stand before a credit on its line: space, emphasis, the openers of a quote, list, bracket, comment or HTML
+// tag, and the robot sign.
+const OPENERS =
+	/^(?:\s|[>*_~+[(-]|\d{1,3}[.)](?=\s)|<!--|<\/?[a-z][^<>]*>|\u{1F916}\uFE0F?|:robot(?:_face)?:|\(robot\))*/u;
+
+const afterOpeners = (pattern) => new RegExp(OPENERS.source + pattern.source, "iu");
+
+const TRAILER = afterOpeners(/(?:co-authored-by|signed-off-by)[*_~`]*\s*:(.*)$/);
+const SESSION_LINE = afterOpeners(/claude-session[*_~`]*\s*:/);
+// Only where the line, a link, closing markup or punctuation follows the name: a sentence that goes on passes.
+const GENERATED = afterOpeners(
+	/generated\s+(?:with|by)\s(?:\s|[*_~`[]|<[^<>]*>)*claude[\s-]+code(?=\s*(?:$|[<([]|-->|https?:)|[.,;:!?)\]*_~`])/,
+);
 // A link: with a scheme or "www.", as a markdown target, or a session's own address. Not the bare words in prose.
 const SESSION_LINK =
 	/(?:https?:\/\/(?:www\.)?|\bwww\.|\]\(\s*)claude\.ai\/code(?![a-z0-9-])|(?<![a-z0-9.-])claude\.ai\/code\/session_/i;
-// At the start of a line, after at most emphasis marks and the robot sign, with a capital G as the credit has.
-const GENERATED =
-	/^[\s*_~]*(?:(?:\u{1F916}\uFE0F?|:robot(?:_face)?:)[\s*_~]*)?Generated\s+(?:with|by)\s+[\s*_~`[]*[Cc]laude[\s-]+[Cc]ode(?![\p{L}\p{N}_])/u;
 
 /** What is wrong with one line of a commit message or of a pull request's title or text, or null. */
 export function lineProblem(line) {
-	const coAuthor = CO_AUTHOR.exec(line)?.[1];
-	if (coAuthor !== undefined && (TOOL_ADDRESS.test(coAuthor) || TOOL_IN_NAME.test(coAuthor.split("<")[0])))
-		return "a co-author line for an AI tool";
+	const trailer = TRAILER.exec(line)?.[1];
+	if (trailer !== undefined && (TOOL_ADDRESS.test(trailer) || TOOL_NAME.test(trailer.split("<")[0])))
+		return "a co-author or sign-off line for an AI tool";
 	if (SESSION_LINE.test(line)) return "a session line of an AI tool";
 	if (SESSION_LINK.test(line)) return "a link to an AI tool's session";
 	if (GENERATED.test(line)) return 'a "Generated with" line of an AI tool';
@@ -54,7 +66,7 @@ export function commitProblems(commits) {
 			["author", commit.authorName, commit.authorEmail],
 			["committer", commit.committerName, commit.committerEmail],
 		]
-			.filter(([, name, email]) => TOOL_ACCOUNT.test(name.trim()) || TOOL_ADDRESS.test(email))
+			.filter(([, name, email]) => TOOL_NAME.test(name) || TOOL_ADDRESS.test(email))
 			.map(([role, name, email]) => `${where}: the ${role} is ${quoted(`${name} <${email}>`)}.`);
 		const lines = lineProblems(commit.message).map(
 			({ number, line, problem }) => `${where}: line ${number} of its message is ${problem}: ${quoted(line)}.`,

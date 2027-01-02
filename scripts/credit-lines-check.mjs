@@ -13,6 +13,11 @@ import { CHECKED_AUTHOR, commitProblems, quoted, textProblems } from "./credit-l
 
 const FIELDS = ["sha", "authorName", "authorEmail", "committerName", "committerEmail", "message"];
 
+/** A shallow checkout holds only part of the history, so commits could pass unseen. */
+function isShallow() {
+	return execFileSync("git", ["rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim() === "true";
+}
+
 function readCommits(base, head, alsoNot) {
 	const format = "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B";
 	const output = execFileSync(
@@ -45,6 +50,12 @@ function main() {
 			);
 			return 0;
 		}
+	}
+	if (isShallow()) {
+		console.error(
+			"This checkout is shallow, so commits between the base and the head can be missing. Fetch the whole history first (`fetch-depth: 0` in a workflow, `git fetch --unshallow` by hand).",
+		);
+		return 2;
 	}
 	const [base, head, ...alsoNot] = revisions;
 	const commits = readCommits(base, head, alsoNot);

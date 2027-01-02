@@ -6,7 +6,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { AccountAliasesProps } from "./types";
-import { ADDRESS_DOMAIN_CLASS, ADDRESS_NAME_CLASS, SETTING_ROW_CLASS } from "@/components/ui/page-utils";
+import {
+	ADDRESS_BOX_CLASS,
+	ADDRESS_DOMAIN_CLASS,
+	ADDRESS_NAME_CLASS,
+	SETTING_ROW_CLASS,
+} from "@/components/ui/page-utils";
+import { cn } from "@/lib/utils";
 
 export function AccountAliases({
 	domains,
@@ -41,7 +47,7 @@ export function AccountAliases({
 				</div>
 				{aliases.map((alias, index) => (
 					<div key={alias.id} className="flex items-center gap-2">
-						<div className="ui-field-box flex h-10 min-w-0 flex-1 items-center overflow-hidden rounded-md border border-neutral-200 bg-white">
+						<div className={cn(ADDRESS_BOX_CLASS, "flex-1")}>
 							<Input
 								aria-label={`Alias ${index + 1} username`}
 								value={alias.localPart}
@@ -56,7 +62,7 @@ export function AccountAliases({
 								maxLength={64}
 								required
 							/>
-							<span className="text-sm text-neutral-500">@</span>
+							<span className="flex items-center text-sm text-neutral-500">@</span>
 							<Select
 								aria-label={`Alias ${index + 1} domain`}
 								value={alias.domainId}

@@ -31,9 +31,12 @@ export const ROW_BUTTON_CLASS =
 	"bg-white text-neutral-900 disabled:bg-neutral-50 disabled:text-neutral-500 disabled:opacity-100";
 
 /**
- * An address field: the part before the @ beside a choice of domain, in one box. The domain takes the width of the
- * longest one and is cut off only where the name keeps no more than its least width.
+ * An address field: the part before the @ beside a choice of domain, in one box that shows the keyboard focus of both.
+ * The domain takes the width of the longest one in the list. On a phone the name gives way down to its least width;
+ * from `sm` up it keeps two fifths, so one very long domain in the list does not squeeze it.
  */
+export const ADDRESS_BOX_CLASS =
+	"ui-field-box flex h-10 min-w-0 overflow-hidden rounded-md border border-neutral-200 bg-white focus-within:border-blue-600";
 export const ADDRESS_NAME_CLASS = "min-w-24 flex-1 rounded-none border-0 shadow-none";
 /** The domain's `Select`, as its `containerClassName`. */
-export const ADDRESS_DOMAIN_CLASS = "min-w-0 shrink self-stretch rounded-none border-0 px-0";
+export const ADDRESS_DOMAIN_CLASS = "min-w-0 shrink self-stretch rounded-none border-0 px-0 sm:max-w-3/5";

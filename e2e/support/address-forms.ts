@@ -1,12 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { DOMAIN } from "./constants";
+import { DOMAIN, SUPPORT_ADDRESS } from "./constants";
 import { chooseOption } from "./select";
 
 /** An invented domain of ordinary length, and one no form has room for. */
 export const ORDINARY_DOMAIN = "adventure-works.example";
 export const LONG_DOMAIN = "newsletters.customer-service.northwind-traders-international.example";
 
-/** Adds invented domains to the admin's list in this page only; nothing is created. */
+/** Adds invented domains to the lists the address forms read, in this page only; nothing is created. */
 export async function addInventedDomains(page: Page, hostnames: string[]): Promise<void> {
 	await page.route("**/api/domains", async (route) => {
 		if (route.request().method() !== "GET") return route.fallback();
@@ -15,6 +15,13 @@ export async function addInventedDomains(page: Page, hostnames: string[]): Promi
 		const [first] = body.domains.filter((domain) => domain.hostname === DOMAIN);
 		const added = hostnames.map((hostname, index) => ({ ...first, id: `invented-${index}`, hostname }));
 		await route.fulfill({ response, json: { ...body, domains: [...body.domains, ...added] } });
+	});
+	await page.route("**/api/mailboxes/*/aliases", async (route) => {
+		if (route.request().method() !== "GET") return route.fallback();
+		const response = await route.fetch();
+		const body = (await response.json()) as { availableDomains: { id: string; hostname: string }[] };
+		const added = hostnames.map((hostname, index) => ({ id: `invented-${index}`, hostname }));
+		await route.fulfill({ response, json: { ...body, availableDomains: [...body.availableDomains, ...added] } });
 	});
 }
 
@@ -41,4 +48,15 @@ export async function openAccountForm(page: Page, domain: string): Promise<Locat
 	await chooseOption(dialog.getByRole("combobox", { name: "Alias 1 domain" }), { label: domain });
 	await expect(dialog.getByRole("combobox", { name: "Alias 1 domain" })).toContainText(domain);
 	return dialog;
+}
+
+/** Admin → Mailboxes → a mailbox, with a new alias on `domain` filled in; returns its Aliases card. */
+export async function openAliasForm(page: Page, domain: string): Promise<Locator> {
+	const response = await page.request.get("/api/mailboxes");
+	const { mailboxes } = (await response.json()) as { mailboxes: { id: string; address: string }[] };
+	await page.goto(`/mailboxes/${mailboxes.find((mailbox) => mailbox.address === SUPPORT_ADDRESS)!.id}`);
+	const card = page.locator(".ui-card").filter({ has: page.getByLabel("New alias", { exact: true }) });
+	await card.getByLabel("New alias", { exact: true }).fill("sales");
+	await chooseOption(card.getByRole("combobox", { name: "New alias domain" }), { label: domain });
+	return card;
 }

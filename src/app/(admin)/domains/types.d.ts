@@ -1,3 +1,4 @@
+import type { RulesElsewhere } from "@/lib/domains/catch-all-types";
 export type SendingProvider = "none" | "cloudflare" | "resend" | "ses";
 export type ReceivingProvider = "none" | "cloudflare" | "resend" | "ses";
 
@@ -26,6 +27,8 @@ export type AddDomainProviderFieldsProps = {
 export type DomainPreflight = {
 	hostname: string;
 	zone: { id: string; name: string };
+	/** Old rules that send mail elsewhere again once the add turns Email Routing on. */
+	wakingRules?: RulesElsewhere;
 };
 
 export type DomainPreflightResponse = {

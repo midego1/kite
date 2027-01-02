@@ -78,8 +78,9 @@ export async function PATCH(request: Request, { params }: MailboxRouteParams) {
 		});
 		delete updateValues.displayName;
 	}
+	let keptAddresses: string[];
 	try {
-		await saveMailboxSettings(env, db, existing, updateValues);
+		keptAddresses = await saveMailboxSettings(env, db, existing, updateValues);
 	} catch (error) {
 		if (!(error instanceof MailboxRoutingError)) throw error;
 		console.error("saveMailboxSettings", error);
@@ -103,6 +104,8 @@ export async function PATCH(request: Request, { params }: MailboxRouteParams) {
 			permission: access.permission,
 			isPrimary: isPrimaryMailbox(mailbox!, user.email),
 		},
+		// Addresses on the admin's other domains, so for an admin only.
+		...(user.role === "admin" && keptAddresses.length > 0 ? { keptAddresses } : {}),
 	});
 }
 

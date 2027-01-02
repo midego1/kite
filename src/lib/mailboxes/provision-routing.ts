@@ -33,22 +33,25 @@ export async function routeNewMailbox(
 /**
  * Saves a mailbox's settings. Turning on "Use all domains" makes the rules first and takes them back when they or
  * the save fail. With the setting already on, missing rules are only repaired: one that could be put back stays,
- * also when another domain is refused.
+ * also when another domain is refused. An address whose mail a rule in Cloudflare sends elsewhere is left to it and
+ * returned: a second rule would be a gamble on which of the two Cloudflare runs.
  */
 export async function saveMailboxSettings(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	mailbox: MailboxDomainAddressInput,
 	values: Partial<typeof mailboxes.$inferInsert>,
-): Promise<void> {
+): Promise<string[]> {
+	let kept: string[] = [];
 	const save = async () => {
 		if (Object.keys(values).length > 0) await db.update(mailboxes).set(values).where(eq(mailboxes.id, mailbox.id));
+		return kept;
 	};
 	if (values.useAllDomains !== true) return save();
 	const routed = { ...mailbox, useAllDomains: true };
 	if (mailbox.useAllDomains) {
 		try {
-			await ensureMailboxDomainRouting(env, db, routed);
+			kept = await ensureMailboxDomainRouting(env, db, routed, undefined, {});
 		} catch (error) {
 			throw routingFailure(error, true);
 		}
@@ -56,8 +59,8 @@ export async function saveMailboxSettings(
 	}
 	const changes: CfEmailRoutingRuleChange[] = [];
 	try {
-		await ensureMailboxDomainRouting(env, db, routed, changes);
-		await save();
+		kept = await ensureMailboxDomainRouting(env, db, routed, changes, {});
+		return await save();
 	} catch (error) {
 		throw routingFailure(error, await succeeds(() => undoRoutingChanges(env, changes)));
 	}

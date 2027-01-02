@@ -70,3 +70,10 @@ export type CfEmailRoutingRuleChange = {
 	ruleId?: string;
 	previous?: CfEmailRoutingRule;
 };
+
+export type CfZone = {
+	id: string;
+	name: string;
+	/** `active` once the domain's nameservers point at Cloudflare; `pending`, `initializing` or `moved` otherwise. */
+	status: string;
+};

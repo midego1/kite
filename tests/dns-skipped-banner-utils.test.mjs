@@ -79,11 +79,24 @@ test("dnsSkippedBannerContent names one domain and counts several", () => {
 });
 
 test("mxCheckBlocksSubmit waits for the MX check unless DNS setup is skipped", () => {
-	const state = { skipDns: false, checking: false, recordsExist: false, replaceRecords: false };
+	const state = {
+		skipDns: false,
+		checking: false,
+		records: [],
+		replaceRecords: false,
+		catchAll: null,
+		replaceCatchAll: false,
+	};
 	assert.equal(mxCheckBlocksSubmit(state), false);
 	assert.equal(mxCheckBlocksSubmit({ ...state, checking: true }), true);
-	assert.equal(mxCheckBlocksSubmit({ ...state, recordsExist: null }), true);
-	assert.equal(mxCheckBlocksSubmit({ ...state, recordsExist: true }), true);
-	assert.equal(mxCheckBlocksSubmit({ ...state, recordsExist: true, replaceRecords: true }), false);
-	assert.equal(mxCheckBlocksSubmit({ ...state, skipDns: true, checking: true, recordsExist: null }), false);
+	assert.equal(mxCheckBlocksSubmit({ ...state, records: null }), true);
+	assert.equal(mxCheckBlocksSubmit({ ...state, records: [{ content: "mx.example.net", priority: 1 }] }), true);
+	assert.equal(
+		mxCheckBlocksSubmit({ ...state, records: [{ content: "mx.example.net", priority: 1 }], replaceRecords: true }),
+		false,
+	);
+	const catchAll = { zone: "shop.example", catchAll: [], rules: [], moreRules: 0 };
+	assert.equal(mxCheckBlocksSubmit({ ...state, catchAll }), true);
+	assert.equal(mxCheckBlocksSubmit({ ...state, catchAll, replaceCatchAll: true }), false);
+	assert.equal(mxCheckBlocksSubmit({ ...state, skipDns: true, checking: true, records: null }), false);
 });

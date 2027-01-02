@@ -15,6 +15,8 @@ export type MailboxDetail = {
 };
 
 export type MailboxDetailResponse = {
+	/** Addresses without a rule to Kite, because a rule in Cloudflare sends their mail elsewhere. */
+	keptAddresses?: string[];
 	mailbox?: MailboxDetail;
 	error?: string;
 };

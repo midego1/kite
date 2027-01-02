@@ -6,15 +6,26 @@ export type RoutingActionView = { type: string; value: string[] };
 /** A rule for one address, which gets that address's mail before the catch-all does. */
 export type RoutingRuleView = { address: string; actions: RoutingActionView[] };
 
-/** What a zone's catch-all does now, shown to the person who has to agree to replace it. */
-export type CatchAllConflict = {
-	/** The zone's name, which is the domain that is being added: a subdomain has no catch-all. */
-	zone: string;
-	catchAll: RoutingActionView[];
-	/** Rules for addresses on the added domain that keep their mail away from Kite; they stay as they are. */
+/** Rules for addresses on a domain that keep their mail away from Kite; they stay as they are. */
+export type RulesElsewhere = {
 	rules: RoutingRuleView[];
 	/** How many more such rules there are than `rules` names. */
 	moreRules: number;
+};
+
+/** What an added domain's answer says about addresses whose mail Kite does not get. */
+export type AddedDomainRouting = {
+	/** Addresses of all-domains mailboxes on a new subdomain for which Cloudflare took no rule. */
+	unroutedAddresses?: string[];
+	/** The rules that stay; null when they could not be read, left out when the domain does not receive this way. */
+	rulesElsewhere?: RulesElsewhere | null;
+};
+
+/** What a zone's catch-all does now, shown to the person who has to agree to replace it. */
+export type CatchAllConflict = RulesElsewhere & {
+	/** The zone's name, which is the domain that is being added: a subdomain has no catch-all. */
+	zone: string;
+	catchAll: RoutingActionView[];
 };
 
 /**

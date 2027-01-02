@@ -16,11 +16,11 @@ export type DomainProvisioningChanges = {
 	enabledEmailRouting: boolean;
 	/** Tag of a sending subdomain this attempt created; null when one already existed. */
 	createdSendingSubdomainTag: string | null;
-	/** The zone's catch-all rule as it stood before this attempt overwrote it. */
 	/** Where Email Routing's MX records were asked for, and the ids of those the name had before; null until then. */
 	routingMx: { hostname: string; before: string[] } | null;
 	/** The catch-all was overwritten (or may have been), so a rollback puts `previousCatchAll` back. */
 	replacedCatchAll: boolean;
+	/** The zone's catch-all rule as it stood before this attempt overwrote it. */
 	previousCatchAll: CfEmailRoutingRule | null;
 	/** Addresses this attempt pointed at the Worker, filled in as they are created. */
 	createdAddressRules: string[];

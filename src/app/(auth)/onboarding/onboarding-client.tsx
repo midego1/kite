@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { AddedDomainNotice, WakingRulesNotice } from "@/components/domain-conflict-notices";
+import { addedDomainNotes } from "@/lib/domains/catch-all-utils";
 import { useDomainConflicts } from "@/components/use-domain-conflicts";
 import { AddDomainActions } from "./add-domain-actions";
 import { checkDomain, createDomain, createMailbox, getDomains } from "./utils";
@@ -44,6 +46,8 @@ export function OnboardingClient() {
 	/** What was last shown of the domain's MX records and catch-all; continuing confirms exactly that. */
 	const conflicts = useDomainConflicts();
 	const [loading, setLoading] = useState(false);
+	/** What the added domain's answer said about addresses whose mail Kite does not get. */
+	const [notes, setNotes] = useState<string[]>([]);
 
 	useEffect(() => {
 		void getDomains()
@@ -100,6 +104,7 @@ export function OnboardingClient() {
 			return;
 		}
 		conflicts.forget();
+		setNotes(addedDomainNotes(data));
 		setDomainId(data.domain.id);
 		setStep(2);
 	}
@@ -228,6 +233,7 @@ export function OnboardingClient() {
 								)}
 							</>
 						)}
+						{!skipDns && domainCheck?.wakingRules && <WakingRulesNotice found={domainCheck.wakingRules} />}
 						<AddDomainActions
 							mxRecords={conflicts.mxRecords}
 							catchAll={conflicts.catchAll}
@@ -240,6 +246,7 @@ export function OnboardingClient() {
 				)}
 				{step === 2 && (
 					<>
+						<AddedDomainNotice notes={notes} />
 						<div className="space-y-2">
 							<Label htmlFor="localPart">Mailbox address</Label>
 							<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">

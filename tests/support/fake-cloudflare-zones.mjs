@@ -43,6 +43,14 @@ export function fakeCloudflareZones(t, { zones = [], mx = [], routing: routed = 
 			const rule = state.catchAll[zone.id];
 			return rule ? ok(rule) : refuse(404, 2020, "Rule not found");
 		}
+		const ruleId = rest.match(/^\/rules\/(.+)$/)?.[1];
+		if (ruleId) {
+			const index = state.rules.findIndex((rule) => rule.id === ruleId);
+			if (index < 0) return refuse(404, 2020, "Rule not found");
+			if (method === "PUT") state.rules[index] = { id: ruleId, ...body };
+			if (method === "DELETE") return ok(state.rules.splice(index, 1)[0]);
+			return ok(state.rules[index]);
+		}
 		if (rest.startsWith("/rules")) {
 			if (method === "POST") state.rules.push({ id: `rule-${nextId++}`, ...body });
 			return ok(method === "POST" ? state.rules.at(-1) : state.rules);
@@ -79,9 +87,10 @@ export function fakeCloudflareZones(t, { zones = [], mx = [], routing: routed = 
 			const from = (Number(url.searchParams.get("page")) - 1) * size;
 			return ok(state.zones.slice(from, from + size));
 		}
-		const [, zoneId, rest] = path.match(/^\/zones\/([^/]+)(\/.*)$/) ?? [];
+		const [, zoneId, rest = ""] = path.match(/^\/zones\/([^/]+)(\/.*)?$/) ?? [];
 		const zone = state.zones.find((item) => item.id === zoneId);
 		if (!zone) return refuse(404, 7003, "Unknown zone");
+		if (!rest) return ok({ id: zone.id, name: zone.name });
 		const record = rest.match(/^\/dns_records(?:\/(.+))?$/);
 		if (record) return dnsRecords(method, url, record[1], body);
 		if (rest.startsWith("/email/routing/dns")) return routing(method, zone, "/dns", body);

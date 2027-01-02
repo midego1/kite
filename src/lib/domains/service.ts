@@ -18,11 +18,12 @@ import { isManualZone, provisionDomainOnCloudflare } from "@/lib/domains/provisi
 import { getManualDomainDns } from "@/lib/domains/manual-dns";
 import { rollbackDomainProvisioning, withLostRouting } from "@/lib/domains/rollback";
 import { withoutMxReplacement } from "@/lib/domains/errors";
-import type { CatchAllReplacement } from "@/lib/domains/catch-all-types";
+import type { AddedDomainRouting, CatchAllReplacement } from "@/lib/domains/catch-all-types";
 import type { MxReplacement } from "@/lib/domains/mx-conflict-types";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 import { findSendingSubdomain } from "@/lib/domains/sending-status";
 import { preflightDomain } from "@/lib/domains/preflight";
+import { readRulesElsewhere } from "@/lib/domains/rules-elsewhere";
 import { hasCloudflareCredentials } from "@/lib/runtime";
 import { clearedDnsSkip, isDomainHostname, skippedDomainDns, skippedDomainValues } from "@/lib/domains/skip-dns-utils";
 import { assertNoRelatedDomain } from "@/lib/domains/ownership";
@@ -51,9 +52,7 @@ type AddedDomain = {
 	domain: typeof domains.$inferSelect;
 	dns: DomainDnsView;
 	changes: DomainProvisioningChanges;
-	/** Addresses of all-domains mailboxes that get no mail on a new subdomain, because Cloudflare took no rule for them. */
-	unroutedAddresses: string[];
-};
+} & AddedDomainRouting;
 
 /**
  * Records a domain without looking it up on Cloudflare or changing any DNS: the manual
@@ -81,7 +80,7 @@ export async function addSkippedDomainForUser(
 
 	const values = skippedDomainValues(newId("dom"), userId, normalized);
 	await insertRow(db, domains, values);
-	await routeAllDomainsMailboxes(env, userId);
+	await routeAllDomainsMailboxes(env, userId, normalized);
 	const domain = (await selectRow(db, domains, eq(domains.id, values.id)))!;
 	return {
 		domain,
@@ -154,7 +153,7 @@ export async function addDomainForUser(
 	});
 	let insertedDomainId: string | null = null;
 	let domain: typeof domains.$inferSelect;
-	let unroutedAddresses: string[];
+	let routed: Awaited<ReturnType<typeof routeAllDomainsMailboxes>>;
 
 	try {
 		const existing = await selectRow(db, domains, eq(domains.hostname, provisioned.hostname));
@@ -193,7 +192,12 @@ export async function addDomainForUser(
 			insertedDomainId = domainId;
 		}
 
-		unroutedAddresses = await routeAllDomainsMailboxes(env, userId, rulesOnlyDomain(env, provisioned, receivesHere));
+		routed = await routeAllDomainsMailboxes(
+			env,
+			userId,
+			provisioned.hostname,
+			rulesOnlyDomain(env, provisioned, receivesHere),
+		);
 
 		const row = await selectRow(db, domains, eq(domains.id, domainId));
 		domain = row!;
@@ -226,7 +230,15 @@ export async function addDomainForUser(
 			sendingEnabled: provisioned.sendingEnabled,
 		};
 	}
-	return { domain, dns, changes: provisioned.changes, unroutedAddresses };
+	return {
+		domain,
+		dns,
+		changes: provisioned.changes,
+		unroutedAddresses: routed.unrouted,
+		...(receivesHere && !isManualZone(provisioned.zone.id)
+			? { rulesElsewhere: await readRulesElsewhere(env, provisioned.zone.id, provisioned.hostname, routed.kept) }
+			: {}),
+	};
 }
 
 /**

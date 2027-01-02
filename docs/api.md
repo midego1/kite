@@ -58,7 +58,7 @@ Up to 2,000 zones are read, and `truncated` is true when there may be more. With
 
 ### Confirming MX records and the catch-all
 
-A domain that is to receive through Cloudflare can have only Cloudflare's MX records. When it has others, adding it answers 409 before anything is changed, with `records`: each as `{ content, priority }`, exactly as Cloudflare gives it. To replace them, send the same request again with those records as `confirmedMxRecords`. Kite deletes them only when they are still exactly the ones that are there; otherwise it answers 409 again with the current ones. When a later step fails it removes the MX records it added, puts these back, and names any it could not put back.
+A domain that is to receive through Cloudflare can have only Cloudflare's MX records. When it has others, adding it answers 409 before anything is changed, with `records`: each as `{ content, priority }`, exactly as Cloudflare gives it. To replace them, send the same request again with those records as `confirmedMxRecords`. Kite deletes them only when they are still exactly the ones that are there; otherwise it answers 409 again with the current ones. When a later step fails it removes the MX records it added, or names them when Cloudflare refuses that, puts these back, and names any it could not put back.
 
 Cloudflare Email Routing may already be on for the domain with a catch-all that sends mail elsewhere. A domain has only one catch-all and Kite needs it, so the add answers `409 CATCH_ALL_CONFLICT` before anything is changed, with:
 
@@ -66,14 +66,18 @@ Cloudflare Email Routing may already be on for the domain with a catch-all that 
 | --- | --- |
 | `zone` | The domain whose catch-all it is |
 | `catchAll` | What it does now: a list of `{ type, value }`, such as `{ "type": "forward", "value": ["orders@example.net"] }` or a `worker` with its name |
-| `rules` | Up to 20 addresses on the domain with a rule of their own that does not go to Kite, each as `{ address, actions }`. They stay as they are, and get that address's mail before Kite does |
+| `rules` | Up to 20 addresses on the domain with a rule of their own that does not go to Kite, each as `{ address, actions }`. They stay as they are: Kite does not get that mail and makes no second rule for such an address |
 | `moreRules` | How many more such rules there are |
 
-To replace it, send the same request again with `catchAll` as `confirmedCatchAll`, beside `confirmedMxRecords` when that was asked too. It counts only while the catch-all still does exactly that; otherwise the answer is 409 again with what it does now. When a later step fails Kite puts it back, or names what it was. Nothing is asked about a catch-all that is off, drops the mail or already goes to Kite, nor while Email Routing is off. One that cannot be read stops the add. Adding a subdomain never changes the catch-all of the main domain: Cloudflare has none for a subdomain, where each mailbox gets a rule for its own address.
+To replace it, send the same request again with `catchAll` as `confirmedCatchAll`, beside `confirmedMxRecords` when that was asked too. It counts only while the catch-all still does exactly that; otherwise the answer is 409 again with what it does now. When a later step fails Kite puts it back, or names what it was; when Email Routing was off before and cannot be turned off again, the error says that too. Nothing is asked about a catch-all that is off, drops the mail or already goes to the Worker `kite`, nor while Email Routing is off. A Worker with a name of an earlier release, such as `mailflare`, does get the question: on a domain that is new here it can be another install that is still running. One that cannot be read stops the add. Adding a subdomain never changes the catch-all of the main domain: Cloudflare has none for a subdomain, where each mailbox gets a rule for its own address.
 
 `POST /api/domains` accepts nothing but those two lists, and so does the first registration. `POST /api/v1/domains` also takes `replaceMxRecords: true`, which replaces the MX records and the catch-all whatever they are; a `confirmedMxRecords` or `confirmedCatchAll` beside it wins for its own part. `changes.previousCatchAll` in its answer is the rule that was replaced.
 
 On a new subdomain the mailboxes that use all domains need a rule for each address. The domain is added even when Cloudflare refuses one; `unroutedAddresses` in the answer then names the addresses that get no mail yet (normally empty). Saving such a mailbox in **Admin → Mailboxes**, with **Use all domains** on, tries again and says when it fails.
+
+Every add that receives through Cloudflare also answers `rulesElsewhere`: `{ rules, moreRules }` as above, the enabled rules for addresses on the added domain that send their mail elsewhere, those for your all-domains mailboxes first. It is `null` when Cloudflare did not give the rules. Kite leaves such an address to its rule. Adding a domain while Email Routing is off turns it on, and its old rules with it; `POST /api/domains/check` names them beforehand as `domain.wakingRules`, and so does `POST /api/setup/domain/mx` as `wakingRules`, both left out when there are none or Cloudflare does not tell.
+
+Setting up Cloudflare receiving again and saving a mailbox with **Use all domains** on make no second rule for such an address either, and name it in `keptAddresses`. Remove the rule in Cloudflare and save the mailbox again to let Kite have the mail. Making a new mailbox or alias for exactly that address does add Kite's rule beside the old one; remove the old one then, since Cloudflare runs only one of the two.
 
 ### Inbound provider endpoints
 

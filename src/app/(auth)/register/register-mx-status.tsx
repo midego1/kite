@@ -1,5 +1,5 @@
 import { CheckCircle2, LoaderCircle } from "lucide-react";
-import { CatchAllNotice, MxRecordsNotice } from "@/components/domain-conflict-notices";
+import { CatchAllNotice, MxRecordsNotice, WakingRulesNotice } from "@/components/domain-conflict-notices";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { DomainQuestions } from "./use-domain-questions";
@@ -45,6 +45,7 @@ export function RegisterMxStatus({ questions, disabled }: { questions: DomainQue
 					{agree("Replace existing MX records", questions.replaceMx, questions.setReplaceMx)}
 				</MxRecordsNotice>
 			)}
+			{questions.wakingRules && <WakingRulesNotice found={questions.wakingRules} />}
 			{catchAll && (
 				<CatchAllNotice conflict={catchAll} changed={changed}>
 					{agree("Replace the existing catch-all", questions.replaceCatchAll, questions.setReplaceCatchAll)}

@@ -1,5 +1,5 @@
 import type { Page, Route } from "@playwright/test";
-import type { RoutingActionView } from "../../src/lib/domains/catch-all-types";
+import type { RoutingActionView, RulesElsewhere } from "../../src/lib/domains/catch-all-types";
 import type { AvailableZonesResponse, CloudflareZoneView } from "../../src/lib/domains/available-types";
 
 /**
@@ -15,6 +15,8 @@ export type FakeCloudflareDomains = {
 	checked: string[];
 	/** The bodies of every `POST /api/domains`. */
 	adds: Record<string, unknown>[];
+	/** Old rules the check names, for a domain whose Email Routing is off. */
+	wakingRules?: RulesElsewhere;
 	/** Answers an add; without it the add works and the name is connected. */
 	onAdd?: (body: Record<string, unknown>, route: Route) => Promise<void>;
 };
@@ -37,6 +39,11 @@ export const catchAllConflict = (catchAll: RoutingActionView[], zoneName = "bake
 	code: "CATCH_ALL_CONFLICT",
 	zone: zoneName,
 	catchAll,
+	...ruleElsewhere(zoneName),
+});
+
+/** One address of the domain whose own rule forwards its mail elsewhere. */
+export const ruleElsewhere = (zoneName = "bakery.example"): RulesElsewhere => ({
 	rules: [{ address: `info@${zoneName}`, actions: [{ type: "forward", value: ["team@example.net"] }] }],
 	moreRules: 0,
 });
@@ -60,7 +67,14 @@ export async function fakeCloudflareDomains(
 		const { hostname } = route.request().postDataJSON() as { hostname: string };
 		state.checked.push(hostname);
 		await route.fulfill({
-			json: { ok: true, domain: { hostname, zone: { id: `zone-${hostname}`, name: hostname }, routing: null } },
+			json: {
+				ok: true,
+				domain: {
+					hostname,
+					zone: { id: `zone-${hostname}`, name: hostname },
+					wakingRules: state.wakingRules,
+				},
+			},
 		});
 	});
 	await page.route(/\/api\/domains(?:\?.*)?$/, async (route) => {

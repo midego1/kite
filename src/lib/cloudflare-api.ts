@@ -12,6 +12,8 @@ import {
 	getCloudflareAuthHeaders,
 	getCloudflareAuthHint,
 	getEmailWorkerName,
+	goesElsewhere,
+	kiteWorkerNames,
 	LEGACY_EMAIL_WORKER_NAMES,
 	renameRouteForWorker,
 } from "@/lib/cloudflare-api-utils";
@@ -173,12 +175,17 @@ function sendsToWorker(rule: CfEmailRoutingRule, workerNames: readonly string[])
 	);
 }
 
-function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: string, workerName: string): boolean {
-	const routesAddress = rule.matchers?.some(
+function isRuleForAddress(rule: CfEmailRoutingRule, normalizedAddress: string): boolean {
+	return !!rule.matchers?.some(
 		(matcher) =>
 			matcher.type === "literal" && matcher.field === "to" && matcher.value?.toLowerCase() === normalizedAddress,
 	);
-	return Boolean(routesAddress && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]));
+}
+
+function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: string, workerName: string): boolean {
+	return Boolean(
+		isRuleForAddress(rule, normalizedAddress) && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]),
+	);
 }
 
 /** The rules that bring mail for `address` to Kite. */
@@ -195,11 +202,25 @@ function isClearRefusal(error: unknown): boolean {
 	return error instanceof CloudflareApiError && error.status < 500;
 }
 
+/** No rule was made: an enabled one already sends the address's mail elsewhere, and it stays. */
+export class RoutedElsewhereError extends Error {
+	constructor(readonly address: string) {
+		super(`A rule in Cloudflare Email Routing already sends the mail of ${address} elsewhere`);
+		this.name = "RoutedElsewhereError";
+	}
+}
+
+/**
+ * Makes the rule that brings `address` to Kite, or repairs its own. With `keep`, an address whose mail an enabled rule
+ * sends elsewhere gets no second one (RoutedElsewhereError): Cloudflare runs only one of two, and not always ours.
+ * `keep.newDomain` also counts an earlier Worker name as elsewhere.
+ */
 export async function ensureEmailRoutingRuleToWorker(
 	env: CloudflareEnv,
 	zoneId: string,
 	address: string,
 	changes?: CfEmailRoutingRuleChange[],
+	keep?: { newDomain: boolean },
 ) {
 	if (zoneId === "manual") return;
 	const normalized = address.toLowerCase();
@@ -207,7 +228,15 @@ export async function ensureEmailRoutingRuleToWorker(
 	const rules = await listEmailRoutingRules(env, zoneId);
 	const existing = rules.find((rule) => isWorkerRouteForAddress(rule, normalized, workerName));
 
-	if (existing?.enabled && sendsToWorker(existing, [workerName])) return existing;
+	const current = rules.find(
+		(rule) => rule.enabled && isRuleForAddress(rule, normalized) && sendsToWorker(rule, [workerName]),
+	);
+	if (current) return current;
+	if (keep) {
+		const workers = kiteWorkerNames(env, { earlier: !keep.newDomain });
+		if (rules.some((rule) => isRuleForAddress(rule, normalized) && goesElsewhere(rule, workers)))
+			throw new RoutedElsewhereError(normalized);
+	}
 	if (existing?.id) {
 		changes?.push({ zoneId, address: normalized, ruleId: existing.id, previous: existing });
 		return cfRequest<CfEmailRoutingRule>(env, `/zones/${zoneId}/email/routing/rules/${existing.id}`, {

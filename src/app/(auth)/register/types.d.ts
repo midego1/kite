@@ -1,4 +1,9 @@
-import type { CatchAllConflict, DomainConflictAnswer } from "@/lib/domains/catch-all-types";
+import type {
+	AddedDomainRouting,
+	CatchAllConflict,
+	DomainConflictAnswer,
+	RulesElsewhere,
+} from "@/lib/domains/catch-all-types";
 import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import type { SetupTelemetryStatus } from "@/lib/telemetry/types";
 
@@ -38,6 +43,7 @@ export type DomainSetupResult = {
 
 export type MxCheckResult = {
 	records?: MxRecordView[];
+	wakingRules?: RulesElsewhere;
 	error?: string;
 };
 
@@ -53,4 +59,5 @@ export type MxCheckState = {
 export type RegisterResult = {
 	redirect?: string;
 	error?: string;
-} & DomainConflictAnswer;
+} & DomainConflictAnswer &
+	AddedDomainRouting;

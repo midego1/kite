@@ -13,6 +13,8 @@ const NAME = "shop.example";
 const ADD = { hostname: NAME, enableRouting: true, sendingProvider: "cloudflare", receivingProvider: "cloudflare" };
 const FORWARD = [{ type: "forward", value: ["Orders@old.example.net"] }];
 const WORKER = [{ type: "worker", value: ["ticket-worker"] }];
+/** A name of an earlier release: on a domain that is new here it can be another install that still runs. */
+const EARLIER = [{ type: "worker", value: ["mailflare"] }];
 const KITE = [{ type: "worker", value: ["kite"] }];
 const DROP = [{ type: "drop" }];
 
@@ -29,7 +31,7 @@ async function setup(t, catchAll, options = {}) {
 const actionsNow = (cloudflare) => cloudflare.catchAll["zone-1"]?.actions;
 
 test("a catch-all in use is named and nothing is changed until exactly it is confirmed", async (t) => {
-	for (const actions of [FORWARD, WORKER, [...WORKER, ...DROP]]) {
+	for (const actions of [FORWARD, WORKER, EARLIER, [...WORKER, ...DROP]]) {
 		const { cloudflare, call, hostnames } = await setup(t, routingRule(actions));
 		const shown = actions.map((action) => ({ value: [], ...action }));
 		for (const extra of [{}, { replaceMxRecords: true }, { confirmedCatchAll: [] }, { confirmedCatchAll: KITE }]) {
@@ -50,13 +52,7 @@ test("a catch-all in use is named and nothing is changed until exactly it is con
 });
 
 test("one that takes no mail away is replaced without a question", async (t) => {
-	const quiet = [
-		null,
-		routingRule(DROP),
-		routingRule(FORWARD, { enabled: false }),
-		routingRule(KITE),
-		routingRule([{ type: "worker", value: ["mailflare"] }]),
-	];
+	const quiet = [null, routingRule(DROP), routingRule(FORWARD, { enabled: false }), routingRule(KITE)];
 	for (const rule of quiet) {
 		const { cloudflare, call } = await setup(t, rule);
 		const { status, text } = await call(kite.add, "owner", ADD);

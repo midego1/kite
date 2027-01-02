@@ -22,6 +22,8 @@ import type { DomainPreflight, DomainSetupResult, SetupRequirementCheck } from "
 import { SkipDnsSwitch } from "@/components/skip-dns-switch";
 import { isDomainHostname } from "@/lib/domains/skip-dns-utils";
 import { useDomainQuestions } from "./use-domain-questions";
+import { RegisterDone } from "./register-done";
+import { addedDomainNotes } from "@/lib/domains/catch-all-utils";
 import { RegisterMxStatus } from "./register-mx-status";
 import { UsageStatisticsSetup } from "./usage-statistics-setup";
 import { setupUsageStatisticsChoice } from "@/lib/telemetry/notice-utils";
@@ -44,6 +46,7 @@ export function RegisterClient() {
 	const [preparationComplete, setPreparationComplete] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(false);
+	const [done, setDone] = useState<{ notes: string[]; next: string } | null>(null);
 	const [turnstileReset, setTurnstileReset] = useState(0);
 	const [setupTokenNeeded, setSetupTokenNeeded] = useState(false);
 	const [skipDns, setSkipDns] = useState(false);
@@ -171,10 +174,16 @@ export function RegisterClient() {
 			if (!questions.ask(data)) setError(typeof data.error === "string" ? data.error : "Registration failed");
 			return;
 		}
-		window.location.assign(data.redirect ?? "/login");
+		const next = data.redirect ?? "/login";
+		const notes = addedDomainNotes(data);
+		// The sign-in page knows nothing of this domain, so what it needs is read here first.
+		if (notes.length > 0) setDone({ notes, next });
+		else window.location.assign(next);
 	}
 
 	const showDomainStep = hasPrimaryDomain === false && step === 2;
+
+	if (done) return <RegisterDone notes={done.notes} next={done.next} />;
 
 	if (hasAdminAccount === true) {
 		return (

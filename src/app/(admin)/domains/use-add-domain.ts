@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { showAddProblemToast } from "./add-problem-toast";
+import { showLastingProblem } from "@/components/lasting-problem-toast";
+import { addedDomainNotes } from "@/lib/domains/catch-all-utils";
 import { addDomain } from "./api";
 import type { DomainPreflight, ReceivingProvider, SendingProvider } from "./types";
 import { checkDomain } from "./utils";
@@ -17,6 +18,8 @@ export function useAddDomain(onAdded: () => void) {
 	const [open, setOpenState] = useState(false);
 	/** Whether the dialog is open now: an add under way still sees the state of the moment it was started. */
 	const isOpen = useRef(false);
+	// Leaving the page closes it too; what the add answers after that still has to be seen.
+	useEffect(() => () => void (isOpen.current = false), []);
 	const setOpen = (next: boolean) => {
 		isOpen.current = next;
 		setOpenState(next);
@@ -55,14 +58,11 @@ export function useAddDomain(onAdded: () => void) {
 			reset("");
 			setOpen(false);
 			onAdded();
-			if (added.unroutedAddresses?.length)
-				showAddProblemToast(
-					`The domain was added, but Cloudflare did not accept the rule for these addresses, so they get no mail yet: ${added.unroutedAddresses.join(", ")}. To try again, open each of these mailboxes under Mailboxes and choose Save changes.`,
-				);
+			for (const note of addedDomainNotes(added)) showLastingProblem(note, { warning: true });
 		},
 		onError: (error) => {
 			// The dialog was closed while the add ran, so nobody would see it there. It may name MX records to put back.
-			if (!isOpen.current) showAddProblemToast(`${normalized} was not added. ${error.message}`);
+			if (!isOpen.current) showLastingProblem(`${normalized} was not added. ${error.message}`);
 		},
 	});
 

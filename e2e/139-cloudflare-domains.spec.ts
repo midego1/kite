@@ -4,6 +4,7 @@ import {
 	cloudflareZone as zone,
 	fakeCloudflareDomains,
 	type FakeCloudflareDomains,
+	ruleElsewhere,
 	zoneList,
 } from "./support/cloudflare-domains";
 import { BASE_URL, DOMAIN } from "./support/constants";
@@ -222,6 +223,44 @@ test("addresses that get no mail on a new subdomain are named after the add", as
 	await expect(notice).toHaveCount(0);
 });
 
+const LINE = "info@bakery.example: Forward to team@example.net";
+
+test("addresses whose own rule sends mail elsewhere are named before the add when they wake, and after it", async ({
+	page,
+}) => {
+	const cloudflare = await openDomains(page);
+	cloudflare.wakingRules = ruleElsewhere();
+	cloudflare.onAdd = (_body, route) => route.fulfill({ json: { id: "dom-demo", rulesElsewhere: ruleElsewhere() } });
+	await page.getByRole("button", { name: "Add bakery.example" }).click();
+	const waking = addDialog(page).getByRole("alert").filter({ hasText: "Adding it turns Email Routing on" });
+	await expect(waking).toContainText(LINE);
+	await addDialog(page).getByRole("button", { name: "Add domain" }).click();
+	await expect(addDialog(page)).toBeHidden();
+	const notice = page.getByRole("alert").filter({ hasText: "which stays, so Kite does not get their mail" });
+	await expect(notice).toContainText(LINE);
+	await notice.getByRole("button", { name: "Dismiss" }).click();
+	await expect(notice).toHaveCount(0);
+});
+
+test("an add that fails after its page was left with the dialog open is still said", async ({ page }) => {
+	let answer = () => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	const cloudflare = await openDomains(page);
+	cloudflare.onAdd = async (_body, route) => {
+		await held;
+		await route.fulfill({ status: 400, json: { error: "These MX records were deleted: 1 mx.example.net" } });
+	};
+	await page.getByRole("button", { name: "Add bakery.example" }).click();
+	await addDialog(page).getByRole("button", { name: "Add domain" }).click();
+	await expect.poll(() => cloudflare.adds.length).toBe(1);
+	// The modal dialog covers the page's own links; the address changes as the Back button would change it.
+	await page.evaluate(() => document.querySelector<HTMLAnchorElement>('a[href="/mailboxes"]')!.click());
+	await expect(page).toHaveURL(/\/mailboxes$/);
+	await expect(addDialog(page)).toHaveCount(0);
+	answer();
+	await expect(page.getByRole("alert").filter({ hasText: "bakery.example was not added." })).toBeVisible();
+});
+
 test("the first setup shows the MX records and the catch-all, and sends exactly what was ticked", async ({
 	browser,
 }) => {
@@ -236,6 +275,7 @@ test("the first setup shows the MX records and the catch-all, and sends exactly 
 		{ status: 409, json: { error: "MX", code: "MX_RECORDS_CONFLICT", records: second } },
 		{ status: 409, json: catchAllConflict(forward) },
 		{ status: 400, json: { error: "Stopped by the e2e test" } },
+		{ json: { ok: true, redirect: "/login?setup=1", rulesElsewhere: ruleElsewhere() } },
 	];
 	await page.route("**/api/setup/prepare", (route) => route.fulfill({ json: { checks: [], migrated: false } }));
 	await page.route("**/api/setup/status", (route) =>
@@ -248,7 +288,9 @@ test("the first setup shows the MX records and the catch-all, and sends exactly 
 			},
 		}),
 	);
-	await page.route("**/api/setup/domain/mx", (route) => route.fulfill({ json: { records: first } }));
+	await page.route("**/api/setup/domain/mx", (route) =>
+		route.fulfill({ json: { records: first, wakingRules: ruleElsewhere() } }),
+	);
 	// The registration never reaches the server: this database already has its owner.
 	await page.route("**/api/auth/register", async (route) => {
 		sent.push(route.request().postDataJSON());
@@ -259,6 +301,7 @@ test("the first setup shows the MX records and the catch-all, and sends exactly 
 		await page.getByRole("button", { name: "Continue" }).click();
 		const records = page.getByRole("list", { name: "Existing MX records" });
 		await expect(records.getByRole("listitem")).toHaveText(["1 mx1.example.net"]);
+		await expect(page.getByRole("alert").filter({ hasText: "these old rules" })).toContainText(LINE);
 		const create = page.getByRole("button", { name: "Create account" });
 		await expect(create).toBeDisabled();
 		await page.getByLabel("Username").fill("owner");
@@ -275,9 +318,8 @@ test("the first setup shows the MX records and the catch-all, and sends exactly 
 		await create.click();
 
 		await expect(page.getByText("Forward to orders@example.net")).toBeVisible();
-		await expect(page.getByRole("list", { name: "Addresses with a rule of their own" })).toContainText(
-			"info@bakery.example: Forward to team@example.net",
-		);
+		const question = page.getByRole("alert").filter({ hasText: "Forward to orders@example.net" });
+		await expect(question.getByRole("list", { name: "Addresses with a rule of their own" })).toContainText(LINE);
 		await expect(create).toBeDisabled();
 		await page.getByRole("checkbox", { name: "Replace the existing catch-all" }).click();
 		await create.click();
@@ -287,6 +329,12 @@ test("the first setup shows the MX records and the catch-all, and sends exactly 
 			[second, undefined],
 			[second, forward],
 		]);
+
+		// Done, and what the sign-in page cannot say is read first.
+		await create.click();
+		await expect(page.getByRole("heading", { name: "Your account is ready" })).toBeVisible();
+		await expect(page.getByRole("alert")).toContainText(LINE);
+		await expect(page.getByRole("button", { name: "Continue to sign in" })).toBeFocused();
 	} finally {
 		await context.close();
 	}

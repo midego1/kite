@@ -1,7 +1,13 @@
 import { authFetch } from "@/lib/auth/client";
 import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
-import type { CatchAllConflict, DomainConflictAnswer, RoutingActionView } from "@/lib/domains/catch-all-types";
-import { catchAllQuestion } from "@/lib/domains/catch-all-utils";
+import type {
+	AddedDomainRouting,
+	CatchAllConflict,
+	DomainConflictAnswer,
+	RoutingActionView,
+} from "@/lib/domains/catch-all-types";
+import { catchAllQuestion, keptRulesNote } from "@/lib/domains/catch-all-utils";
+import { showLastingProblem } from "@/components/lasting-problem-toast";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 
 /** A rejected response that keeps its parsed body, for callers that need more than `error`. */
@@ -30,10 +36,8 @@ export async function requestJson<T>(url: string, method: string, body?: unknown
 
 export const postJson = <T>(url: string, method: string, body: unknown) => requestJson<T>(url, method, body);
 
-/** What an add answers; `unroutedAddresses` get no mail on a new subdomain yet. */
-export type AddedDomain = { unroutedAddresses?: string[] };
 type AddResponse = { error?: string } & DomainConflictAnswer;
-type SetupResponse = { error?: string; code?: string; records?: MxRecordView[] };
+type SetupResponse = { error?: string; code?: string; records?: MxRecordView[]; keptAddresses?: string[] };
 
 /** Asks whether the other service's MX records may be replaced, listing each exactly as Cloudflare gives it. */
 function askToReplaceMx(
@@ -78,12 +82,19 @@ function askToReplaceCatchAll(
  * and says what is there; the add is sent again with exactly what was confirmed, and the question returns when that
  * changed in between. Returns false when the user declined, and then nothing was changed.
  */
-export async function addDomain(body: Record<string, unknown>, returnFocus?: () => void): Promise<AddedDomain | false> {
+export async function addDomain(
+	body: Record<string, unknown>,
+	returnFocus?: () => void,
+): Promise<AddedDomainRouting | false> {
 	let confirmedMxRecords: MxRecordView[] | undefined;
 	let confirmedCatchAll: RoutingActionView[] | undefined;
 	for (;;) {
 		try {
-			return await postJson<AddedDomain>("/api/domains", "POST", { ...body, confirmedMxRecords, confirmedCatchAll });
+			return await postJson<AddedDomainRouting>("/api/domains", "POST", {
+				...body,
+				confirmedMxRecords,
+				confirmedCatchAll,
+			});
 		} catch (error) {
 			const data = error instanceof ApiError ? (error.data as AddResponse) : null;
 			if (data?.code === "MX_CONFLICT" && data.records?.length) {
@@ -119,5 +130,7 @@ export async function runReceivingSetup(domainId: string, provider: "cloudflare"
 		({ response, data } = await call(true));
 	}
 	if (!response.ok) throw new Error(data.error ?? "Setup failed");
+	const note = keptRulesNote(data.keptAddresses);
+	if (note) showLastingProblem(note, { warning: true });
 	return true;
 }

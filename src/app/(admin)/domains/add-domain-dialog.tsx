@@ -1,5 +1,6 @@
 import { CheckCircle2, Plus } from "lucide-react";
 import { mobilePrimaryActionAboveNavClass } from "@/components/page-header-utils";
+import { WakingRulesNotice } from "@/components/domain-conflict-notices";
 import { SkipDnsSwitch } from "@/components/skip-dns-switch";
 import { Button } from "@/components/ui/button";
 import {
@@ -95,6 +96,9 @@ export function AddDomainDialog({ add }: { add: AddDomainState }) {
 							<CheckCircle2 className="h-4 w-4" />
 							Domain found in Cloudflare as {add.check.zone.name}
 						</div>
+					)}
+					{add.check?.wakingRules && !add.skipDns && add.receivingProvider === "cloudflare" && (
+						<WakingRulesNotice found={add.check.wakingRules} />
 					)}
 					{add.checkError && (
 						<p role="alert" className={ERROR_CLASS}>

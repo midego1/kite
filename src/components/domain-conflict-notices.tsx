@@ -1,11 +1,11 @@
 import { AlertTriangle } from "lucide-react";
 import type { ReactNode } from "react";
-import type { CatchAllConflict } from "@/lib/domains/catch-all-types";
-import { catchAllQuestion } from "@/lib/domains/catch-all-utils";
+import type { CatchAllConflict, RulesElsewhere } from "@/lib/domains/catch-all-types";
+import { catchAllQuestion, ruleLines, WAKING_RULES_INTRO } from "@/lib/domains/catch-all-utils";
 import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 
 /** What the setup pages ask before they replace something at Cloudflare; `children` is the control that agrees to it. */
-function ConflictNotice({ notice, children }: { notice: ReactNode; children: ReactNode }) {
+function ConflictNotice({ notice, children }: { notice: ReactNode; children?: ReactNode }) {
 	return (
 		<div className="auth-caution space-y-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
 			<div role="alert" className="flex items-start gap-3">
@@ -51,6 +51,44 @@ export function MxRecordsNotice({
 	);
 }
 
+function RuleList({ lines }: { lines: string[] }) {
+	return (
+		<ul aria-label="Addresses with a rule of their own">
+			{lines.map((line, index) => (
+				<li key={index}>{line}</li>
+			))}
+		</ul>
+	);
+}
+
+/** Old rules that start sending mail elsewhere again once the add turns Email Routing on; there is nothing to agree to. */
+export function WakingRulesNotice({ found }: { found: RulesElsewhere }) {
+	return (
+		<ConflictNotice
+			notice={
+				<>
+					<p>{WAKING_RULES_INTRO}</p>
+					<RuleList lines={ruleLines(found)} />
+				</>
+			}
+		/>
+	);
+}
+
+/** What the setup pages say once the domain is added: addresses whose mail Kite does not get. */
+export function AddedDomainNotice({ notes }: { notes: string[] }) {
+	if (notes.length === 0) return null;
+	return (
+		<ConflictNotice
+			notice={notes.map((note) => (
+				<p key={note} className="whitespace-pre-line">
+					{note}
+				</p>
+			))}
+		/>
+	);
+}
+
 /** What the domain's catch-all does now, and the addresses whose own rule stays. */
 export function CatchAllNotice({
 	conflict,
@@ -73,11 +111,7 @@ export function CatchAllNotice({
 					{question.rulesIntro && (
 						<>
 							<p>{question.rulesIntro}</p>
-							<ul aria-label="Addresses with a rule of their own">
-								{question.rules.map((rule, index) => (
-									<li key={index}>{rule}</li>
-								))}
-							</ul>
+							<RuleList lines={question.rules} />
 						</>
 					)}
 				</>

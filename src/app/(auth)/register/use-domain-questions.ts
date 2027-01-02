@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useDomainConflicts } from "@/components/use-domain-conflicts";
 import { useKeyChanged } from "@/hooks/use-synced-state";
-import type { DomainConfirmation, DomainConflictAnswer } from "@/lib/domains/catch-all-types";
+import type { DomainConfirmation, DomainConflictAnswer, RulesElsewhere } from "@/lib/domains/catch-all-types";
 import { mxCheckBlocksSubmit } from "./mx-status-utils";
 import { checkExistingMx } from "./utils";
 
@@ -24,12 +24,14 @@ export function useDomainQuestions({
 	const [revision, setRevision] = useState(0);
 	const [replaceMx, setReplaceMx] = useState(false);
 	const [replaceCatchAll, setReplaceCatchAll] = useState(false);
+	const [wakingRules, setWakingRules] = useState<RulesElsewhere>();
 
 	if (useKeyChanged(JSON.stringify([active, domain, revision])) && active && domain) {
 		setChecking(true);
 		conflicts.forget();
 		setReplaceMx(false);
 		setReplaceCatchAll(false);
+		setWakingRules(undefined);
 		onError(null);
 	}
 
@@ -42,6 +44,7 @@ export function useDomainQuestions({
 			.then(({ ok, data }) => {
 				if (!current) return;
 				setChecking(false);
+				setWakingRules(data.wakingRules);
 				if (ok && data.records) setMxRecords(data.records);
 				else failed(data.error);
 			})
@@ -63,6 +66,7 @@ export function useDomainQuestions({
 		checking,
 		mxRecords,
 		catchAll,
+		wakingRules,
 		changed: conflicts.changed,
 		replaceMx,
 		setReplaceMx,

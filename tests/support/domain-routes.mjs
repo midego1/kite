@@ -20,6 +20,10 @@ export async function loadDomainRoutes() {
 				export { GET as available } from "./src/app/api/domains/available/route.ts";
 				export { POST as add } from "./src/app/api/domains/route.ts";
 				export { listZones, ZONE_LIST_LIMIT } from "./src/lib/cloudflare-api.ts";
+				export { POST as check } from "./src/app/api/domains/check/route.ts";
+				export { POST as register } from "./src/app/api/auth/register/route.ts";
+				export { PATCH as saveMailbox } from "./src/app/api/mailboxes/[id]/route.ts";
+				export { POST as setupReceivingAgain } from "./src/app/api/domains/[id]/receiving/[provider]/route.ts";
 				export { POST as setupMx } from "./src/app/api/setup/domain/mx/route.ts";
 				export { ensureMailboxDomainRouting } from "./src/lib/mailboxes/domain-addresses.ts";
 				export { getDb } from "./src/db/index.ts";
@@ -78,7 +82,7 @@ export async function domainInstall(t, kite, { env: extra = {}, domains = [] } =
 	globalThis.__kiteNodeEnv = env;
 	t.after(() => delete globalThis.__kiteNodeEnv);
 
-	async function call(route, who, body) {
+	async function call(route, who, body, params) {
 		const headers = {
 			Origin: "https://kite.test",
 			"Content-Type": "application/json",
@@ -90,6 +94,7 @@ export async function domainInstall(t, kite, { env: extra = {}, domains = [] } =
 				headers,
 				body: body ? JSON.stringify(body) : undefined,
 			}),
+			params && { params: Promise.resolve(params) },
 		);
 		const text = await response.text();
 		return { status: response.status, headers: response.headers, text, body: JSON.parse(text) };

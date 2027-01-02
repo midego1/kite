@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ADDRESS_BOX_CLASS, ADDRESS_DOMAIN_CLASS, ADDRESS_NAME_CLASS } from "@/components/ui/page-utils";
 import { Select } from "@/components/ui/select";
 import { authFetch } from "@/lib/auth/client";
 import { ProgressiveAvatarImage } from "@/components/progressive-avatar-image";
@@ -179,13 +180,13 @@ export default function AccountsPage() {
 						<fieldset disabled={saving} className="space-y-4">
 							<div className="space-y-2">
 								<Label htmlFor="account-username">Email</Label>
-								<div className="ui-field-box flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white">
+								<div className={ADDRESS_BOX_CLASS}>
 									<Input
 										id="account-username"
 										value={username}
 										onChange={(event) => setUsername(event.target.value)}
 										placeholder="username"
-										className="min-w-0 flex-1 rounded-none border-0 shadow-none"
+										className={ADDRESS_NAME_CLASS}
 										required
 									/>
 									<span className="flex items-center text-sm text-neutral-500">@</span>
@@ -193,7 +194,7 @@ export default function AccountsPage() {
 										aria-label="Domain"
 										value={domainId}
 										onChange={(event) => setDomainId(event.target.value)}
-										containerClassName="min-w-0 max-w-[55%] shrink-0 rounded-none border-0 px-0"
+										containerClassName={ADDRESS_DOMAIN_CLASS}
 										className="bg-transparent px-3 text-sm"
 										required
 									>

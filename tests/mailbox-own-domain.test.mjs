@@ -425,6 +425,26 @@ test("says so when nobody can tell whether Cloudflare made a rule, and still rem
 	assert.deepEqual(f.addresses(), ["hello@three.test"]);
 });
 
+test("keeps the rules and says so when the database cannot be read before removing them", async (t) => {
+	t.mock.method(console, "error", () => {});
+	const f = await fixture(t, {
+		answer: refuseFirst("zone-three", () => {
+			const prepare = f.env.DB.prepare.bind(f.env.DB);
+			t.mock.method(f.env.DB, "prepare", (query) => {
+				if (/^\s*select/i.test(query)) throw new Error("database down");
+				return prepare(query);
+			});
+		}),
+	});
+	const response = await f.create("dashboard", { useAllDomains: true });
+	assert.equal(response.status, 502);
+	const { error } = await response.json();
+	assert.match(error, /^Could not set up mail for hello@three\.test: /);
+	assert.match(error, MAY_BE_LEFT);
+	assert.equal(f.mailbox(), undefined);
+	assert.deepEqual(f.addresses(), ["hello@one.test", "hello@two.test"]);
+});
+
 test("a failed new mailbox that cannot be deleted is reported and keeps its rules", async (t) => {
 	t.mock.method(console, "error", () => {});
 	const f = await fixture(t, { refused: ["zone-three"] });

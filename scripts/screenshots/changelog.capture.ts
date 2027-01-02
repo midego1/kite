@@ -16,6 +16,7 @@ import {
 	waitForMessage,
 	waitForStartupScreen,
 } from "../../e2e/support/helpers";
+import { addInventedDomains, openAccountForm, ORDINARY_DOMAIN } from "../../e2e/support/address-forms";
 import { cloudflareZone, fakeCloudflareDomains, zoneList } from "../../e2e/support/cloudflare-domains";
 import { widenGlassRail } from "../../e2e/support/nav";
 import { turnScreenerOff } from "../../e2e/support/screener";
@@ -742,6 +743,16 @@ async function openNewMailbox(page: Page): Promise<Locator> {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// Admin → Accounts → New account: the domains beside the @ are readable.
+		name: "2027-01-02-account-domain-choice",
+		theme: "light",
+		viewport: { width: 1280, height: 900 },
+		open: async (page) => {
+			await addInventedDomains(page, [ORDINARY_DOMAIN]);
+			return openAccountForm(page, ORDINARY_DOMAIN);
+		},
+	},
 	{
 		// Admin → Domains: the Cloudflare account's domains that are not in Kite yet.
 		name: "2027-01-02-cloudflare-domains",

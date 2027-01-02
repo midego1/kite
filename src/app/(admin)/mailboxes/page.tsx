@@ -18,8 +18,14 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
+import {
+	ADDRESS_BOX_CLASS,
+	ADDRESS_DOMAIN_CLASS,
+	ADDRESS_NAME_CLASS,
+	SETTING_ROW_CLASS,
+} from "@/components/ui/page-utils";
 import { Select } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 import { List, ListRow } from "@/components/ui/list";
 import { SectionRowSkeleton } from "@/components/page-skeletons";
 import { clearMailboxesCache } from "@/components/mailbox-provider-utils";
@@ -195,18 +201,19 @@ export default function MailboxesPage() {
 								</div>
 								<div className="space-y-2">
 									<Label htmlFor="mailbox-username">Email address</Label>
-									<div className="ui-field-box flex h-10 overflow-hidden rounded-md border border-neutral-200 bg-white shadow-sm shadow-neutral-200/50 focus-within:border-blue-600">
+									<div className={cn(ADDRESS_BOX_CLASS, "shadow-sm shadow-neutral-200/50")}>
 										<Input
 											id="mailbox-username"
 											value={localPart}
 											onChange={(event) => setLocalPart(event.target.value)}
 											placeholder="support"
-											className="min-w-0 flex-1 rounded-none border-0 shadow-none focus-visible:border-0"
+											className={ADDRESS_NAME_CLASS}
 										/>
 										<span className="flex items-center text-sm text-neutral-500">@</span>
 										<Select
 											aria-label="Domain"
-											className="min-w-0 max-w-[55%] bg-transparent px-3 text-sm text-neutral-700 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+											containerClassName={ADDRESS_DOMAIN_CLASS}
+											className="bg-transparent px-3 text-sm"
 											value={domainId}
 											onChange={(event) => setDomainId(event.target.value)}
 										>

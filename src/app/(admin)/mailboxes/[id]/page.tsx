@@ -32,7 +32,13 @@ import MailboxAvatarForm from "./MailboxAvatarForm";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { REMOVE_ACCESS_DESCRIPTION } from "@/lib/messages/draft-privacy-utils";
 import { DangerZone } from "@/components/ui/page";
-import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
+import {
+	ADDRESS_BOX_CLASS,
+	ADDRESS_DOMAIN_CLASS,
+	ADDRESS_NAME_CLASS,
+	SETTING_ROW_CLASS,
+} from "@/components/ui/page-utils";
+import { cn } from "@/lib/utils";
 
 /** The mailbox's name over its address, with its kind beside them. */
 function MailboxHeader({
@@ -249,26 +255,32 @@ export default function MailboxSettingsPage() {
 							{aliases.error instanceof Error ? aliases.error.message : "Failed to load aliases"}
 						</p>
 					)}
-					<div className="flex gap-2">
-						<Input
-							value={aliasLocalPart}
-							onChange={(event) => setAliasLocalPart(event.target.value)}
-							placeholder="alias"
-							className="min-w-0 flex-1"
-							disabled={addAlias.isPending}
-						/>
-						<Select
-							value={aliasDomainId}
-							onChange={(event) => setAliasDomainId(event.target.value)}
-							className="h-10 min-w-0 flex-1 text-sm"
-							disabled={addAlias.isPending}
-						>
-							{(aliases.data?.availableDomains ?? []).map((domain) => (
-								<option key={domain.id} value={domain.id}>
-									@{domain.hostname}
-								</option>
-							))}
-						</Select>
+					<div className="flex flex-wrap gap-2">
+						<div className={cn(ADDRESS_BOX_CLASS, "grow basis-72")}>
+							<Input
+								aria-label="New alias"
+								value={aliasLocalPart}
+								onChange={(event) => setAliasLocalPart(event.target.value)}
+								placeholder="alias"
+								className={ADDRESS_NAME_CLASS}
+								disabled={addAlias.isPending}
+							/>
+							<span className="flex items-center text-sm text-neutral-500">@</span>
+							<Select
+								aria-label="New alias domain"
+								value={aliasDomainId}
+								onChange={(event) => setAliasDomainId(event.target.value)}
+								containerClassName={ADDRESS_DOMAIN_CLASS}
+								className="bg-transparent px-3 text-sm"
+								disabled={addAlias.isPending}
+							>
+								{(aliases.data?.availableDomains ?? []).map((domain) => (
+									<option key={domain.id} value={domain.id}>
+										{domain.hostname}
+									</option>
+								))}
+							</Select>
+						</div>
 						<Button
 							type="button"
 							disabled={!aliasLocalPart.trim() || !aliasDomainId || addAlias.isPending}

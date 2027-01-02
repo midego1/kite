@@ -19,6 +19,8 @@ await build({
 			export { POST as dashboardCreate } from "./src/app/api/mailboxes/route.ts";
 			export { PATCH as dashboardUpdate } from "./src/app/api/mailboxes/[id]/route.ts";
 			export { POST as apiCreate } from "./src/app/api/v1/mailboxes/route.ts";
+			export { setupCloudflareReceiving } from "./src/lib/domains/receiving.ts";
+			export { getDb } from "./src/db/index.ts";
 			export { PATCH as apiUpdate } from "./src/app/api/v1/mailboxes/[id]/route.ts";
 		`,
 		resolveDir: root,
@@ -49,6 +51,8 @@ const {
 	dashboardUpdate,
 	apiCreate,
 	apiUpdate,
+	setupCloudflareReceiving,
+	getDb,
 } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 const key = generateApiKey();
 
@@ -81,6 +85,9 @@ async function fixture(t, { refused = [], rules = [], failDelete = false } = {})
 	t.mock.method(globalThis, "fetch", async (url, init = {}) => {
 		const parsed = new URL(url);
 		assert.equal(parsed.origin, "https://api.cloudflare.com", "tests must never contact a real service");
+		// Everything receiving setup asks besides the rules: routing is on and no other MX exists.
+		if (!parsed.pathname.includes("/email/routing/rules"))
+			return Response.json({ success: true, result: parsed.pathname.endsWith("/dns_records") ? [] : {} });
 		const match = parsed.pathname.match(/^\/client\/v4\/zones\/([^/]+)\/email\/routing\/rules(?:\/([^/]+))?$/);
 		assert.ok(match, parsed.pathname);
 		const [, zoneId, ruleId] = match;
@@ -115,7 +122,9 @@ async function fixture(t, { refused = [], rules = [], failDelete = false } = {})
 			body: JSON.stringify(body),
 		});
 	return {
+		env,
 		zones,
+		clearRules: () => current.splice(0),
 		addresses: () => current.map((rule) => rule.matchers[0].value).sort(),
 		mailbox: () => database.db.prepare("SELECT * FROM mailboxes WHERE local_part = 'hello'").get(),
 		create: (kind, extra = {}) =>
@@ -192,4 +201,19 @@ test("says so when new rules could not be removed again", async (t) => {
 	assert.equal(response.status, 502);
 	assert.match((await response.json()).error, /hello@three\.test.*could not be removed/s);
 	assert.equal(f.mailbox(), undefined);
+});
+
+test("setting up Cloudflare receiving again keeps a mailbox on its own domain", async (t) => {
+	for (const [useAllDomains, expected] of [
+		[false, ["hello@one.test"]],
+		[true, ["hello@one.test", "hello@three.test", "hello@two.test"]],
+	]) {
+		const f = await fixture(t);
+		await f.create("dashboard", { useAllDomains });
+		f.clearRules();
+		const domain = await getDb(f.env).query.domains.findFirst({ where: (row, { eq }) => eq(row.id, "one") });
+		await setupCloudflareReceiving(f.env, domain, { replaceMx: false });
+		assert.deepEqual(f.addresses(), expected);
+		t.mock.restoreAll();
+	}
 });

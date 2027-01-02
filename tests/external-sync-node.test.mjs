@@ -47,6 +47,7 @@ const exports = [
 	["setInstallEnabled", "src/lib/external-accounts/settings.ts"],
 	["setCanConnect", "src/lib/external-accounts/access.ts"],
 	["processInboundMessage", "src/lib/email/inbound.ts"],
+	["runInboundQueueMessage", "src/lib/email/inbound-queue.ts"],
 	["appendRecentErrors", "src/lib/external-accounts/recent-errors.ts"],
 	["getDb", "src/db/index.ts"],
 	["externalAccounts", "src/db/schema/external-accounts.ts"],
@@ -94,6 +95,7 @@ const {
 	setInstallEnabled,
 	setCanConnect,
 	processInboundMessage,
+	runInboundQueueMessage,
 	appendRecentErrors,
 	getDb,
 	externalAccounts,
@@ -855,7 +857,20 @@ test("mail refused at delivery is fetched again once allowed; a last failed deli
 	assert.doesNotMatch(row().recent_errors, /after several tries/);
 	await assert.rejects(processInboundMessage(env, queued, { finalAttempt: true }));
 	assert.match(row().recent_errors, /could not deliver a synced message after several tries/);
+
+	// Through the queue's consumer the last quick try says that Kite keeps trying, and a later round delivers it once.
+	const again = [];
+	env.INBOUND_QUEUE = { send: async (message, { delaySeconds }) => void again.push({ message, delaySeconds }) };
+	await assert.rejects(runInboundQueueMessage(env, queued, { final: false }));
+	assert.equal(again.length, 0);
+	await runInboundQueueMessage(env, queued, { final: true });
+	assert.match(row().recent_errors, /yet and keeps trying/);
+	assert.equal(again.length, 1);
+	assert.equal(again[0].delaySeconds, 300);
 	bucket.get = realGet;
+	await runInboundQueueMessage(env, again[0].message, { final: false });
+	await runInboundQueueMessage(env, queued, { final: false });
+	assert.equal(synced().filter((message) => message.subject === "Broken").length, 1);
 });
 
 test("a run that lost its lease never moves the cursor", async (t) => {

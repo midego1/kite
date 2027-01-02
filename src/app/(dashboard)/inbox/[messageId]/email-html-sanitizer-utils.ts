@@ -7,6 +7,7 @@ import {
 	parseCssColour,
 	paintsBackground,
 } from "@/components/messages/email-colour-utils";
+import { cidAddress } from "@/lib/email/cid-url-utils";
 import { linkifyTextNodes } from "@/lib/email/linkify-dom-utils";
 import { rootDirection, withRootDirection } from "@/lib/email/root-direction-utils";
 import { markLongWords } from "@/lib/email/word-wrap-utils";
@@ -94,8 +95,8 @@ const TAG_ATTRIBUTES: Record<string, Set<string>> = {
 	a: new Set(["href"]),
 	blockquote: new Set(["cite"]),
 	col: new Set(["span", "width"]),
-	// The composer finds the signature block by these markers to swap it.
-	div: new Set(["data-kite-signature", "data-mailflare-signature"]),
+	// The composer finds the signature block by these markers to swap it, and a quote that holds only the text.
+	div: new Set(["data-kite-signature", "data-mailflare-signature", "data-kite-text-only", "data-kite-text-only-as"]),
 	img: new Set(["alt", "height", "src", "width"]),
 	li: new Set(["value"]),
 	ol: new Set(["start", "type"]),
@@ -215,9 +216,9 @@ function isSafeLinkUrl(value: string, origin: string, options: SanitizeEmailHtml
 
 function isLocalImageUrl(value: string, options: SanitizeEmailHtmlOptions): boolean {
 	if (!options.forOutgoing && value.startsWith("/api/messages/")) return true;
-	// An imported draft names its inline attachments by Content-ID; dropping the reference would
-	// lose the image on the next autosave. cid: never fetches anything.
-	if (options.forOutgoing && /^cid:[^\s"'<>]+$/i.test(value)) return true;
+	// An imported draft names its inline attachments by Content-ID, and so does a forwarded quote; dropping the
+	// reference would lose the image. cid: never fetches anything.
+	if ((options.forOutgoing || options.keepCid) && /^cid:[^\s"'<>]+$/i.test(value)) return true;
 	return /^data:image\/(?:gif|jpeg|png|webp);base64,/i.test(value);
 }
 
@@ -300,14 +301,70 @@ function styleQuoteIntroductions(root: Element): void {
 	}
 }
 
+function isZero(size: string | null | undefined): boolean {
+	return !!size && Number.parseFloat(size) === 0;
+}
+
+/**
+ * Whether an image shows nothing: no width (the style wins over the attribute), no height or largest width in its style,
+ * or `display: none` or no opacity on it or around it. A height attribute of 0 hides nothing: mail is drawn with
+ * `height: auto`. `hidden` remembers the answer for every element asked about, so a body with many pictures is walked
+ * once.
+ */
+export function isNotDrawn(image: Element, hidden: Map<Element, boolean>): boolean {
+	const style = hasInlineStyle(image) ? image.style : null;
+	const sizes = [
+		style?.getPropertyValue("width") || image.getAttribute("width"),
+		style?.getPropertyValue("height"),
+		style?.getPropertyValue("max-width"),
+	];
+	// On a picture `display: contents` is `display: none`; around one it is not.
+	if (sizes.some(isZero) || style?.display === "contents") return true;
+	const path: Element[] = [];
+	let answer = false;
+	for (let element: Element | null = image; element; element = element.parentElement) {
+		const known = hidden.get(element);
+		answer = known ?? (hasInlineStyle(element) && (element.style.display === "none" || isZero(element.style.opacity)));
+		if (known !== undefined || answer) break;
+		path.push(element);
+	}
+	for (const element of path) hidden.set(element, answer);
+	return answer;
+}
+
+/** Puts the address of the message's own file where a `cid:` reference names one, and returns the file. */
+function resolveInlineFile(element: Element, attribute: "href" | "src", options: SanitizeEmailHtmlOptions) {
+	if (!options.inlineFiles || options.forOutgoing) return undefined;
+	const value = element.getAttribute(attribute);
+	const file = value === null ? undefined : options.inlineFiles.find(value);
+	if (file) element.setAttribute(attribute, file.url);
+	return file;
+}
+
+/**
+ * A `cid:` picture that stays in the mail is written as an address, however it was spelled, so that the URL rules keep
+ * it: a file name with a space in it is a common way to name one.
+ */
+function spellCidSource(element: Element, options: SanitizeEmailHtmlOptions): void {
+	if (!options.forOutgoing && !options.keepCid) return;
+	const address = cidAddress(element.getAttribute("src") ?? "");
+	if (address) element.setAttribute("src", address);
+}
+
 /** Mail-specific rules on top of DOMPurify's output: URL policy, image blocking and CSS filtering. */
-function finishElement(element: Element, origin: string, options: SanitizeEmailHtmlOptions): void {
+function finishElement(
+	element: Element,
+	origin: string,
+	options: SanitizeEmailHtmlOptions,
+	hidden: Map<Element, boolean>,
+): void {
 	const tag = element.tagName.toLowerCase();
 	if (hasInlineStyle(element)) sanitizeStyle(element, options);
 	if (!options.forOutgoing && element.hasAttribute("nowrap") && !isShortCell(element))
 		element.removeAttribute("nowrap");
 
 	if (tag === "a") {
+		resolveInlineFile(element, "href", options);
 		const href = element.getAttribute("href");
 		if (!href || !isSafeLinkUrl(href, origin, options)) {
 			element.removeAttribute("href");
@@ -318,6 +375,8 @@ function finishElement(element: Element, origin: string, options: SanitizeEmailH
 	}
 
 	if (tag === "img") {
+		const file = resolveInlineFile(element, "src", options);
+		spellCidSource(element, options);
 		const src = element.getAttribute("src");
 		if (!src || !isSafeImageUrl(src, origin, options)) {
 			element.remove();
@@ -331,6 +390,7 @@ function finishElement(element: Element, origin: string, options: SanitizeEmailH
 		element.setAttribute("src", displayedImageUrl(src, origin, options));
 		element.setAttribute("loading", "lazy");
 		element.setAttribute("referrerpolicy", "no-referrer");
+		if (file?.drawable && !isNotDrawn(element, hidden)) options.inlineFiles!.shown.add(file.id);
 	}
 }
 
@@ -360,8 +420,9 @@ export function createEmailHtmlSanitizer(root: SanitizerWindow): EmailHtmlSaniti
 			? null
 			: rootDirection(body.getAttribute("dir"), body.ownerDocument?.documentElement?.getAttribute("dir"));
 		styleQuoteIntroductions(body);
+		const hidden = new Map<Element, boolean>();
 		for (const element of Array.from(body.querySelectorAll("*"))) {
-			finishElement(element, root.location.origin, options);
+			finishElement(element, root.location.origin, options, hidden);
 		}
 		if (!options.forOutgoing) markLongWords(body);
 		// Last, so the loop above never sees the new anchors: the linkifier only emits http, https

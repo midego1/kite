@@ -1,4 +1,6 @@
 import { getDb } from "@/db";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { recordRuleMatch, resolveInboundAddress, type RoutingDecision } from "@/lib/email/routing";
 import { forwardedMarker, KITE_FORWARDED_HEADER } from "@/lib/email/account-forwarding";
 
@@ -17,7 +19,9 @@ export const NO_ROUTE_REJECT_REASON = "No such recipient here";
  * handler, where `forward()` and `setReject()` are still available on the message.
  *
  * Never throws: a routing failure must not stop mail from being stored, so it returns null, which callers store and
- * let the queue resolve again. Only a lookup that worked and found nothing returns `NO_ROUTE`.
+ * let the queue resolve again. So does a restore of the database, which empties the tables first: nothing is refused or
+ * forwarded because of them then, and the queue holds the message until it is over. Only a lookup that worked and found
+ * nothing returns `NO_ROUTE`.
  */
 export async function resolveIncomingMail(
 	env: CloudflareEnv,
@@ -26,7 +30,9 @@ export async function resolveIncomingMail(
 ): Promise<RoutingDecision | typeof NO_ROUTE | null> {
 	try {
 		const db = getDb(env);
+		const since = Date.now();
 		const decision = await resolveInboundAddress(db, to, from);
+		if (decision?.action !== "store" && !wasWholeSince(await databaseState(env), since)) return null;
 		if (!decision) return NO_ROUTE;
 		if (decision.ruleId) {
 			await recordRuleMatch(db, decision.ruleId).catch(() => undefined);
@@ -36,6 +42,13 @@ export async function resolveIncomingMail(
 		console.error(`Routing resolution failed for ${to}`, error);
 		return null;
 	}
+}
+
+/** Whether to refuse a recipient before the message is there: nothing here takes it, and that is certain. */
+export async function isUnknownRecipient(env: CloudflareEnv, to: string): Promise<boolean> {
+	const since = Date.now();
+	if (await resolveInboundAddress(getDb(env), to)) return false;
+	return wasWholeSince(await databaseState(env), since);
 }
 
 /**

@@ -17,7 +17,7 @@ await build({
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { getDb } from "./src/db/index.ts";
-			export { loadMessageBodies, canOffloadHtmlBodies, MessageBodyUnavailableError } from "./src/lib/email/bodies.ts";
+			export { loadMessageBodies, canOffloadHtmlBodies, MessageBodyUnavailableError, offloadedMessageIds } from "./src/lib/email/bodies.ts";
 			export { derivedTextBody } from "./src/lib/email/bodies-utils.ts";
 			export { importMessagesToMailbox } from "./src/lib/import/service.ts";
 			export { deleteMessageWithObjects } from "./src/lib/email/message-cleanup.ts";
@@ -322,7 +322,11 @@ const READERS = [
 			return database.db.prepare("SELECT classification, training_tokens, reputation_keys FROM spam_feedback").all();
 		},
 	},
-	{ name: "mbox export", html: true, run: ({ env }) => m.exportMailboxToMbox(env, "mailbox-a", "owner") },
+	{
+		name: "mbox export",
+		html: true,
+		run: async ({ env }) => (await m.exportMailboxToMbox(env, "mailbox-a", "owner")).mbox,
+	},
 	{
 		name: "summaries (the model's prompt)",
 		html: false,
@@ -505,6 +509,18 @@ test("the import offloads large HTML to the Mail store and keeps small HTML in t
 	assert.equal(reader.body.textBody, null);
 });
 
+test("a received mail of pictures alone, large enough for the Mail store, stays readable everywhere", async (t) => {
+	const { env, bucket, database } = await fixture(t, { offloaded: false });
+	const html = `<p><img src="${IMAGE}"></p>${"<p></p>".repeat(3_000)}`;
+	await importMessages(env, [{ id: "pictures", html }]);
+	const row = stored(database, "pictures");
+	assert.deepEqual([row.html_body, row.text_body.trim()], [null, ""]);
+	assert.ok(bucket.objects.has(row.html_body_key));
+	const reader = await m.getMessageWithBodyForUser(env, user, row.id);
+	assert.ok(reader.body.htmlBody.includes(IMAGE));
+	assert.deepEqual(await m.offloadedMessageIds(env, [row.id]), [row.id]);
+});
+
 test("before migration 0074 the import keeps the HTML in the row and readers keep working", async (t) => {
 	const before = copyMigrationsBefore(directory, 74);
 	const { env, bucket, database } = await fixture(t, { offloaded: false, migrations: before });
@@ -643,21 +659,30 @@ test("the mbox export fails visibly when a body cannot be read, and reads many b
 		insert.run(id, `bodies/${id}.html`, 1_790_001_000 + index);
 		bucket.objects.set(`bodies/${id}.html`, `<p>Bulk body ${id}</p>`);
 	}
-	const mbox = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	const { mbox, gone, unreadable } = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([gone, unreadable], [0, 0]);
 	assert.equal(mbox.match(/^From MAILER-DAEMON/gm).length, 232);
 	assert.ok(mbox.includes("Revenue grew in every region"));
 	for (const id of ["bulk-000", "bulk-099", "bulk-100", "bulk-229"]) assert.ok(mbox.includes(`Bulk body ${id}`), id);
 
 	const get = bucket.get;
 	bucket.get = async (key) => {
-		if (key === "bodies/bulk-150.html") throw new Error("store unreachable");
+		if (key === "bodies/bulk-150.html") throw new Error("this one is refused");
 		return get(key);
 	};
+	const partly = await m.exportMailboxToMbox(env, "mailbox-a", "owner");
+	assert.deepEqual([partly.gone, partly.unreadable], [0, 1]);
+	const { head } = bucket;
+	bucket.head = async () => {
+		throw new Error("store unreachable");
+	};
 	await assert.rejects(m.exportMailboxToMbox(env, "mailbox-a", "owner"), (error) => {
-		assert.ok(error instanceof m.MessageBodyUnavailableError);
-		assert.equal(error.messageId, "bulk-150");
+		assert.ok(error.cause instanceof m.MessageBodyUnavailableError);
+		assert.equal(error.cause.messageId, "bulk-150");
+		assert.equal(error.unread, 132, "the page it stopped in and everything after it");
 		return true;
 	});
+	bucket.head = head;
 	// The reader still shows the text body for the same failure.
 	bucket.get = async () => {
 		throw new Error("store unreachable");

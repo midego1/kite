@@ -70,7 +70,7 @@ test("restores a backup of several thousand messages straight from storage", asy
 	const confirm = page.getByRole("alertdialog", { name: "Restore this backup?" });
 	await confirm.getByRole("button", { name: "Restore" }).click();
 	// The restore is queued; the page follows it and signs in again once the restored sessions replace this one.
-	await expect(page.getByTestId("restore-running")).toBeVisible();
+	await expect(page.getByTestId("restore-running")).toContainText("Mail that arrives meanwhile is kept and delivered");
 	await expect(page).toHaveURL(/\/login/, { timeout: 180_000 });
 	await context.close();
 
@@ -151,6 +151,7 @@ test("a restore that could not be rolled back offers the data from before it on 
 	const status = card.getByTestId("restore-status");
 	await expect(status).toContainText("The restore failed and could not be rolled back", { timeout: 60_000 });
 	await expect(status).toContainText("pre-restore-kite-2026.json");
+	await expect(status).toContainText("New mail waits until the data is put back");
 	await status.getByRole("button", { name: "Restore previous data" }).click();
 	await page
 		.getByRole("alertdialog", { name: "Restore the previous data?" })

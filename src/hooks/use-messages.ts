@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
+import { loadWithRetries } from "./retry-utils";
 import type { Message, MessageFilterOptions, MessageFolder, MessageListResponse } from "./types";
 import {
 	clearMessageCountsCache,
@@ -7,6 +9,8 @@ import {
 	getCachedMessageList,
 	getMessageListFetchedAt,
 	getMessageQueryParams,
+	isLocalAnswer,
+	isRefusedList,
 } from "./utils";
 
 const REFRESH_DEBOUNCE_MS = 150;
@@ -26,6 +30,7 @@ export function useMessages(
 	const [offset, setOffset] = useState(filters?.offset ?? 0);
 	const [nextCursor, setNextCursor] = useState<string | null>(null);
 	const [checkedAt, setCheckedAt] = useState<number | null>(null);
+	const [unavailable, setUnavailable] = useState(false);
 	const [semantic, setSemantic] = useState<MessageListResponse["semantic"]>(undefined);
 	const [semanticReason, setSemanticReason] = useState<string | undefined>(undefined);
 	const [keywordTotal, setKeywordTotal] = useState<number | undefined>(undefined);
@@ -41,6 +46,7 @@ export function useMessages(
 		let cancelled = false;
 		let refreshTimer: number | null = null;
 		let requestNumber = 0;
+		let showsLocalCopy = false;
 
 		function apply(data: MessageListResponse) {
 			setMessages(data.messages ?? []);
@@ -49,6 +55,7 @@ export function useMessages(
 			setOffset(data.offset ?? filters?.offset ?? 0);
 			setNextCursor(data.nextCursor ?? null);
 			setCheckedAt(getMessageListFetchedAt(data));
+			setUnavailable(isRefusedList(data));
 			setSemantic(data.semantic);
 			setSemanticReason(data.semanticReason);
 			setKeywordTotal(data.keywordTotal);
@@ -59,8 +66,21 @@ export function useMessages(
 			if (showLoading) setIsLoading(true);
 			try {
 				const params = getMessageQueryParams(folder, mailboxId, filters, folderId);
-				const data = await fetchMessageList(params, force);
-				if (!cancelled && currentRequest === requestNumber) apply(data);
+				const isWanted = () => !cancelled && currentRequest === requestNumber;
+				const data = await loadWithRetries(() => fetchMessageList(params, force), isWanted);
+				if (!cancelled && currentRequest === requestNumber) {
+					// A refresh that failed (no list in the answer) leaves the local copy's rows on screen.
+					if (showsLocalCopy && !Array.isArray(data.messages)) return;
+					apply(data);
+					// The mailbox list this page has still offers a mailbox that is gone: a fresh one leaves it out.
+					if (isRefusedList(data)) window.dispatchEvent(new Event(MAILBOXES_CHANGED_EVENT));
+					showsLocalCopy = isLocalAnswer(data);
+					// Rows from the local copy are on screen: the server is asked at once and its answer replaces them.
+					if (showsLocalCopy) {
+						setIsLoading(false);
+						void loadMessages();
+					}
+				}
 			} finally {
 				if (!cancelled && currentRequest === requestNumber) setIsLoading(false);
 			}
@@ -132,6 +152,7 @@ export function useMessages(
 		semanticReason,
 		keywordTotal,
 		checkedAt,
+		unavailable,
 		updateMessages: setMessages,
 	};
 }

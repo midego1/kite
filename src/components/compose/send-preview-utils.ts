@@ -10,6 +10,8 @@ export function buildPreviewDocument(html: string): string {
 		"html{color-scheme:light}",
 		"body{margin:0;padding:16px;background:#fff;color:#111;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;overflow-wrap:anywhere}",
 		"img{max-width:100%;height:auto}",
+		// A picture no file of the message answers, which is not sent.
+		'img[data-kite-cid][src=""]{display:none}',
 		"blockquote{margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex}",
 		"</style></head><body>",
 		html,

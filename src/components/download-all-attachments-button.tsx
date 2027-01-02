@@ -62,6 +62,8 @@ export function DownloadAllAttachmentsButton({ messageId }: { messageId: string 
 		if (outcome.kind === "missing")
 			toast.error(t("Some attachments are missing from storage: {names}", { names: outcome.filenames.join(", ") }));
 		else if (outcome.kind === "too-large") toast.error(t("These attachments are too large to download together."));
+		else if (outcome.kind === "out-of-reach")
+			toast.error(t("The file storage cannot be reached right now. Try again in a moment."));
 		else toast.error(t("The attachments could not be downloaded."));
 	}
 
@@ -102,10 +104,11 @@ export function DownloadAllAttachmentsButton({ messageId }: { messageId: string 
 			onClick={() => void downloadAll()}
 			disabled={busy}
 			aria-busy={busy || undefined}
+			data-download-all=""
 			className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
 		>
 			<ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
-			{t("Download all")}
+			<span>{t("Download all")}</span>
 		</button>
 	);
 }

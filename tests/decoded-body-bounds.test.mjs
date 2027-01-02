@@ -109,10 +109,9 @@ console.log(JSON.stringify(out));
 `,
 );
 
-// Without coverage collection, which every child would inherit and which would have to fit in the same heap.
-const childEnv = Object.fromEntries(
-	Object.entries(process.env).filter(([name]) => name !== "NODE_V8_COVERAGE" && name !== "NODE_TEST_CONTEXT"),
-);
+// A coverage run also measures this child, unlike those of the other bounds tests: only its bodies reach the cut in
+// mime-body-utils.ts and stored-html-utils.ts, which the coverage gate counts.
+const { NODE_TEST_CONTEXT: _testContext, ...childEnv } = process.env;
 
 test("24 MB text and HTML bodies, also two bytes per character, are read within a 64 MB heap", () => {
 	const output = execFileSync(process.execPath, ["--max-old-space-size=64", worker], {

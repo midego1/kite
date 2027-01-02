@@ -1,4 +1,6 @@
 import type { domains } from "@/db/schema";
+import type { CatchAllConflict } from "@/lib/domains/catch-all-types";
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import type { CfDnsRecord, CfEmailRoutingRule } from "@/lib/cloudflare-api.types";
 
 /**
@@ -14,6 +16,10 @@ export type DomainProvisioningChanges = {
 	enabledEmailRouting: boolean;
 	/** Tag of a sending subdomain this attempt created; null when one already existed. */
 	createdSendingSubdomainTag: string | null;
+	/** Where Email Routing's MX records were asked for, and the ids of those the name had before; null until then. */
+	routingMx: { hostname: string; before: string[] } | null;
+	/** The catch-all was overwritten (or may have been), so a rollback puts `previousCatchAll` back. */
+	replacedCatchAll: boolean;
 	/** The zone's catch-all rule as it stood before this attempt overwrote it. */
 	previousCatchAll: CfEmailRoutingRule | null;
 	/** Addresses this attempt pointed at the Worker, filled in as they are created. */
@@ -24,8 +30,12 @@ export type DomainProvisioningChanges = {
 
 export type DomainProvisioningError = {
 	message: string;
-	code?: "MX_RECORDS_CONFLICT" | "MIGRATION_PENDING";
+	code?: "MX_RECORDS_CONFLICT" | "CATCH_ALL_CONFLICT" | "MIGRATION_PENDING";
 	status: number;
+	/** The MX records in the way, exactly as Cloudflare gives them. */
+	records?: MxRecordView[];
+	/** What the zone's catch-all does now, when that is what has to be confirmed. */
+	conflict?: CatchAllConflict;
 };
 
 export type DomainProvisioningResult = {

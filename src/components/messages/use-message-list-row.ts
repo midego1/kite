@@ -2,20 +2,20 @@
 
 import { useViewHref } from "@/components/mail-search/use-view-href";
 import type { MouseEvent } from "react";
+import { startCountsChange } from "@/hooks/counts-changes";
 import { useSyncedState } from "@/hooks/use-synced-state";
 import { LIST_SUMMARIES_PREFERENCE } from "@/components/appearance-preferences";
 import { useAppearancePreference } from "@/components/use-appearance-preference";
 import { revertCachedMessageRead, setCachedMessageRead } from "@/lib/messages/detail-cache";
 import {
-	affectsInboxUnreadCount,
-	getInboxUnreadChange,
+	getRowUnreadChange,
 	reverseCountsDelta,
 	withOpenedRead,
 	withReadState,
 } from "@/lib/messages/thread-unread-utils";
 import { reportListActionError } from "./list-action-toast";
 import { rememberOpenedUnreadMessage } from "./message-detail-navigation-utils";
-import { dispatchMessageCountsDelta, toggleMessageStar } from "./message-list-row-actions-utils";
+import { toggleMessageStar } from "./message-list-row-actions-utils";
 import { useMessageNavigation } from "./message-navigation";
 import { isApplePlatform, rowClickModifiers } from "./message-range-selection-utils";
 import type { MessageListRowProps, RowMessageAction } from "./types";
@@ -46,24 +46,22 @@ export function useMessageListRow({
 	const viewHref = useViewHref();
 	const href = viewHref(`${config.hrefPrefix}/${message.id}`);
 	const navigation = useMessageNavigation(href, rowMessage);
-	const affectsInboxCount = affectsInboxUnreadCount(config);
 	const inbound = message.direction === "inbound";
 	const hasRowActions = (config.folder === "inbox" || config.folder === "snoozed") && inbound && canManage;
 
 	async function runRowAction(action: RowMessageAction, folderId?: string) {
 		const readValue = action === "read" ? true : action === "unread" ? false : null;
-		const unreadChange = getInboxUnreadChange([rowMessage], readValue, affectsInboxCount);
+		const unreadChange = readValue === null ? null : getRowUnreadChange(rowMessage, readValue);
 		// Grouped rows derive their unread styling from the thread count, so it must change with the row.
 		const settle = readValue === null ? null : changeRead(withReadState(rowMessage, readValue));
-		if (unreadChange) dispatchMessageCountsDelta(unreadChange);
+		const landed = startCountsChange(unreadChange);
 		try {
 			await onMessageAction(message.id, action, folderId);
 			settle?.(true);
+			landed();
 		} catch (error) {
-			if (settle) {
-				settle(false);
-				if (unreadChange) dispatchMessageCountsDelta(reverseCountsDelta(unreadChange));
-			}
+			settle?.(false);
+			landed(unreadChange && reverseCountsDelta(unreadChange));
 			reportListActionError(error);
 		}
 	}
@@ -82,21 +80,19 @@ export function useMessageListRow({
 		setCachedMessageRead(message.id, true);
 		const opened = withOpenedRead({ read, threadUnread });
 		const settle = changeRead(opened);
-		const inboxUnreadChange = getInboxUnreadChange(
-			[{ direction: message.direction, read, mailboxId: message.mailboxId }],
-			true,
-			affectsInboxCount,
-		);
-		if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
+		// Opening reads this one message, whatever else its conversation row stands for.
+		const unreadChange = getRowUnreadChange({ ...message, read, starred, threadMessageIds: undefined }, true);
+		const landed = startCountsChange(unreadChange);
 		void runBulkMessageAction([message.id], "read", false).then(
 			() => {
+				landed();
 				// Not after a later change of this row's, such as marking it unread again.
 				if (settle(true)) onOpenedRead?.(message, opened.threadUnread);
 			},
 			() => {
 				revertCachedMessageRead(message.id);
 				settle(false);
-				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
+				landed(unreadChange && reverseCountsDelta(unreadChange));
 			},
 		);
 	}

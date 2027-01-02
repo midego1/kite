@@ -159,7 +159,7 @@ Invariants:
 ### 5.3 Write paths
 - `inbound.ts:196` and `import/service.ts:144` call `storeAttachmentRows` with the in-memory raw buffer and the raw key. In imports, the raw PUT and the row inserts run in parallel today. If either fails, the existing catch deletes the message, and the rows cascade with it.
 - `send.ts:147`: attachments loaded from a draft carry `storageId` (`attachments.ts:165`) and are now shared, so a send no longer writes the bytes again. The 5 MiB link fallback still gets a row id (`send.ts:148-150`).
-- `copyMessageAttachments`: an object row is shared (row insert only). A raw row is decoded once, then reused within the same user by `sha256, size` if a matching object already exists, or written as a new object.
+- `insertWithAttachmentsOf` (`copyMessageAttachments` until the draft and its files were stored together): an object row is shared (row insert only). A raw row is decoded once, then reused within the same user by `sha256, size` if a matching object already exists, or written as a new object. It lives in `message-files.ts` since `attachFiles`: a copy names an object only after a HEAD found it, and the draft and all its rows are inserted in one batch.
 - `agent/edit-draft.ts:102-124`: passes `storageId` so that the same sharing applies.
 - Kill switch: env var `ATTACHMENT_RAW_INDEX` (`on` by default, `off` makes new writes behave as today). Reads always support both layouts. Add it to `env.d.ts`, `wrangler.jsonc.example` and `docs/self-hosting.md`, and have `server/runtime/env.ts` pass it through.
 

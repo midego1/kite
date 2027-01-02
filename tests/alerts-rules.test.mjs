@@ -60,6 +60,16 @@ test("stuck queued and sending jobs alert, scheduled jobs in the future do not",
 	assert.deepEqual(evaluateAlertRules({ ...empty, outboundStuck: 0 }, NOW), []);
 });
 
+test("received mail Kite gave up on alerts from the first message", () => {
+	const alerts = evaluateAlertRules({ ...empty, inboundGivenUp: 1 }, NOW);
+	assert.deepEqual(alerts, [{ rule: "inbound_given_up", fingerprint: "active", count: 1 }]);
+	assert.match(
+		renderAlertEmail(alerts, { appName: "Kite", appUrl: null }).text,
+		/could not deliver and stopped trying/,
+	);
+	assert.deepEqual(evaluateAlertRules({ ...empty, inboundGivenUp: 0 }, NOW), []);
+});
+
 test("1 exhausted webhook and a failed backup alert", () => {
 	const alerts = evaluateAlertRules(
 		{ ...empty, webhookExhausted: 1, webhookLastAttemptAt: 5, failedBackups: [{ id: "b", completedAt: 1 }] },

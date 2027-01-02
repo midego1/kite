@@ -359,6 +359,24 @@ fn undo_drops_what_has_not_gone_out_and_sends_the_opposite_of_what_has() {
 	assert_eq!(mail_notice("no_longer", "")["text"], "This can no longer be undone");
 }
 
+/// The time to ask for a body again may pass while its mail is deleted here, which forgets it.
+#[test]
+fn a_mail_brought_back_by_undo_still_gets_its_body() {
+	let mut setup = refusing_in("triage-undo-body", "e6", triage_mail());
+	run_until_idle(&mut setup.engine);
+	let t6 = conversation(&setup.engine, ListKind::Folder(Folder::Trash), "t6").unwrap();
+	act(&mut setup, t6, MailAction::DeleteForever, "x");
+	setup.engine.stand_ins_at = Some((Instant::now(), 0));
+	setup.engine.bodies_later_at = Some(Instant::now());
+	run_until_idle(&mut setup.engine);
+	assert_eq!((setup.engine.stand_ins_at, setup.engine.bodies_later_at), (None, None));
+
+	setup.engine.handle(SyncCommand::Undo("x".into()));
+	run_until_idle(&mut setup.engine);
+	assert!(setup.engine.stand_ins_at.is_some_and(|(at, step)| step == 0 && at > Instant::now()));
+	assert!(setup.engine.bodies_later_at.is_some());
+}
+
 #[test]
 fn a_deletion_for_good_waits_for_its_undo_and_comes_back_whole() {
 	let mut setup = triage_setup("triage-forever");

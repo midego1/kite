@@ -41,8 +41,11 @@ await build({
 			export { RestoreBusyError, startStoredRestore } from "./src/lib/backups/restore.ts";
 			export { processRestoreMessage } from "./src/lib/backups/restore-job.ts";
 			export { parseBackupSettingsInput } from "./src/app/api/backups/utils.ts";
-			export { estimateBackupObjects, markBackupObjectsPending, processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
-			export { runDatabaseBackup, deleteExpiredBackups } from "./src/lib/backups/runner.ts";
+			export { estimateBackupObjects, processBackupObjectsMessage, retryBackupObjectsCopy, startBackupObjectsRestore } from "./src/lib/backups/objects.ts";
+			import { processBackupRunMessage } from "./src/lib/backups/runner.ts";
+			export const runDatabaseBackup = (env, backupId, waits) =>
+				processBackupRunMessage(env, { kind: "backup.run", backupId, waits });
+			export { deleteExpiredBackups } from "./src/lib/backups/runner.ts";
 			export { createBackupRecord, createScheduledBackupIfDue, deleteBackup, failStaleBackups, getBackupSettings, listBackups, updateBackupSettings } from "./src/lib/backups/service.ts";
 		`,
 		resolveDir: root,
@@ -69,6 +72,14 @@ test("prefixes, copy keys and manifest parts are dated and stay under backups/",
 	const deletes = (prefixToDelete) =>
 		lib.isBackupObjectsMessage({ kind: "backup.objects.delete", prefix: prefixToDelete });
 	assert.equal(deletes(prefix), true);
+	assert.equal(deletes("backups/database/bak_1/"), true, "the exports of one backup");
+	for (const other of [
+		"backups/database/",
+		"backups/database/bak_1",
+		"backups/database/bak_1/x/",
+		"backups/database/other/",
+	])
+		assert.equal(deletes(other), false, other);
 	for (const other of ["backups/objects/", "backups/objects/2026-10-29-bak_1", "backups/objects/x-bak_1/", "backups/"])
 		assert.equal(deletes(other), false, other);
 	assert.equal(lib.backupObjectCopyKey(prefix, "inbound/1-a.eml"), `${prefix}files/inbound/1-a.eml`);
@@ -77,9 +88,12 @@ test("prefixes, copy keys and manifest parts are dated and stay under backups/",
 });
 
 test("a copy run walks every source, counts totals, numbers only parts it wrote and moves its step", () => {
+	const nothing = { objects: [], missing: [], failed: [] };
+	const files = (count) => Array.from({ length: count }, (_, index) => ({ key: `inbound/${index}.eml`, size: 1 }));
 	let run = lib.initialCopyRun(1);
 	assert.deepEqual(run, {
 		run: "copy",
+		exactAt: 1,
 		step: 1,
 		source: "messages",
 		after: null,
@@ -91,40 +105,51 @@ test("a copy run walks every source, counts totals, numbers only parts it wrote 
 	});
 	({ next: run } = lib.advanceCopyRun(
 		{ ...run, leaseUntil: 5 },
-		{ lastId: "m50", exhausted: false, copied: 18, bytes: 1000, missing: 1, failed: 1 },
+		{
+			lastId: "m50",
+			exhausted: false,
+			part: {
+				objects: files(18),
+				missing: ["inbound/m.eml"],
+				failed: ["inbound/f.eml", "inbound/u.eml"],
+				unreachable: ["inbound/u.eml"],
+			},
+		},
 	));
 	assert.deepEqual(run, {
 		run: "copy",
+		exactAt: 2,
+		freshAt: undefined,
+		waits: undefined,
+		claim: undefined,
+		takenOver: undefined,
+		trying: undefined,
 		step: 2,
 		source: "messages",
 		after: "m50",
 		part: 2,
 		count: 18,
-		size: 1000,
+		size: 18,
 		missing: 1,
-		failed: 1,
+		failed: 2,
+		unreachable: 1,
+		sample: [
+			{ key: "inbound/f.eml", why: "failed" },
+			{ key: "inbound/u.eml", why: "unreachable" },
+			{ key: "inbound/m.eml", why: "gone" },
+		],
 		leaseUntil: undefined,
 	});
-	({ next: run } = lib.advanceCopyRun(run, {
-		lastId: null,
-		exhausted: true,
-		copied: 0,
-		bytes: 0,
-		missing: 0,
-		failed: 0,
-	}));
+	({ next: run } = lib.advanceCopyRun(run, { lastId: null, exhausted: true, part: nothing }));
 	assert.equal(run.source, "attachments");
 	assert.equal(run.part, 2);
 	({ next: run } = lib.advanceCopyRun(run, {
 		lastId: "a1",
 		exhausted: true,
-		copied: 1,
-		bytes: 10,
-		missing: 0,
-		failed: 0,
+		part: { ...nothing, objects: files(1) },
 	}));
 	assert.equal(run.source, "bodies");
-	const last = lib.advanceCopyRun(run, { lastId: null, exhausted: true, copied: 0, bytes: 0, missing: 0, failed: 0 });
+	const last = lib.advanceCopyRun(run, { lastId: null, exhausted: true, part: nothing });
 	assert.equal(last.done, true);
 	assert.equal(last.next.count, 19);
 });
@@ -200,8 +225,8 @@ test("a stale copy or restore is judged by its heartbeat", () => {
 	assert.equal(lib.isStaleObjectsRun({ objectsStatus: "copying", objectsUpdatedAt: null }, now), true);
 });
 
-test("restore keys are checked segment by segment; bad entries are skipped and counted, repeats restored once", () => {
-	const accepted = (key) => lib.parseBackupObjectsManifestPart({ objects: [{ key, size: 1 }] }).skipped === 0;
+test("restore keys are checked segment by segment; bad entries come apart as they were, repeats restored once", () => {
+	const accepted = (key) => lib.parseBackupObjectsManifestPart({ objects: [{ key, size: 1 }] }).unread.length === 0;
 	for (const key of ["attachments/report..pdf", "inbound/1-a.eml", "bodies/msg..1.html"])
 		assert.equal(accepted(key), true, key);
 	for (const key of [
@@ -232,7 +257,7 @@ test("restore keys are checked segment by segment; bad entries are skipped and c
 			objects: [{ key: "attachments/report..pdf", size: 3 }],
 			missing: ["inbound/y.eml"],
 			failed: ["inbound/z.eml"],
-			skipped: 3,
+			unread: [{ key: "drive/item", size: 1 }, { key: "inbound/x.eml" }, null],
 		},
 	);
 	assert.throws(() => lib.parseBackupObjectsManifestPart(null), /damaged/);
@@ -467,9 +492,9 @@ test("a duplicate or late delivery never runs a step twice, and a held step come
 	assert.equal(queue.length, 1);
 	assert.ok(sent.at(-1).options.delaySeconds >= 30);
 
-	// Once the lease ran out the step is taken over and the copy finishes.
+	// Once the lease ran out, which counts from the last sign of life, the step is taken over and the copy finishes.
 	db.db
-		.prepare("UPDATE backups SET objects_cursor = ? WHERE id = 'bak_dup'")
+		.prepare("UPDATE backups SET objects_cursor = ?, objects_updated_at = 1 WHERE id = 'bak_dup'")
 		.run(JSON.stringify({ ...run, leaseUntil: 1 }));
 	await drain();
 	assert.equal(backupRow(db, "bak_dup").objects_status, "completed");
@@ -560,7 +585,14 @@ test("an interrupted copy is failed and resumable, an interrupted restore keeps 
 
 	assert.equal(await lib.deleteExpiredBackups(env), 1);
 	assert.equal(backupRow(db, "bak_copy"), undefined);
-	assert.deepEqual(queue, [{ kind: "backup.objects.delete", prefix: "backups/objects/2026-09-01-bak_copy/" }]);
+	// Each folder once; a removal that emptied one queues the later look for what a late step still writes.
+	assert.deepEqual(
+		queue.map(({ kind, prefix }) => [kind, prefix]),
+		["backups/database/bak_copy/", "backups/objects/2026-09-01-bak_copy/"].map((prefix) => [
+			"backup.objects.delete",
+			prefix,
+		]),
+	);
 });
 
 test("a full backup whose runner died before the copy started gets its copy from the five-minute check", async (t) => {
@@ -571,8 +603,7 @@ test("a full backup whose runner died before the copy started gets its copy from
 		       ('bak_fresh', 'completed', 'scheduled', unixepoch() - 30, unixepoch() - 30, unixepoch() - 20, 'backups/database/bak_fresh/x.json'),
 		       ('bak_dbonly', 'completed', 'scheduled', unixepoch() - 600, unixepoch() - 600, unixepoch() - 590, 'backups/database/bak_dbonly/x.json');
 	`);
-	await lib.markBackupObjectsPending(env, "bak_died");
-	await lib.markBackupObjectsPending(env, "bak_fresh");
+	db.db.exec("UPDATE backups SET objects_status = 'pending' WHERE id IN ('bak_died', 'bak_fresh')");
 	assert.equal(await lib.failStaleBackups(env), 1);
 	assert.equal(backupRow(db, "bak_died").objects_status, "copying");
 	assert.match(backupRow(db, "bak_died").objects_prefix, /^backups\/objects\/\d{4}-\d{2}-\d{2}-bak_died\/$/);
@@ -756,6 +787,13 @@ test("deleting a backup's copies reaches every store the Backups class may hold 
 	await storage.lib.objects.processBackupObjectsMessage(routed, { kind: "backup.objects.delete", prefix });
 	assert.equal((await env.BUCKET.list({ prefix })).objects.length, 0, "default store emptied");
 	assert.equal(storage.fake.object("kite-backups", `${prefix}manifest.json`), null, "new store emptied");
+	// One more look, half a day later, for what a late step still writes; after that it is done.
+	const [{ message, options }, ...others] = queue.splice(0);
+	assert.deepEqual(
+		[message, options, others],
+		[{ kind: "backup.objects.delete", prefix, late: true }, { delaySeconds: 12 * 3600 }, []],
+	);
+	await storage.lib.objects.processBackupObjectsMessage(routed, message);
 	assert.deepEqual(queue, []);
 });
 

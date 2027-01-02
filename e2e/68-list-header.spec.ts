@@ -195,7 +195,7 @@ test.describe("message list header", () => {
 		const sidebar = page.locator("#kite-sidebar-layout > [data-panel]").first();
 		// With shortcuts on, the assistant is the palette's and the "." key's; the menu does not repeat it.
 		await expect(sidebar.getByRole("button", { name: "Open email assistant" })).toHaveCount(0);
-		await page.route("**/api/settings/shortcuts", (route) => route.fulfill({ json: { enabled: false } }));
+		await turnShortcutsOff(page);
 		await page.reload();
 		await headerOf(page).getByRole("button", { name: "Collapse menu" }).click();
 		await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(80);
@@ -222,7 +222,7 @@ test.describe("message list header", () => {
 	}) => {
 		const { page, context } = await openList(browser, "/inbox", DEFAULT_WIDTH, "kite", "light");
 		await turnShortcutsOff(page);
-		await Promise.all([page.waitForResponse("**/api/settings/shortcuts"), page.reload()]);
+		await Promise.all([page.waitForResponse("**/api/auth/me"), page.reload()]);
 		await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "0");
 		await chooseListAction(page, "Command palette");
 		const search = page.getByPlaceholder(PALETTE_PLACEHOLDER);

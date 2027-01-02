@@ -7,6 +7,8 @@ import { authorizeActivityRead } from "@/lib/auth/activity-access";
 import { MODULE_AUDIT_ACTIONS } from "@/lib/modules/admin-utils";
 import { TELEMETRY_AUDIT_ACTIONS } from "@/lib/telemetry/telemetry-utils";
 import { AGENT_PROVIDER_AUDIT_ACTIONS } from "@/lib/agent/provider-constants";
+import { FILES_LEFT_ACTION } from "@/lib/drive/audit-utils";
+import { MAIL_FILES_LEFT_ACTION } from "@/lib/email/object-deletes-utils";
 import { UNSUBSCRIBE_ONE_CLICK_ACTION } from "@/lib/email/one-click-attempts-utils";
 import { APP_SIGNED_IN_ACTION, APP_SIGNED_OUT_ACTION } from "@/lib/mcp/oauth/audit-actions";
 import { describeActivity } from "@/lib/auth/activity-rows";
@@ -41,6 +43,8 @@ export async function GET(request: Request) {
 				...TELEMETRY_AUDIT_ACTIONS,
 				...AGENT_PROVIDER_AUDIT_ACTIONS,
 				UNSUBSCRIBE_ONE_CLICK_ACTION,
+				FILES_LEFT_ACTION,
+				MAIL_FILES_LEFT_ACTION,
 			]),
 		)
 		.orderBy(desc(auditLogs.createdAt))

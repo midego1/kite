@@ -190,6 +190,9 @@ export function isBlockedHost(hostname: string): boolean {
 
 export class OutboundUrlError extends Error {}
 
+/** The host has no address right now, which may be a passing DNS failure; nothing was found wrong with it. */
+export class HostUnresolvedError extends OutboundUrlError {}
+
 /** Parses a user-supplied http(s) URL and rejects private destinations it names literally. */
 export function parsePublicHttpUrl(value: string): URL {
 	let url: URL;
@@ -224,9 +227,9 @@ export async function assertPublicHttpUrl(env: Pick<CloudflareEnv, "RESOLVE_HOST
 	const hostname = url.hostname.replace(/^\[|\]$/g, "");
 	if (env.RESOLVE_HOST && !isIpAddressLiteral(hostname)) {
 		const addresses = await env.RESOLVE_HOST(hostname).catch(() => {
-			throw new OutboundUrlError(`Could not resolve ${hostname}`);
+			throw new HostUnresolvedError(`Could not resolve ${hostname}`);
 		});
-		if (!addresses.length) throw new OutboundUrlError(`Could not resolve ${hostname}`);
+		if (!addresses.length) throw new HostUnresolvedError(`Could not resolve ${hostname}`);
 		if (addresses.some(isPrivateIpAddress)) throw new OutboundUrlError("Private and local addresses are not allowed");
 	}
 	return url;

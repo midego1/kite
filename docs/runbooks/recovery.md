@@ -12,7 +12,11 @@ objects and encryption keys as confidential; see [PII handling](../pii-handling.
    Builds/deployment history, the UTC window and sanitized error type.
 2. Check whether database migrations were applied after the good revision. A
    code rollback is unsafe if it cannot read the current schema. Review changed
-   migrations and backup/restore compatibility before proposing a rollback.
+   migrations and backup/restore compatibility before proposing a rollback. Do not
+   go back to an older release while a restore runs or stands half done: it does not
+   wait for the restore, so mail and provider notices that are held are looked up in
+   an incomplete database and lost. Let the restore end, or put the data back, first
+   ([Mail that arrives during a restore](../operations.md#mail-that-arrives-during-a-restore)).
 3. Reproduce locally and prepare the fix or rollback recommendation. Run all
    `AGENTS.md` checks. Leave the actual Cloudflare rollback/redeploy to the
    operator under their production procedure.
@@ -77,7 +81,9 @@ repoints rows with conditional updates, so it is safe to run at any time and aga
    gone are counted as "could not be processed" and stay as they were; they are
    missing on every release.
 4. Check `GET /api/admin/attachment-storage?verify=1`: `verify.missing` lists the
-   messages whose files are gone, and should be empty.
+   messages whose files are gone, and should be empty. That is only certain while
+   `verify.unreachable` and `verify.refused` are 0 too: those files could not be
+   checked. Check again when the storage answers.
 5. Take a database backup (with **Include mail files** if you use full backups), then
    roll back. With both switches off nothing new shares a file or is served from a
    raw message, so the counts stay at 0 until you upgrade again.
@@ -139,9 +145,17 @@ again. Mail apps that do not ask for Kite's own properties are not affected.
 1. Review the latest successful backup record in **Admin → Backups**, its
    selected groups, completion time and expected deployment retention setting.
    A cron configured in source does not prove it ran successfully in production.
+   A backup marked **incomplete** misses mail files: its row says how many and why,
+   and **Show missing files** names some. Prefer the last complete one, which Kite
+   keeps past its age for this, or use **Retry copying** first while the files are
+   still in storage.
 2. Inspect export failures before making a new snapshot. Table additions must
    appear in `BACKUP_TABLES` and exactly one backup table group, with foreign-key
    order preserved (`src/lib/backups/export.ts` and `table-groups.ts`).
+   During a storage outage, wait before restoring mail files: Kite writes nothing
+   while the store for Mail is out of reach, and says what did not come back. If
+   that store is lost for good, choose another store for Mail in **Admin →
+   Storage** and restore the mail files again.
 3. Preserve a pre-restore snapshot and object-storage recovery plan. Database
    JSON alone may not recover all message/attachment objects. Retain access to
    the applicable stored-secret encryption key through an approved secret store.

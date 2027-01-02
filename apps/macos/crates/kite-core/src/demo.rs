@@ -156,6 +156,7 @@ pub fn seed(store: &Store, now: i64) -> Result<()> {
 			html: mail.html.map(String::from),
 			attachments: Vec::new(),
 			// The support desk's mail did not pass SPF, so the demo shows the reader's sender warning.
+			text_stands_in: false,
 			auth_warning: (mail.id == "demo-5").then(|| {
 				let warning = serde_json::json!({ "concerns": ["spf_failed"], "spoofedContact": null });
 				crate::sender_warning::SenderWarning::parse(&warning).expect("a warning").stored()

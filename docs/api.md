@@ -11,10 +11,11 @@ Adding or removing a domain from Kite also updates Cloudflare Email Routing and 
 | Kite route | Purpose |
 | --- | --- |
 | `GET /api/domains` | List connected domains |
-| `POST /api/domains` | Connect a domain and configure Cloudflare; with `{ hostname, skipDns: true }` the domain is recorded without checking or changing DNS ([Skipping DNS setup](providers.md#skipping-dns-setup)) |
+| `POST /api/domains` | Connect a domain and configure Cloudflare; with `{ hostname, skipDns: true }` the domain is recorded without checking or changing DNS ([Skipping DNS setup](providers.md#skipping-dns-setup)). Answers `409 MX_CONFLICT` with `records` when another mail service's MX records are in the way ([Confirming MX records and the catch-all](#confirming-mx-records-and-the-catch-all)), and `409 CATCH_ALL_CONFLICT` when its catch-all sends mail elsewhere |
+| `GET /api/domains/available` | The Cloudflare account's zones, for adding one (admins who can manage domains); see [Domains on the Cloudflare account](#domains-on-the-cloudflare-account) |
 | `GET /api/domains/[id]` | Get a connected domain |
 | `PATCH /api/domains/[id]` | Set or clear the DNS-skipped reminder (`{ dnsSkipped: boolean }`, nothing else) |
-| `DELETE /api/domains/[id]` | Remove a domain and clean up its Cloudflare resources |
+| `DELETE /api/domains/[id]` | Remove a domain and clean up its Cloudflare resources; 409 while the database is being restored |
 | `GET /api/domains/[id]/dns` | View its routing and sending DNS status |
 | `PUT /api/domains/[id]/sending` | Choose the sending provider (`{ provider: "none" \| "cloudflare" \| "resend" \| "ses" }`) |
 | `PUT /api/domains/[id]/receiving` | Choose the receiving provider (same values) |
@@ -34,13 +35,49 @@ The same operations are available to scripts through admin API keys with the `do
 | Kite route | Purpose |
 | --- | --- |
 | `GET /api/v1/domains` | List connected domains with their DNS status |
-| `POST /api/v1/domains` | Connect a domain and configure Cloudflare (`{ hostname, enableRouting?, enableSending?, replaceMxRecords?, receivingProvider?, sendingProvider?, skipDns? }`; `receivingProvider` defaults to `cloudflare`, and with another value Email Routing is not enabled. `sendingProvider` defaults to `cloudflare` (or `none` when `enableSending` is `false`), and the Cloudflare sending subdomain is only created for `cloudflare`; `skipDns: true` records the domain without checking or changing DNS and ignores the other options) |
+| `POST /api/v1/domains` | Connect a domain and configure Cloudflare (`{ hostname, enableRouting?, enableSending?, replaceMxRecords?, confirmedMxRecords?, confirmedCatchAll?, receivingProvider?, sendingProvider?, skipDns? }`; `receivingProvider` defaults to `cloudflare`, and with another value Email Routing is not enabled. `sendingProvider` defaults to `cloudflare` (or `none` when `enableSending` is `false`), and the Cloudflare sending subdomain is only created for `cloudflare`; `skipDns: true` records the domain without checking or changing DNS and ignores the other options). Answers `409 MX_RECORDS_CONFLICT` with `records` when another mail service's MX records are in the way ([Confirming MX records and the catch-all](#confirming-mx-records-and-the-catch-all)), and `409 CATCH_ALL_CONFLICT` when its catch-all sends mail elsewhere |
 | `GET /api/v1/domains/[id]` | Get a connected domain |
-| `DELETE /api/v1/domains/[id]` | Remove a domain and clean up its Cloudflare resources |
+| `DELETE /api/v1/domains/[id]` | Remove a domain and clean up its Cloudflare resources; 409 while the database is being restored |
 | `GET /api/v1/domains/[id]/dns` | View its routing, sending and authentication DNS status |
 | `POST /api/v1/domains/[id]/dns/setup` | Create a missing record (`{ record: "mx" \| "spf" \| "dkim" \| "dmarc" }`) |
 
 `GET /api/v1/domains` returns `{ domains, dns }`, where `dns[id].auth` reports `ok` / `missing` / `unknown` for MX, SPF, DKIM and DMARC. `GET /api/v1/domains/[id]/dns` returns the full audit, including the names queried and the values found. The `setup` route provisions MX/SPF through Email Routing, DKIM through the sending subdomain, and a `v=DMARC1; p=none` TXT for DMARC; on a self-hosted install where DNS is managed manually it returns an error, since Kite cannot write the zone.
+
+### Domains on the Cloudflare account
+
+`GET /api/domains/available` lists the zones `CF_TOKEN` can read, for the session of an admin who can manage domains (401 or 403 otherwise). It answers `{ available: true, zones, truncated }`, never cached, where each zone is `{ id, name, state, subdomains }`:
+
+| `state` | Meaning |
+| --- | --- |
+| `available` | It can be added. `subdomains` names those of its subdomains that are in Kite already |
+| `added` | The domain itself is in Kite |
+| `pending` | The zone is not active in Cloudflare (yet) |
+| `unavailable` | It belongs with a domain of another Kite account; nothing more is said about it |
+
+Up to 2,000 zones are read, and `truncated` is true when there may be more. Without Cloudflare credentials the answer is `{ available: false }` and Cloudflare is not asked. It answers 429 `RATE_LIMITED` after too many lookups in a minute, 502 `ZONES_FORBIDDEN` when Cloudflare refuses the token and 502 `ZONES_FAILED` when Cloudflare fails or takes longer than 20 seconds.
+
+### Confirming MX records and the catch-all
+
+A domain that is to receive through Cloudflare can have only Cloudflare's MX records. When it has others, adding it answers 409 before anything is changed, with `records`: each as `{ content, priority }`, exactly as Cloudflare gives it. To replace them, send the same request again with those records as `confirmedMxRecords`. Kite deletes them only when they are still exactly the ones that are there; otherwise it answers 409 again with the current ones. When a later step fails it removes the MX records it added, or names them when Cloudflare refuses that, puts these back, and names any it could not put back.
+
+Cloudflare Email Routing may already be on for the domain with a catch-all that sends mail elsewhere. A domain has only one catch-all and Kite needs it, so the add answers `409 CATCH_ALL_CONFLICT` before anything is changed, with:
+
+| Field | Meaning |
+| --- | --- |
+| `zone` | The domain whose catch-all it is |
+| `catchAll` | What it does now: a list of `{ type, value }`, such as `{ "type": "forward", "value": ["orders@example.net"] }` or a `worker` with its name |
+| `rules` | Up to 20 addresses on the domain with a rule of their own that does not go to Kite, each as `{ address, actions }`. They stay as they are: Kite does not get that mail and makes no second rule for such an address |
+| `moreRules` | How many more such rules there are |
+
+To replace it, send the same request again with `catchAll` as `confirmedCatchAll`, beside `confirmedMxRecords` when that was asked too. It counts only while the catch-all still does exactly that; otherwise the answer is 409 again with what it does now. When a later step fails Kite puts it back, or names what it was; when Email Routing was off before and cannot be turned off again, the error says that too. Nothing is asked about a catch-all that is off, drops the mail or already goes to the Worker `kite`, nor while Email Routing is off. A Worker with a name of an earlier release, such as `mailflare`, does get the question: on a domain that is new here it can be another install that is still running. One that cannot be read stops the add. Adding a subdomain never changes the catch-all of the main domain: Cloudflare has none for a subdomain, where each mailbox gets a rule for its own address.
+
+`POST /api/domains` accepts nothing but those two lists, and so does the first registration. `POST /api/v1/domains` also takes `replaceMxRecords: true`, which replaces the MX records and the catch-all whatever they are; a `confirmedMxRecords` or `confirmedCatchAll` beside it wins for its own part. `changes.previousCatchAll` in its answer is the rule that was replaced.
+
+On a new subdomain the mailboxes that use all domains need a rule for each address. The domain is added even when Cloudflare refuses one; `unroutedAddresses` in the answer then names the addresses that get no mail yet (normally empty). Saving such a mailbox in **Admin → Mailboxes**, with **Use all domains** on, tries again and says when it fails.
+
+Every add that receives through Cloudflare also answers `rulesElsewhere`: `{ rules, moreRules }` as above, the enabled rules for addresses on the added domain that send their mail elsewhere, those for your all-domains mailboxes first. It is `null` when Cloudflare did not give the rules. Kite leaves such an address to its rule. Adding a domain while Email Routing is off turns it on, and its old rules with it; `POST /api/domains/check` names them beforehand as `domain.wakingRules`, and so does `POST /api/setup/domain/mx` as `wakingRules`, both left out when there are none or Cloudflare does not tell.
+
+Setting up Cloudflare receiving again and saving a mailbox with **Use all domains** on make no second rule for such an address either, and name it in `keptAddresses`. Remove the rule in Cloudflare and save the mailbox again to let Kite have the mail. Making a new mailbox or alias for exactly that address does add Kite's rule beside the old one; remove the old one then, since Cloudflare runs only one of the two.
 
 ### Inbound provider endpoints
 
@@ -139,7 +176,7 @@ Admin API keys cannot read or send mail. Enable **Allow MCP access** when creati
 | `accounts` | `GET /api/v1/accounts/[id]` | Get a managed account |
 | `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes` | List managed mailboxes |
-| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId? }`) |
+| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId?, useAllDomains? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes/[id]` | Get a managed mailbox |
 | `mailboxes` | `PATCH /api/v1/mailboxes/[id]` | Update mailbox settings |
 | `mailboxes` | `DELETE /api/v1/mailboxes/[id]` | Delete a mailbox and its routing rule |
@@ -172,6 +209,30 @@ Pass the same object as `data` to `manage_accounts` with `action: "create"`.
 be active and owned by the admin creating the account. Duplicate addresses and conflicts
 with existing mailboxes or aliases are rejected, including equivalent dot/plus variants.
 An alias shares its mailbox's delivery, message storage, and sending permissions.
+
+### Choose the domains of a new mailbox
+
+In **Admin > Mailboxes > New mailbox**, a mailbox gets its own address only. Enable **Use all domains** to also
+receive and send with the same part before the @ on every active domain of the admin, including domains added later; it
+can be changed afterwards on the mailbox page. A mailbox added on an account's page, or made while connecting an
+account, also gets its own address only. The first mailbox made during setup uses all domains.
+
+`POST /api/v1/mailboxes` and the MCP tool `manage_mailboxes` use all domains when `useAllDomains` is left out; pass
+`false` for the one address.
+
+Using all domains needs Cloudflare access to each of them. When one refuses:
+
+- Creating the mailbox fails, and so does turning **Use all domains** on for an existing one. The setting stays as it
+  was. Kite removes the routing rules that attempt added and puts back the ones it changed, also when Cloudflare's answer
+  got lost or the database could not be updated. It keeps a rule whose address a mailbox, an alias or the assistant uses
+  by then.
+- The error names an address that failed. If Kite cannot tell whether everything was undone, it says so: check the
+  mailbox, and Email Routing in Cloudflare. Someone who is not an admin and changes a mailbox sees a general message.
+- Saving a mailbox that already uses all domains only repairs: rules Kite could put back stay, and the error names an
+  address that could not be repaired. Save again once that domain works.
+
+Setting up Cloudflare receiving again on a domain puts back the rules for the mailboxes on it, the mailboxes that use all
+domains and the aliases on it, also those of a mailbox on another domain.
 
 ### Plus-addressing
 
@@ -241,11 +302,91 @@ Each user can also choose **Settings > Inbox > Trash and Spam clean-up** to dele
 
 Messages composed in Kite are sent as HTML with a plain-text alternative derived from it. Quoted or forwarded content is wrapped in `<div class="kite-quote" data-kite-quote="1">` so the reader can fold it; messages saved before the rename to Kite carry `data-mailflare-quote` and fold the same way. `POST /api/drafts` accepts `forwardOfMessageId`, which copies that message's attachments onto the new draft; `DELETE /api/drafts/{id}/attachments/{attachmentId}` removes one, and `POST /api/send` with `draftId` sends the draft's stored files along with any uploaded in the request.
 
+**A send that fails.** When `POST /api/send` answers an error after it began to send, `notSent` says what is known: `true` means that the message has certainly not gone out (Kite failed before it called the provider, or the provider answered that it did not take the message), `false` that it may have. A 4xx answer without the field is a refusal as well. After an answer that never came, one that cannot be read, a 408 or a 5xx without `notSent: true`, look in Sent before sending again; the composer says so.
+
+**Two versions of a draft.** `GET /api/drafts/{id}` answers the draft with a `version`, a hash of its words (sender address, recipients, subject and text), and so do a new draft (`POST`) and a save (`PATCH`), in `draft.version`. A save may name in `expected` (up to a few dozen strings) the versions it was made on; when the draft holds another one by then, nothing is written and the answer is 409 `DRAFT_CHANGED` with the `version` it does hold. A save that would write what is there already is never refused, so a repeated request is safe. `DELETE /api/drafts/{id}?expected=...` (repeatable) keeps a draft that holds another version in the same way; the composer uses it for the draft of a message it has just sent. Without `expected` both work as they always did, over whatever is there: other clients, the assistant and JMAP send none. The composer names the version it opened and every save of its own that was not answered, so one person writing in one tab is never refused, also on a slow line.
+
 The dashboard composer accepts up to 10 attachments. An administrator sets the outgoing per-file and combined limit from 1 to 25 MB on **General** (`/general`); the default is 25 MB. Attachment metadata is stored in D1 and file content is stored in R2. Normal message downloads require access to the mailbox containing the message.
 **Download all.** A message with two or more attachments shows **Download all** next to its attachments in the reader: one ZIP of every attachment, named after the subject (ported from upstream Mailflare #269). `GET /api/messages/{id}/attachments/zip` (session auth, the same mailbox access as a single attachment; another user's draft answers 404) streams it: each file is read from storage only when the archive reaches it and stored uncompressed, so the Worker never holds more than one chunk in memory, on Cloudflare and on Node. Before it streams, the route checks every file: one missing from storage answers 404 `ATTACHMENT_MISSING` with `missing: [{ id, filename }]` instead of an archive that silently leaves it out, and a flagged one answers 409 `ATTACHMENT_RISK` until the request adds `acknowledge=1`, as for a single download ([Risky attachments](spam-protection.md#risky-attachments)). The response carries the archive's exact `Content-Length`, computed from the stored sizes, and every file must deliver exactly its stored size: one that goes missing after the check, or comes back shorter or longer (a raw message cut short, an object replaced), aborts the download instead of producing a valid-looking archive with a truncated file. Entries are stored uncompressed with their CRC in a data descriptor, which every reader that uses the archive's directory accepts (Windows, macOS, 7-Zip, Info-ZIP); pure streaming readers such as Java's `ZipInputStream` refuse it. Times are in UTC with an extended timestamp, so unzip tools show them in your own time zone. An archive past what a plain ZIP can address (4 GiB or 65,535 files) answers 413 `TOO_LARGE`. `?check=1` runs the same checks and answers `{ count }` instead of the archive. The button checks first, confirms flagged files, then downloads with `acknowledge=1` in a hidden frame: the archive becomes a download, and a refusal in between (an expired session, a file gone meanwhile) shows as a message instead of being saved as a file. File names in the 404 and 409 answers are the names inside the archive, without control or right-to-left characters. Names inside the archive keep no folders (slashes become `_`), lose control and right-to-left characters and the characters Windows cannot extract (device names such as `CON .txt` or `COM¹` get a leading `_`), and a repeated name gets ` (2)`, ` (3)`, … before its extension, comparing without case.
 
 The limits below apply to domains that send through Cloudflare. Resend and Amazon SES take attachments directly, within the same administrator limit. Cloudflare Email Sending limits the entire encoded message, including attachments, to 5 MiB for general recipients, or 25 MiB for verified destination addresses. To stay under the general limit, files over 3 MB and smaller files that would exceed the message budget are sent as R2 download links. The recipient can download them for 30 days; anyone with the link can access the file during that time, always as `application/octet-stream`. A link stops working early while its message is in Trash, Spam or the Screener, or while its mailbox, the message's owner or the mailbox's owner is disabled. The outgoing cap still applies to those files. Cloudflare also limits recipient count to 50, subject length to 998 characters, and headers to 16 KB.
 Incoming mail that exceeds the attachment count or 25 MB decoded attachment limit is rejected during delivery, so the sender's mail provider can report a delivery failure. Cloudflare Email Routing also limits the entire raw message to 25 MiB, including MIME encoding, and may reject it before Kite runs.
+
+### Files that are no longer stored
+
+A mail never leaves without one of its files. When the content of a file on a draft or a waiting message can no longer
+be read, the send stops, the error names every such file, and nothing goes to the provider:
+
+- `POST /api/send` answers 409 with `code` `ATTACHMENT_MISSING` and the attachment ids in `missing`; the draft stays.
+  Remove the file or attach it again. The composer lists every file it names, a picture in the text too, so it can be
+  removed there.
+- `EmailSubmission/set` over JMAP answers `forbidden` with the same words in `description`; the draft stays.
+- A message that waited (scheduled, in its undo window, sent early with **Send now**, or retried for a connected
+  account) becomes `failed`, with the `message.failed` webhook, and can be moved back to Drafts.
+- A draft of the assistant cannot be reviewed or confirmed until the file is back or removed; its approval stays open
+  and the review page names the file.
+
+A forward made in the web app goes on without such a file, because its writer can still act on it: `POST /api/drafts`
+lists the names in `draft.missingAttachments` and the composer says so. The draft and the files it does carry are stored
+together: a forward that fails leaves no draft.
+
+Storage that is only out of reach is not a lost file: an object storage server that does not answer or whose name does
+not resolve, a store Kite may not contact, or a storage configuration that cannot be read. A file that is in none of the
+stores Kite can still use is then not known to be gone. `POST /api/send` and a forward answer an error (503 when the
+store itself is skipped) and change nothing. A waiting message stays `queued` and goes out by
+itself once the storage is back: after four quick tries Kite tries again every five minutes, and less often the longer
+it lasts, up to once an hour. Its author can still take it back to Drafts meanwhile. After 24 hours it becomes `failed`
+with a text that says so and the `message.failed` webhook, and is not sent later: its author moves it to Drafts and sends it
+again. A store the administrator removed counts as gone, so its files are lost.
+
+### Files that are out of reach
+
+While the file storage cannot be reached, every route that hands out a stored file (an attachment, **Download all**, the
+original source, a shared file, Drive and its public links, `/jmap/download`) answers 503 with "The file storage cannot
+be reached right now. Try again in a moment.", `Retry-After` in seconds and `Cache-Control: no-store`. A 404 means that
+the file is really gone, and a 500 with "The file storage does not hand over this file" and `Cache-Control: no-store`
+that the storage answers but did not hand over this file. That can last (archived by a bucket rule, a disabled encryption
+key, a damaged file) or pass (a storage that is half away), so ask again later, not in a loop. The 503 of a JSON route carries the code
+`STORAGE_OUT_OF_REACH`.
+
+Adding a file to a draft (`POST /api/drafts/{id}/attachments`) answers the same 503 when the storage does not take it. A
+storage that hangs is given up after 10 seconds plus the time the file needs at 100 KB a second, counted anew for as long
+as the file moves, so a large file on a slow connection is not cut off. What such a storage still stores later is deleted.
+
+While the HTML of a formatted mail is out of reach, a client is told to come back rather than given its plain text,
+because it may keep what it gets:
+
+- **`GET /api/v1/messages`** answers 503 `BODY_UNAVAILABLE` with `Retry-After` while the storage of a mail on the page
+  cannot be reached.
+- **JMAP `Email/get`** answers the method error `serverUnavailable`
+  ([RFC 8620, section 3.6.2](https://www.rfc-editor.org/rfc/rfc8620#section-3.6.2)), for that call only, when it asks for
+  `bodyStructure`, `bodyValues`, `textBody` or `htmlBody` (or for no properties by name) of such a mail. Ask again with a
+  growing delay. Everything else, `size` included, is answered as always. It ends when the outage ends.
+- **JMAP `EmailSubmission/set`** answers `serverUnavailable` for that submission in `notCreated`, and nothing is sent.
+- **`GET /api/drafts/{id}`** (the web composer) answers 503 `BODY_UNAVAILABLE` with `Retry-After`, also for one body that
+  the storage refuses but may still come, because a save of the opened text would replace the HTML. The list,
+  `GET /api/drafts`, never reads HTML from the storage: such a draft has `htmlBody` null there.
+- **JMAP `Email/set`** that sends a body property along with a change answers `serverFail` for that mail, because Kite
+  cannot see whether it is the same body.
+
+A storage that answers can still refuse the HTML of one mail (a disabled encryption key, a damaged file), for a moment or
+for good. That never holds up another mail or a later call: the mail comes with its plain text.
+
+- **`GET /api/v1/messages`** sets `"bodyUnavailable": true` on it: ask for it again later.
+- **JMAP `Email/get`** always answers every id in `list` or `notFound`, and an email that exists never in `notFound`.
+  JMAP has no way to say that a body is a stand-in, so a mail app that keeps its copy can keep the text, also of a mail
+  it read while the storage was only half away. With `urn:kite:app` an app can ask for
+  [`kite:bodyUnavailable`](#kites-own-properties-urnkiteapp).
+
+HTML that is gone for good, or archived by the storage, is answered as text, as before.
+
+Deleting Drive items forever answers 503 `FILES_NOT_DELETED` when the storage did not delete all of their
+files; the files it did delete are gone from Drive too, and the same request with `leaveFiles` (`true` in the body of `POST /api/drive/items/bulk`, `?leaveFiles=1` on
+`DELETE /api/drive/items/<id>`) removes the rest from Drive all the same. The bulk delete passes over ids that are gone or
+that the caller may not delete, and answers 404 only when none is left. The primary admin finds what stayed in the
+storage with `GET /api/audit-logs?action=drive.files_left_in_storage`. `GET /api/export/messages` answers 503 `BODY_UNAVAILABLE` with the number of messages it still
+had to read in `unread`; on a finished export the header `X-Kite-Text-Only` counts the messages whose HTML is gone from
+storage and `X-Kite-Unreadable` those whose HTML the storage did not hand over; both are in the file as text.
 
 ### Bounced addresses
 
@@ -302,7 +443,45 @@ A request's `using` may name optional IETF extensions Kite does not implement, s
 
 `Email/get` and `Thread/get` take up to 200 ids per call (the Session's `maxObjectsInGet`), whatever the number of mailboxes the key can read; a repeated id is answered once. A method that fails on the server answers `serverFail` with a generic description, and the detail stays in the server log.
 
-`Email/import` takes a `message/rfc822` blob that was uploaded first and stores it as a draft, which is how clients that compose MIME themselves send: upload, import, then `EmailSubmission/set`. Each entry takes `blobId`, `mailboxIds`, and optionally `keywords` and `receivedAt`. **The target must be exactly one Drafts mailbox** — importing into Inbox or a folder is rejected with `invalidProperties` on `mailboxIds`, because delivered mail belongs to the inbound pipeline that does threading and spam scoring. `$seen` and `$flagged` are stored, `$draft` is implied, and other keywords are ignored. `receivedAt` sets the message date, falling back to the `Date` header and then to now. The uploaded bytes are kept verbatim, so downloading the new message's `blobId` returns exactly what was uploaded rather than a reconstruction, and the `Message-ID` header is stored so the client can find its own draft again. Per-message failures come back in `notCreated` as `blobNotFound`, `invalidEmail`, `invalidProperties`, `forbidden` (the `From` address is not one the key may send from) or `tooLarge` (over `maxSizeUpload`, or a body over the decoded body limit of 2 MiB of text or 4 MiB of HTML, which a draft cannot hold whole and would be sent cut; see [Inbound mail limits](operations.md#inbound-mail-limits)).
+`Email/set` create takes the body either as `textBody`, `htmlBody` and `attachments` or as `bodyStructure` (RFC 8621 section 4.6), never both. A draft holds one plain text, one HTML and up to 10 files, so a create whose body or files it could not keep as sent is refused and nothing is saved:
+
+- **`textBody` and `htmlBody`** are each left out, empty, or one part whose `partId` names a string in `bodyValues`; anything else (an unknown `partId`, a `blobId`, two parts) answers `invalidProperties` naming that property. `attachments` is a list of files, each given by a `blobId`; an entry that is not (a `partId`, no `blobId`) answers `invalidProperties` on `attachments`.
+- **`bodyStructure`** takes `text/plain` or `text/html` alone; `multipart/alternative` with the plain text first, then the HTML or a `multipart/related` of the HTML and its inline images; `multipart/related` with the HTML (or such an alternative) first, then its files; and `multipart/mixed` with one of these first, then files. Text parts are given by `partId` and files by a `blobId`. A file with a `cid` that the HTML shows (an image, a media element, a `background` or a CSS `url()`, not a link) is stored inline, so its Content-ID is sent; otherwise a file is inline when it says so, or sits in a `multipart/related` and says nothing, and a file without a `cid` is always an attachment. Any other layout, such as two text parts in a row or a deeper nesting, answers `invalidProperties` on `bodyStructure` with a description.
+
+The rest holds for both forms:
+
+- **Files** may name any blob the account can download: an upload, an attachment of an existing message (which is how a client forwards one without downloading it), or a whole message by its own `blobId`, attached as `message/rfc822`. Without a `name` or `type` of its own a file keeps the blob's; `cid` and `disposition` are only ever the client's. A blob that does not exist and one the account may not read (another user's, a mailbox the key does not cover, mail held in the Screener, another user's draft) get the same answer: `blobNotFound`, with every such id in `notFound`. So does an attachment whose content is no longer in storage. A forwarded attachment stays readable when the original is deleted, and the other way round. A whole message can be attached only when Kite keeps its exact bytes, as it does for received and imported mail; for others, such as mail sent from Kite, a download is rebuilt without its files, so the create answers `invalidProperties`.
+- **Limits**: more than 10 files, a file or all files together over 25 MB, or a body over 2 MiB of text or 4 MiB of HTML (the limits of `Email/import`) answer `tooLarge`, before any file is read. On Cloudflare one draft is also one D1 row of at most 2 MB, all its text, HTML and address lists together (see [Inbound mail limits](operations.md#inbound-mail-limits)), so a longer body answers `tooLarge` there as well.
+- **A file's own words** are cleaned, not refused, so the part `Email/get` gives for a received file can be sent back: control characters are taken out of its `name` and `cid`, and a `type` that is not a well-formed media type becomes `application/octet-stream`.
+- **Text in `bodyValues` while the draft would be empty**, because no body part is named or every named one is empty, answers `invalidProperties` on `bodyValues`. An empty draft, and `bodyValues` with only empty strings, are saved.
+
+- **Addresses and subject.** `subject` that is not a string, `from`, `to`, `cc` or `bcc` that is not a list of addresses (each with a string `email`), and more than one address in `from` answer `invalidProperties` naming the property. Kite keeps no Reply-To: `replyTo` may be left out, null, empty or the From address, and any other address answers `invalidProperties` on `replyTo`.
+- **`header:` forms of the fields Kite keeps** are read as the property itself, with the same checks (RFC 8621 section 4.6):
+  - `header:In-Reply-To`, `header:References` and `header:Message-ID`, raw, `asText` or `asMessageIds`: the ids between `<` and `>`, in order. A value without any is as if it was not given.
+  - `header:Subject`, raw or `asText`: unfolded and trimmed, and in the raw form encoded words (RFC 2047) are decoded. Encoded words Kite cannot decode stay as sent.
+  - `header:From`, `To`, `Cc`, `Bcc` and `Reply-To` as `asAddresses`.
+
+  What would lose something answers `invalidProperties` naming the properties: another form of these fields (`header:To`, `header:Cc:asGroupedAddresses`, anything with `:all`), and a field given twice with different values. An empty value counts as not given, and `null` is accepted everywhere. Forms of Message-ID that Kite cannot read are left out instead: the message gets an id of its own.
+- **`keywords`**: `$flagged` is kept, and a draft is always `$seen` and `$draft`.
+
+A draft appears together with all its files: until the last one is stored it cannot be read, listed or sent. A create that is refused, or that fails on the server, leaves nothing behind, is answered in `notCreated` and does not stop the others in the call. When a draft is stored but cannot be read back, `created` holds its `id` alone; the client reads the rest with `Email/get`.
+
+Accepted, but not kept: every other `header:` property (`X-Mailer`, `User-Agent`, `Date`), `headers`, `sender`, `sentAt`, `receivedAt`, the display name in `from` (Kite sends with the mailbox's own), other keywords, a second `inReplyTo`, an `inReplyTo` or `references` that is not a list of strings, and any property Kite does not know. An invalid `messageId` is ignored too, except from an [app token](app-sign-in.md), which gets `invalidProperties`.
+
+A draft does not keep a part's `location` (Content-Location), `language` or own `headers`, the parameters of a text part's `type` (such as a charset), or, next to a body part that holds text, values in `bodyValues` that no part names.
+
+`Email/set` update changes `keywords`, `mailboxIds` and, with [`urn:kite:app`](#kites-own-properties-urnkiteapp), `kite:snoozedUntil`, whole or by patch paths such as `keywords/$seen`. An email's other properties never change once it exists (RFC 8621 section 4.1): a patch that names one with another value (a new `subject` or body, a path into one, an unknown property) answers `invalidProperties` listing them, and nothing of that patch is written. A client saves a new version of a draft by creating it and destroying the old one. It may do both in one call: when any create in the call is refused, Kite destroys no draft in that call and answers each in `notDestroyed` with `forbidden`, so the old version is not lost. Other mail named in `destroy` is destroyed as usual. A property sent back with the value `Email/get` answers is accepted, by a path too, so a client may send the whole email; `bodyValues` may hold fewer entries than there are, and leave out `isTruncated` and `isEncodingProblem`, but not hold cut ones. `keywords` or `mailboxIds` that is not an object answers `invalidProperties`, except `keywords: null`, which removes all of them, and one given whole and by a path at once answers `invalidPatch`. Keywords other than `$seen` and `$flagged` are accepted and not kept.
+
+`Email/import` takes a `message/rfc822` blob that was uploaded first and stores it as a draft, which is how clients that compose MIME themselves send: upload, import, then `EmailSubmission/set`. Each entry takes `blobId`, `mailboxIds`, and optionally `keywords` and `receivedAt`. **The target must be exactly one Drafts mailbox** — importing into Inbox or a folder is rejected with `invalidProperties` on `mailboxIds`, because delivered mail belongs to the inbound pipeline that does threading and spam scoring. `$seen` and `$flagged` are stored, `$draft` is implied, and other keywords are ignored. `receivedAt` sets the message date, falling back to the `Date` header and then to now. The uploaded bytes are kept verbatim, so downloading the new message's `blobId` returns exactly what was uploaded rather than a reconstruction, and the `Message-ID` header is stored so the client can find its own draft again. Per-message failures come back in `notCreated` as `blobNotFound`, `invalidEmail`, `invalidProperties`, `forbidden` (the `From` address is not one the key may send from) or `tooLarge` (over `maxSizeUpload`, or a body over the decoded body limit of 2 MiB of text or 4 MiB of HTML, which a draft cannot hold whole and would be sent cut; see [Inbound mail limits](operations.md#inbound-mail-limits)). Anything that fails on the server answers `serverFail` with a generic description. As with `Email/set`, a message is imported with all its files or not at all, and one that is stored but cannot be read back is answered with its `id` alone.
+
+`EmailSubmission/set` sends a draft only whole: when the content of one of its files can no longer be read, it answers `forbidden` with a `description` that names the file, nothing is sent and the draft stays ([Files that are no longer stored](#files-that-are-no-longer-stored)).
+
+The same goes for its HTML, which for a large imported draft is a file in the storage. Each submission is answered on its own in `notCreated`, so the others of the call still go out:
+
+- `serverUnavailable`: the storage does not hand over the HTML or a file now (it waits 20 seconds for the HTML). Nothing was sent and the draft stays; submit the same draft again in a moment.
+- `forbidden`, with the reason in `description`: the HTML is gone for good or archived (open the draft in Kite to see its text), the draft or its files were changed while it was being read, or the draft is being sent already or was sent. Two submissions of one draft at the same time send it once.
+- `tooLarge`: the message does not fit in the database. `maxSize` is the limit in octets: 2,000,000 for its text, HTML and headers together, without its files.
+- `serverFail`: the draft could not be read from the database. Nothing was sent.
 
 `Email/query` supports the `header` filter: `["Message-ID", "<id@example.com>"]` matches messages with that value, and `["Message-ID"]` matches any message that has the header. `Message-ID`, `In-Reply-To` and `References` are answered from stored columns; Message-IDs compare with or without angle brackets, and header names are case-insensitive. Any other header name returns an `unsupportedFilter` error rather than silently matching everything.
 
@@ -310,17 +489,18 @@ A request's `using` may name optional IETF extensions Kite does not implement, s
 
 ### Kite's own properties (urn:kite:app)
 
-An app token's session offers Kite's one JMAP capability, `urn:kite:app` ([Signing in to Kite from an app](app-sign-in.md#for-app-developers)). Besides `modules`, it lists what Kite adds to mail under `mail`: `emailProperties`, `mailboxProperties` and `emailQueryFilters`. A request that names `urn:kite:app` in `using` gets them; one that does not gets plain JMAP: the properties are left out of `Email/get` and `Mailbox/get` even when asked for, `Email/set` ignores them, and a `kite:` filter answers `unsupportedFilter`. A credential whose session does not offer the capability (API keys, app passwords) must leave it out of `using`: a request naming it answers `unknownCapability` (RFC 8620 §3.6.1), as for any capability the session does not list. The properties are returned only when named in `properties`, never in the default list.
+An app token's session offers Kite's one JMAP capability, `urn:kite:app` ([Signing in to Kite from an app](app-sign-in.md#for-app-developers)). Besides `modules`, it lists what Kite adds to mail under `mail`: `emailProperties`, `mailboxProperties` and `emailQueryFilters`. A request that names `urn:kite:app` in `using` gets them; one that does not gets plain JMAP: the properties are left out of `Email/get` and `Mailbox/get` even when asked for, an `Email/set` update that names one answers `invalidProperties`, as for any property it cannot write, and a `kite:` filter answers `unsupportedFilter`. A credential whose session does not offer the capability (API keys, app passwords) must leave it out of `using`: a request naming it answers `unknownCapability` (RFC 8620 §3.6.1), as for any capability the session does not list. The properties are returned only when named in `properties`, never in the default list.
 
 - **`kite:authWarning`** (Email): the sender warning the web reader shows, from the authentication results stored at delivery and the check that the display name reuses a trusted contact's at a different address. `null`, or `{ concerns, spoofedContact }`, where `concerns` lists `dmarc_failed`, `display_name_spoof`, `spf_failed`, `dkim_failed`, `dkim_unaligned` and `reply_to_mismatch`, most serious first. `spoofedContact` is the contact's address for a reader with full access to the mailbox, `true` for anyone else, `null` without a match. Sent mail and drafts always answer `null`. The display-name check reads the mailbox owner's contacts when the email is read, so a contact added or renamed later changes the answer without a change in `Email/changes`, as it does in the web.
 - **`kite:attachmentRisk`** (Email): `null`, or `{ level, attachments }` for the attachments the web shows a warning for before opening them: `level` is the most serious of `warning` and `danger`, and each entry has the attachment's `blobId`, its `level`, `reasons` (sentences in English) and `archive` (a ZIP whose contents the web checks when it is opened). Blob downloads are never held back, so an app warns first itself.
 - **`kite:snoozedUntil`** (Email): when a snoozed email comes back to the Inbox, or `null`. `Email/set` sets it with the same rights as a move (`mail:organize` for an app token and full access to the mailbox): a future UTCDate snoozes received mail (in the Inbox or one of the mailbox's folders, as the web does), `null` wakes any received mail. A snooze is judged where the same patch leaves the email, so a move to Archive with a snooze is refused whole. Anything else answers `invalidProperties` with `["kite:snoozedUntil"]`: a value that is not a UTCDate or names a day or time that does not exist (February 30), a time not in the future, sent mail, or mail in Archive, Spam or Trash.
 - **`kite:noteCount`** (Email): how many [internal notes](conversation-notes.md) the email's conversation has (0 before the database has the notes update).
+- **`kite:bodyUnavailable`** (Email): `true` when the email shows its plain text because Kite's storage did not hand over its HTML now ([Files that are out of reach](#files-that-are-out-of-reach)); ask for the body again later, a limited number of times, since it can last. `false` for every other email, also one whose HTML is gone for good. Asking for it reads the bodies. It is about this answer, so `Email/changes` never reports it.
 - **`kite:color`** (Mailbox): the colour of a Kite mailbox (the top-level Mailbox), as the account's own label colours or the automatic colour choose it, and of a folder when one was picked for it (`null` otherwise and for the system mailboxes), as `#rrggbb`.
 - **`kite:unreadEmails`** and **`kite:totalEmails`** (Mailbox): the numbers the web shows for the mailbox, counted exactly as its folder list and the app badge count them. They differ from `unreadEmails` and `totalEmails` where the web's folders differ from JMAP's mailboxes: snoozed mail is counted in no system mailbox until it comes back (JMAP keeps it in the Inbox, where `Email/query` finds it), and archived mail filed in a folder counts toward Archive as well as the folder. A Kite mailbox (the top-level Mailbox) counts all its mail but the Screener's, a folder all the mail filed in it. A snooze that runs out changes them without a change in `Mailbox/changes`, since nothing is written then; read them again when a `kite:snoozedUntil` you know passes, or now and then. Asking for them costs a count of every message the account can read (the RFC 8621 counts come from the same read), so read them when `Mailbox/changes` says they changed rather than on a timer.
 - **`kite:screening`** (`Email/query` filter): `true` matches mail the Screener holds, `false` everything else. Held mail is invisible to JMAP otherwise; with `urn:kite:app` a query that names this filter, `Email/get`, `Thread/get` and `Email/changes` include it. Its `mailboxIds` is the Kite mailbox itself (the top-level Mailbox, which no other email is in). `Email/set` may change its keywords, but not move, snooze or destroy it (`forbidden`): it leaves the Screener when its sender is approved or denied in Kite, and is then `updated` at its new place.
 
-A change to any of these is a change in `Email/changes` and `Mailbox/changes` like any other: a snooze or wake, new signals at delivery, an attachment, a note written, moved or removed in the conversation, a folder colour, and a label colour chosen in the web (reported to that user only). Clients without `urn:kite:app` see these as `updated` entries too (a snooze, the signals stored at delivery, a note in the conversation, the user's own colour choice), even though they do not read the property that changed; refetching the email or mailbox answers what they already had. States of requests with and without `urn:kite:app` are not interchangeable, because only the former report Screener mail: a state from one answers `cannotCalculateChanges` in the other. The session's `state`, every response's `sessionState` and the states `/jmap/eventsource` pushes are always the ones without the capability, so a client that does not name it converges as RFC 8620 expects. For a request that names it they differ from the `Email`, `Thread` and `Mailbox` states its methods answer even when the Screener holds nothing, so such a client keeps the state its getters and `/changes` calls answered, never `sessionState`, and calls `/changes` from it on a push. Mail the Screener holds moves no pushed state, so a push never announces it: an app that shows the Screener calls `/changes` from its own state on a schedule of its own as well (approval or denial does move the pushed state).
+A change to any of these but `kite:bodyUnavailable` is a change in `Email/changes` and `Mailbox/changes` like any other: a snooze or wake, new signals at delivery, an attachment, a note written, moved or removed in the conversation, a folder colour, and a label colour chosen in the web (reported to that user only). Clients without `urn:kite:app` see these as `updated` entries too (a snooze, the signals stored at delivery, a note in the conversation, the user's own colour choice), even though they do not read the property that changed; refetching the email or mailbox answers what they already had. States of requests with and without `urn:kite:app` are not interchangeable, because only the former report Screener mail: a state from one answers `cannotCalculateChanges` in the other. The session's `state`, every response's `sessionState` and the states `/jmap/eventsource` pushes are always the ones without the capability, so a client that does not name it converges as RFC 8620 expects. For a request that names it they differ from the `Email`, `Thread` and `Mailbox` states its methods answer even when the Screener holds nothing, so such a client keeps the state its getters and `/changes` calls answered, never `sessionState`, and calls `/changes` from it on a push. Mail the Screener holds moves no pushed state, so a push never announces it: an app that shows the Screener calls `/changes` from its own state on a schedule of its own as well (approval or denial does move the pushed state).
 
 ### Changes since a state
 
@@ -403,3 +583,5 @@ A note is `{ id, body, messageId, author: { id, name } | null, createdAt, update
 Kite uses a Durable Object WebSocket hub to notify connected users after an inbound message is stored. Mailbox owners, the domain administrator, and delegated users receive events for mailboxes they can access.
 
 The `REALTIME` binding and its migration are declared in `wrangler.jsonc`. When a WebSocket is temporarily unavailable, the app retries the connection and uses a slower refresh until it recovers.
+
+On a self-hosted server a message from a client may be at most 256 KB, in at most 64 frames; a longer one closes that connection, and the client connects again.

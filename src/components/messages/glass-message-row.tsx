@@ -70,21 +70,29 @@ function RowLink(props: GlassMessageRowProps) {
 			<GlassReadMark {...counts} />
 			<span className="sr-only">{readMarkLabel(counts.unread, counts.total)} </span>
 			<RowFrom {...props} />
-			<span className="glass-row-text">
-				<span dir="auto" className="glass-row-subject reading-font">
-					{row.rowMessage.subject ?? t("(no subject)")}
-				</span>{" "}
-				<span dir="auto" className="glass-row-preview reading-font">
-					<MessageRowPreview preview={row.preview} line={row.line} />
+			<span className="glass-row-line">
+				<span className="glass-row-text">
+					<span dir="auto" className="glass-row-subject reading-font">
+						{row.rowMessage.subject ?? t("(no subject)")}
+					</span>{" "}
+					<span dir="auto" className="glass-row-preview reading-font">
+						<MessageRowPreview preview={row.preview} line={row.line} />
+					</span>
 				</span>
+				{props.mailboxLabel}
 			</span>
 			<span className="glass-row-flags">
+				{row.starred && (
+					<>
+						<Star aria-hidden="true" className="glass-row-starred" />
+						<span className="sr-only">{t("Starred")}</span>
+					</>
+				)}
 				<SendStateBadge message={row.rowMessage} />
 				{labels !== "off" && <ViaAccountChip message={row.rowMessage} compact />}
 				<MessageRowBadges message={row.rowMessage} folder={config.folder} />
 				<AttachmentIndicator message={message} />
 			</span>
-			{props.mailboxLabel}
 			<time dateTime={message.createdAt} className="glass-row-when">
 				{formatMessageListTimestamp(message.createdAt)}
 			</time>
@@ -111,25 +119,15 @@ function RowCheck({ message, config, row, selected, onSelectedChange }: GlassMes
 	);
 }
 
-/** A button where the folder's rows can be starred (received mail in the Inbox), else only the mark of a star. */
-function RowStar({ row }: GlassMessageRowProps) {
+/** The star of a row without the hover buttons, which have it otherwise; a finger finds it in the ⋯ sheet first. */
+function RowStar({ row }: Pick<GlassMessageRowProps, "row">) {
 	const t = useT();
-	if (!row.starToggle)
-		return (
-			<span className="glass-row-star" data-static="">
-				{row.starred && (
-					<>
-						<Star aria-hidden="true" data-starred="" />
-						<span className="sr-only">{t("Starred")}</span>
-					</>
-				)}
-			</span>
-		);
 	return (
-		<Tooltip label={row.starred ? t("Starred") : t("Not starred")} className="glass-row-star-slot">
+		<Tooltip label={row.starred ? t("Unstar") : t("Star")} className="glass-row-star-slot">
 			<button
 				type="button"
 				className="glass-row-star"
+				data-row-star=""
 				onClick={row.toggleStar}
 				aria-label={t("Star")}
 				aria-pressed={row.starred}
@@ -140,7 +138,39 @@ function RowStar({ row }: GlassMessageRowProps) {
 	);
 }
 
-/** One message or conversation as a glass row: two lines, or one where the list is at least 44rem wide. */
+/** The star and the row's actions: the pill of buttons on hover and with the focus in the row, or the ⋯ sheet. */
+function RowTools({ message, mailboxLabel, row, pill }: GlassMessageRowProps & { pill: boolean }) {
+	const star = row.starToggle ? { starred: row.starred, icon: Star, onToggle: row.toggleStar } : undefined;
+	return (
+		<>
+			{pill && (
+				<MessageListRowActions
+					message={row.rowMessage}
+					onAction={row.runRowAction}
+					star={star}
+					compact
+					className="glass-row-pill"
+				/>
+			)}
+			{/* A coarse pointer never hovers: the ⋯ button and its sheet cover every action instead. */}
+			{row.hasRowActions && (
+				<RowActionsMenu
+					message={row.rowMessage}
+					party={row.party}
+					onAction={row.runRowAction}
+					// The row cuts a long name off; the sheet has all of it.
+					mailbox={mailboxLabel ? <GlassSheetMailboxTag mailboxId={message.mailboxId} /> : null}
+					star={star}
+					compact
+					className="glass-row-more"
+				/>
+			)}
+			{star && !pill && <RowStar row={row} />}
+		</>
+	);
+}
+
+/** One message or conversation as a glass row, on one to three lines by the list's width and the lines setting. */
 export function GlassMessageRow(props: GlassMessageRowProps) {
 	const { message, selected, active = false, density = "default", hoverActions = true, row, longPress } = props;
 	const pill = row.hasRowActions && hoverActions;
@@ -155,7 +185,7 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 			data-selected={selected ? "" : undefined}
 			data-checking={props.selecting || selected ? "" : undefined}
 			data-actions={row.hasRowActions ? "" : undefined}
-			data-pill={pill ? "" : undefined}
+			data-tools={pill || row.starToggle ? "" : undefined}
 			role={props.swipeable ? undefined : "listitem"}
 			className={clsx("glass-row glass-list-row group", row.draggable && "cursor-grab active:cursor-grabbing")}
 			draggable={row.draggable}
@@ -165,34 +195,13 @@ export function GlassMessageRow(props: GlassMessageRowProps) {
 			{...longPress.handlers}
 		>
 			<MessageNavigationProgress progress={row.navigation.progress} />
-			{/* In reading order, which Left and Right follow: checkbox, link, actions, star. */}
+			{/* In reading order, which Left and Right follow: checkbox, link, star and actions. */}
 			{!props.lane && <RowCheck {...props} />}
 			<div className="glass-row-main">
 				<RowLink {...props} />
 				<ScreenerRowControls message={row.rowMessage} compact />
 			</div>
-			{pill && (
-				<MessageListRowActions
-					message={row.rowMessage}
-					onAction={row.runRowAction}
-					compact
-					className="glass-row-pill"
-				/>
-			)}
-			{/* A coarse pointer never hovers: the ⋯ button and its sheet cover every action instead. */}
-			{row.hasRowActions && (
-				<RowActionsMenu
-					message={row.rowMessage}
-					party={row.party}
-					onAction={row.runRowAction}
-					// The row's tag can be a swatch alone; the sheet says the mailbox in words.
-					mailbox={props.mailboxLabel ? <GlassSheetMailboxTag mailboxId={message.mailboxId} /> : null}
-					star={row.starToggle ? { starred: row.starred, icon: Star, onToggle: row.toggleStar } : undefined}
-					compact
-					className="glass-row-more"
-				/>
-			)}
-			<RowStar {...props} />
+			<RowTools {...props} pill={pill} />
 		</div>
 	);
 }

@@ -10,14 +10,16 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
 import { newId } from "@/lib/ids";
 import { firstRunRegisterSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { addDomainForUser, addSkippedDomainForUser } from "@/lib/domains/service";
-import { rollbackDomainProvisioning } from "@/lib/domains/rollback";
+import { rollbackDomainProvisioning, withLostRouting } from "@/lib/domains/rollback";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
-import { ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import { ensureEmailRoutingRuleToWorker, RoutedElsewhereError } from "@/lib/cloudflare-api";
 import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import { enableScreenerForNewMailbox } from "@/lib/screener/settings";
 import { readJsonBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { verifyTurnstileToken } from "@/lib/auth/turnstile";
+import type { AddedDomainRouting } from "@/lib/domains/catch-all-types";
+import { readRulesElsewhere } from "@/lib/domains/rules-elsewhere";
 import { getDomainProvisioningError } from "@/lib/domains/errors";
 import { emitLifecycleEvent } from "@/lib/modules/lifecycle";
 import { createAuditLog } from "@/lib/mailboxes/audit";
@@ -92,18 +94,27 @@ export async function POST(request: Request) {
 	// domain row from ever being written, which is exactly when the orphaned zone
 	// config would go unnoticed.
 	let changes: DomainProvisioningChanges | null = null;
+	let routing: AddedDomainRouting;
 	try {
 		const added = firstRunParsed.data.skipDns
 			? await addSkippedDomainForUser(env, userId, domainName)
 			: await addDomainForUser(env, userId, domainName, {
 					enableRouting: true,
 					enableSending: firstRunParsed.data.enableSending ?? true,
-					replaceMxRecords: firstRunParsed.data.replaceMxRecords,
+					replaceMxRecords: firstRunParsed.data.confirmedMxRecords,
+					replaceCatchAll: firstRunParsed.data.confirmedCatchAll,
 				});
 		const domain = added.domain;
 		changes = added.changes;
-		await ensureEmailRoutingRuleToWorker(env, domain.zoneId, email);
-		changes.createdAddressRules.push(email);
+		routing = { unroutedAddresses: added.unroutedAddresses, rulesElsewhere: added.rulesElsewhere };
+		try {
+			await ensureEmailRoutingRuleToWorker(env, domain.zoneId, email, undefined, { newDomain: true });
+			changes.createdAddressRules.push(email);
+		} catch (error) {
+			// A rule of their own sends it elsewhere and stays, which the answer says: first, as it is the owner's address.
+			if (!(error instanceof RoutedElsewhereError)) throw error;
+			routing.rulesElsewhere = await readRulesElsewhere(env, domain.zoneId, domainName, [email]);
+		}
 		const mailboxId = newId("mbx");
 		await db.insert(mailboxes).values({
 			id: mailboxId,
@@ -113,22 +124,26 @@ export async function POST(request: Request) {
 			displayName: username,
 		});
 		await enableScreenerForNewMailbox(db, mailboxId);
-		await ensureMailboxDomainRouting(env, db, {
-			id: mailboxId,
-			domainId: domain.id,
-			localPart: username,
-			useAllDomains: true,
-		});
+		await ensureMailboxDomainRouting(
+			env,
+			db,
+			{ id: mailboxId, domainId: domain.id, localPart: username, useAllDomains: true },
+			undefined,
+			{ newDomain: domainName },
+		);
 	} catch (err) {
-		if (changes) await rollbackDomainProvisioning(env, changes);
+		const lost = changes ? await rollbackDomainProvisioning(env, changes) : null;
 		try {
 			// The domain row cascades with the user.
 			await db.delete(users).where(eq(users.id, userId));
 		} catch (cleanupError) {
 			console.warn("Failed to remove the partial user after registration failure", cleanupError);
 		}
-		const failure = getDomainProvisioningError(err, "Domain setup failed", 502);
-		return NextResponse.json({ error: failure.message, code: failure.code }, { status: failure.status });
+		const failure = getDomainProvisioningError(lost ? withLostRouting(err, lost) : err, "Domain setup failed", 502);
+		return NextResponse.json(
+			{ error: failure.message, code: failure.code, records: failure.records, ...failure.conflict },
+			{ status: failure.status },
+		);
 	}
 
 	await emitLifecycleEvent({ type: "user.created", userId });
@@ -142,6 +157,7 @@ export async function POST(request: Request) {
 		ok: true,
 		redirect: "/login?setup=1",
 		...(directUploads ? { directUploads } : {}),
+		...routing,
 	});
 	response.headers.set("Cache-Control", "no-store");
 	response.cookies.set(SESSION_COOKIE, "", {

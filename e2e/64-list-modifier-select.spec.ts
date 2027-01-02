@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 const FROM = `"Picker" <picker@outside.test>`;
 
@@ -145,6 +145,7 @@ test("Shift+Arrow extends the selection from the focused row", async ({ page }) 
 	const [, , c, d, e] = await deliverMany(["Key A", "Key B", "Key C", "Key D", "Key E"]);
 	await page.goto("/inbox");
 	await expect(subjectOf(page, e)).toBeVisible();
+	await waitForStartupScreen(page);
 
 	// Focus E directly: a pinned (starred) row above it would make `j` start somewhere else.
 	await rowFor(page, e).getByRole("link").first().focus();

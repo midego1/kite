@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getEnv } from "@/lib/cloudflare";
+import { EXPECTED_USER_HEADER } from "@/lib/auth/client-utils";
 import { deleteSession, getUserFromSession, SESSION_COOKIE } from "@/lib/auth/session";
 import {
 	ACCOUNTS_COOKIE,
@@ -19,6 +20,10 @@ export async function POST(request: Request) {
 	const token = bearerToken || jar.get(SESSION_COOKIE)?.value;
 	if (token) {
 		const user = await getUserFromSession(env, token);
+		// "Sign out" on a page of another account than the cookie's must not end this one.
+		const expected = bearerToken ? null : request.headers.get(EXPECTED_USER_HEADER);
+		if (user && expected && expected !== user.id)
+			return NextResponse.json({ error: "Another account is signed in now" }, { status: 409 });
 		if (user) await recordAuthActivity(env, { action: "auth.logout", userId: user.id, request });
 		await deleteSession(env, token);
 	}

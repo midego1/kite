@@ -13,6 +13,8 @@ import { assetRecoveryScript } from "@/components/asset-recovery-utils";
 import { bootTraceScript } from "@/components/boot-trace-utils";
 import { reloadReturnBootstrapScript } from "@/components/reload-return-utils";
 import { startRequestScript } from "@/lib/start/start-request-utils";
+import { LOCAL_COPY_BUILD } from "@/lib/local-copy/local-copy";
+import { localCopyScript } from "@/lib/local-copy/local-copy-utils";
 import { getHomeBranding } from "./home-server-utils";
 import "./globals.css";
 
@@ -115,6 +117,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: legacyStorageMigrationScript }} />
 				{/* Early, so a mail view's session, mailboxes and first list are on their way while the scripts load. */}
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: startRequestScript }} />
+				{/* Does nothing unless this browser's user chose to keep mail here: then the copy is read while the scripts load. */}
+				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: localCopyScript(LOCAL_COPY_BUILD) }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: interfaceDirectionBootstrapScript }} />
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />

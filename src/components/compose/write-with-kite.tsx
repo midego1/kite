@@ -9,6 +9,7 @@ import { MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
 import { useT } from "@/lib/i18n/use-t";
 import { useGlass } from "@/components/glass/use-glass-inbox";
 import { ComposeToolButton } from "./compose-tool-button";
+import { restorePictureReferences } from "./composer-picture-utils";
 
 // The panel, its requests and HTML handling load only when the button is used.
 const WriteWithKitePanel = lazy(() => import("./write-with-kite-panel"));
@@ -26,8 +27,10 @@ function editorSelection(editor: HTMLElement): WriteWithKiteSelection | null {
 	}
 	const text = range.toString();
 	if (!text.trim()) return null;
-	const holder = document.createElement("div");
-	holder.appendChild(range.cloneContents());
+	// A template loads nothing, and the pictures go back to being named by Content-ID.
+	const holder = document.createElement("template");
+	holder.content.appendChild(range.cloneContents());
+	restorePictureReferences(holder.content, null);
 	return { range, text, html: holder.innerHTML };
 }
 
@@ -46,11 +49,14 @@ export function WriteWithKite({
 	editorId,
 	mailboxId,
 	composer,
+	disabled,
 }: {
 	editorId: string;
 	/** The mailbox the composer sends from, which the sidebar's choice does not decide. */
 	mailboxId: string | undefined;
 	composer: WriteWithKiteComposer;
+	/** The draft is not loaded, so the fields take nothing. */
+	disabled: boolean;
 }) {
 	const t = useT();
 	const glass = useGlass();
@@ -59,7 +65,7 @@ export function WriteWithKite({
 	const [checked, setChecked] = useState<{ mailboxId: string; available: boolean } | null>(null);
 	const [openState, setOpen] = useState<{ mailboxId: string; selection: WriteWithKiteSelection | null } | null>(null);
 	// A panel belongs to the mailbox it was opened for: changing From closes it, and it does not come back with the answer.
-	const open = openState?.mailboxId === mailboxId ? openState : null;
+	const open = !disabled && openState?.mailboxId === mailboxId ? openState : null;
 	const available = !!mailboxId && checked?.mailboxId === mailboxId && checked.available;
 
 	// Checked again when the mailbox list changes, which is how "No AI for this mailbox" announces itself.
@@ -91,7 +97,7 @@ export function WriteWithKite({
 
 	useEffect(() => {
 		const editor = document.getElementById(editorId);
-		if (!available || !editor) return;
+		if (!available || disabled || !editor) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "j") return;
 			event.preventDefault();
@@ -99,7 +105,7 @@ export function WriteWithKite({
 		};
 		editor.addEventListener("keydown", onKeyDown);
 		return () => editor.removeEventListener("keydown", onKeyDown);
-	}, [available, editorId, mailboxId]);
+	}, [available, disabled, editorId, mailboxId]);
 
 	if (!available) return null;
 	return (
@@ -110,6 +116,7 @@ export function WriteWithKite({
 					data-compose-kite=""
 					label={t("Write with Kite")}
 					aria-expanded={!!open}
+					disabled={disabled}
 					onMouseDown={(event) => event.preventDefault()}
 					onClick={() => (open ? setOpen(null) : openPanel())}
 					classicClassName="text-blue-600 hover:bg-blue-50 hover:text-blue-700"

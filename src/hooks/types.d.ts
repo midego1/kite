@@ -1,5 +1,6 @@
 import type { SuggestionCount } from "@/lib/agent/auto-read/suggestion-types";
 import type { SendState } from "@/lib/messages/send-state-utils";
+import type { HtmlBodyMissing } from "@/lib/email/body-types";
 import type { MessageVia } from "@/lib/external-accounts/via-utils";
 
 export type MessageStatus = "received" | "sent" | "draft" | "queued" | "failed" | "archived" | "trash" | "spam";
@@ -28,6 +29,8 @@ export type Message = {
 	snippet: string | null;
 	textBody?: string | null;
 	htmlBody?: string | null;
+	/** `htmlBody` is null because it could not be read, not because the message has none. */
+	htmlBodyMissing?: HtmlBodyMissing;
 	status: MessageStatus | string;
 	read: boolean;
 	starred: boolean;
@@ -151,4 +154,17 @@ export type MessageCountsDelta = {
 	inboxUnreadDelta?: number;
 	/** The same change split by mailbox, for the per-mailbox Inbox counts. */
 	mailboxInboxUnreadDeltas?: Record<string, number>;
+	/** One message's change where the Inbox numbers above do not count it: Starred, a folder, Spam and the like. */
+	elsewhere?: MessageUnreadDelta;
+};
+
+export type MessageUnreadDelta = {
+	mailboxId: string;
+	/** The folders that count the message besides the Inbox. */
+	folders: MessageFolder[];
+	/** The user's own folder it is in. */
+	folderId: string | null;
+	/** Whether the Inbox numbers of the same delta already move the mailbox's unread. */
+	inInbox: boolean;
+	unreadDelta: number;
 };

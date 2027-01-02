@@ -19,8 +19,10 @@ const DATABASE_ALERT_PERCENT = 90;
 
 export const RULE_LABELS: Record<AlertRuleId, { name: string; path: string }> = {
 	backup_failed: { name: "Failed backups", path: "/backups" },
+	backup_incomplete: { name: "Incomplete backups (mail files could not be copied)", path: "/backups" },
 	outbound_failed: { name: "Failed outbound sends in the last hour", path: "/admin" },
 	outbound_stuck: { name: "Outbound messages stuck in the queue", path: "/admin" },
+	inbound_given_up: { name: "Received messages Kite could not deliver and stopped trying", path: "/admin" },
 	webhook_exhausted: { name: "Webhook deliveries that ran out of retries", path: "/webhooks" },
 	relay_signature: {
 		name: "Email relay requests without a valid header signature (update the relay)",
@@ -38,8 +40,10 @@ export const RULE_LABELS: Record<AlertRuleId, { name: string; path: string }> = 
 
 export const RULE_ORDER: AlertRuleId[] = [
 	"backup_failed",
+	"backup_incomplete",
 	"outbound_failed",
 	"outbound_stuck",
+	"inbound_given_up",
 	"webhook_exhausted",
 	"relay_signature",
 	"relay_signature_legacy",
@@ -57,11 +61,18 @@ export function evaluateAlertRules(
 		const ids = snapshot.failedBackups.map((backup) => backup.id).sort();
 		alerts.push({ rule: "backup_failed", fingerprint: ids.join(","), count: ids.length });
 	}
+	if (snapshot.incompleteBackups?.length) {
+		const ids = [...snapshot.incompleteBackups].sort();
+		alerts.push({ rule: "backup_incomplete", fingerprint: ids.join(","), count: ids.length });
+	}
 	if (snapshot.outboundFailed >= policy.outboundFailedThreshold) {
 		alerts.push({ rule: "outbound_failed", fingerprint: "active", count: snapshot.outboundFailed });
 	}
 	if (snapshot.outboundStuck > 0) {
 		alerts.push({ rule: "outbound_stuck", fingerprint: "active", count: snapshot.outboundStuck });
+	}
+	if (snapshot.inboundGivenUp) {
+		alerts.push({ rule: "inbound_given_up", fingerprint: "active", count: snapshot.inboundGivenUp });
 	}
 	if (snapshot.webhookExhausted >= policy.webhookExhaustedThreshold) {
 		alerts.push({

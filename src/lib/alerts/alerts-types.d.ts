@@ -1,7 +1,9 @@
 export type AlertRuleId =
 	| "backup_failed"
+	| "backup_incomplete"
 	| "outbound_failed"
 	| "outbound_stuck"
+	| "inbound_given_up"
 	| "webhook_exhausted"
 	| "relay_signature"
 	| "relay_signature_legacy"
@@ -13,8 +15,12 @@ export type RelaySignatureState = { missingAt?: number; invalidAt?: number; lega
 /** Timestamps are milliseconds. Only ids, counts and times are collected, never payloads or error text. */
 export type AlertSnapshot = {
 	failedBackups: { id: string; completedAt: number }[];
+	/** Backups that finished lately without all of their mail files. */
+	incompleteBackups?: string[];
 	outboundFailed: number;
 	outboundStuck: number;
+	/** Received messages given up on (`runInboundQueueMessage`). */
+	inboundGivenUp: number;
 	webhookExhausted: number;
 	webhookLastAttemptAt: number | null;
 	relaySignature: RelaySignatureState;

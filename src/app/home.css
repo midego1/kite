@@ -296,26 +296,38 @@ body:has(.home-page) {
 	}
 }
 
-/* ---------- the list: glass-list.css's rows, with the demo's labels kept in words ---------- */
+/* ---------- the list: glass-list.css's rows, with the demo's labels in words and a star of its own ---------- */
+
+.home-page .glass-head-titles {
+	display: grid;
+	padding: 0.75rem 1rem 0.625rem;
+}
+
+.home-page .glass-head-title {
+	font-size: 1.625rem;
+	line-height: 1.15;
+}
+
+.home-row.glass-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 2.5rem;
+}
+
+.home-page .glass-row-star {
+	place-self: stretch;
+}
 
 .home-row.glass-row .glass-row-link {
 	width: 100%;
 	text-align: start;
 }
 
-.home-row.glass-row .glass-row-link .glass-row-text {
-	grid-area: text;
-	padding-inline-end: 0;
-}
-
-.home-row.glass-row .glass-row-link .glass-row-box {
+.home-row.glass-row .glass-row-box {
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: flex-end;
 	gap: 0.25rem;
-	grid-area: box;
-	max-width: 100%;
-	padding: 0;
+	max-width: 60%;
 }
 
 .home-row.glass-row .glass-row-link:focus-visible {

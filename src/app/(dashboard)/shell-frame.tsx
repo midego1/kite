@@ -10,6 +10,7 @@ import { DashboardNotices } from "@/components/dashboard-notices";
 import { DrawerComposeButton } from "@/components/glass/drawer-compose-button";
 import { GlassSheet } from "@/components/glass/glass-sheet";
 import { GlassSky } from "@/components/glass/glass-sky";
+import { ShellTitle } from "@/components/glass/shell-title";
 import { useGlass, useGlassInbox } from "@/components/glass/use-glass-inbox";
 import { MailboxProvider } from "@/components/mailbox-provider";
 import { MailboxSelector } from "@/components/mailbox-selector";
@@ -78,7 +79,7 @@ function ShellHeader({ actions }: { actions?: ReactNode }) {
 			glassClassName="mx-glass-gap mt-glass-gap h-12 md:mx-0 md:mt-0 md:mb-glass-gap"
 		>
 			<MobileMenuButton className={shown ? "md:flex" : undefined} />
-			<span className="flex-1" />
+			<ShellTitle />
 			{shown && <DrawerComposeButton />}
 			{actions}
 			<MailboxSelector />

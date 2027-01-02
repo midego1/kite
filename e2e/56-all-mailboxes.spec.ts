@@ -627,10 +627,10 @@ test("bulk mark as read and delete work across mailboxes, each email staying in 
 	await expect.poll(async () => (await find(`mailboxId=${home.id}`, subjects.home))?.read).toBe(true);
 	await expect.poll(async () => (await find(`mailboxId=${work.id}`, subjects.work))?.read).toBe(true);
 
-	for (const subject of Object.values(subjects)) {
-		const checkbox = row(page, subject).getByRole("checkbox");
-		if (!(await checkbox.isChecked())) await checkbox.click();
-	}
+	// The server has marked them read before the page has its answer. Only that answer clears the selection (and the
+	// toolbar with it); until then the boxes are still ticked and every action is disabled.
+	await expect(toolbar(page)).toHaveCount(0);
+	for (const subject of Object.values(subjects)) await row(page, subject).getByRole("checkbox").click();
 	await clickBulkAction(page, "Delete");
 	await expect(row(page, subjects.home)).toHaveCount(0);
 	await expect(row(page, subjects.work)).toHaveCount(0);

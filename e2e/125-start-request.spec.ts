@@ -161,6 +161,76 @@ test("a change after the start is read from the server, not from the start-up an
 	await inboxShown(page);
 });
 
+/**
+ * Plays the realtime hub: the socket opens, and `opened` resolves, before the start-up request is answered; every
+ * list the page asks for by itself is held until `letListsGo`.
+ */
+async function openSocketBeforeTheAnswer(page: Page, onOpen: (send: (message: object) => void) => void) {
+	// The socket opens this early only in a browser that knows who is signed in, as every one but a first visit does.
+	const admin = await apiContext(STORAGE_STATE);
+	const { user } = (await (await admin.get("/api/auth/me")).json()) as { user: { id: string } };
+	await admin.dispose();
+	await page.addInitScript((id) => localStorage.setItem("kite-session-user", id), user.id);
+	let open = () => {};
+	const opened = new Promise<void>((resolve) => (open = resolve));
+	await page.routeWebSocket("**/api/realtime", (socket) => {
+		// The page's first message goes out right after its own handling of the open socket.
+		socket.onMessage(() => {
+			onOpen((message) => socket.send(JSON.stringify(message)));
+			open();
+		});
+	});
+	const answered = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/start");
+	await page.route("**/api/start?*", async (route) => {
+		const response = await route.fetch();
+		await opened;
+		// The page has handled what the socket said by now.
+		await page.waitForTimeout(500);
+		await route.fulfill({ response });
+	});
+	let letListsGo = () => {};
+	const gate = new Promise<void>((resolve) => (letListsGo = resolve));
+	await page.route(
+		(url) => url.pathname === "/api/messages",
+		async (route) => {
+			await gate;
+			await route.continue().catch(() => {});
+		},
+	);
+	return { answered, letListsGo: () => letListsGo() };
+}
+
+test("the realtime socket opening does not discard the start-up answer, and still refreshes after it", async ({
+	page,
+}) => {
+	const { answered, letListsGo } = await openSocketBeforeTheAnswer(page, () => {});
+	const seen = watchStart(page);
+	await page.goto("/inbox");
+	expect((await answered).ok()).toBe(true);
+	// No list the page asked for itself was answered: the rows are the start-up answer's.
+	await inboxShown(page);
+	expect(seen.session).toBe(0);
+	expect(seen.mailboxes).toBe(0);
+	// Mail may have arrived before the socket opened, so the list is asked for once more.
+	await expect.poll(() => seen.lists.length, { timeout: 15_000 }).toBe(1);
+	letListsGo();
+	await inboxShown(page);
+});
+
+test("a change the realtime socket announces during the start does discard the start-up answer", async ({ page }) => {
+	const { answered, letListsGo } = await openSocketBeforeTheAnswer(page, (send) =>
+		send({ type: "revision", revision: "rev_e2e", changed: true }),
+	);
+	const seen = watchStart(page);
+	await page.goto("/inbox");
+	expect((await answered).ok()).toBe(true);
+	await expect.poll(() => seen.lists.length, { timeout: 30_000 }).toBeGreaterThan(0);
+	await expect(page.locator("[data-message-row]")).toHaveCount(0);
+	expect(seen.session).toBeGreaterThan(0);
+	letListsGo();
+	await inboxShown(page);
+});
+
 test("without an answer from the start-up request the page asks for everything itself", async ({ page }) => {
 	await page.route("**/api/start?*", (route) => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
 	const seen = watchStart(page);

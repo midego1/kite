@@ -1,7 +1,10 @@
 import type { EmailColourFacts } from "@/components/messages/email-html-frame-types";
+import type { InlineFiles } from "@/components/messages/inline-files-types";
 
 export type SanitizeEmailHtmlOptions = {
 	forOutgoing?: boolean;
+	/** Keep `cid:` image references as they are, for quoting a message whose files go along (a forward). */
+	keepCid?: boolean;
 	/** Drop images fetched from other hosts; they can be used as read-tracking pixels. */
 	blockRemoteImages?: boolean;
 	/** Incremented once per remote image dropped by `blockRemoteImages`. */
@@ -25,6 +28,11 @@ export type SanitizeEmailHtmlOptions = {
 	 * Ignored with `forOutgoing`, and nothing is marked unless it is given.
 	 */
 	colours?: EmailColourFacts;
+	/**
+	 * The message's own files: a `cid:` reference of an image or a link that names one becomes its address, and
+	 * `shown` is told which pictures the body shows. Ignored with `forOutgoing`.
+	 */
+	inlineFiles?: InlineFiles;
 };
 
 export type EmailHtmlSanitizer = (html: string | null, options?: SanitizeEmailHtmlOptions) => string | null;

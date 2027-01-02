@@ -44,6 +44,34 @@ test("a sign-in shows its place and device; a sign-out has its own icon", () => 
 	assert.equal(describeActivity(row("telemetry.enabled")).label, "Usage statistics on");
 });
 
+test("a notice that was refused after a restore names its provider", () => {
+	const refused = (provider) =>
+		describeActivity(row("email.provider_notice_refused", { provider, reason: "Forbidden" }));
+	assert.deepEqual(refused("ses"), {
+		label: "Mail notice refused",
+		summary: "A notice of mail at Amazon SES waited for a restore; the restored settings do not accept it",
+		icon: "module",
+		deviceless: true,
+	});
+	assert.match(refused("resend").summary, /at Resend waited/);
+});
+
+test("files that stayed in the storage name the store, and the daily clean-up when nobody chose it", () => {
+	const left = { storeId: "sto_1", files: 2, objects: ["drive/a", "drive/b"] };
+	assert.deepEqual(describeActivity(row("drive.files_left_in_storage", { ...left, cleanUp: true })), {
+		label: "Files left behind",
+		summary: "Deleted from Drive; 2 files may still be in the storage (sto_1)",
+		icon: "module",
+		deviceless: true,
+		actorEmail: "Daily clean-up",
+	});
+	assert.ok(!("actorEmail" in describeActivity(row("drive.files_left_in_storage", left))));
+	assert.equal(
+		describeActivity(row("email.files_left_in_storage", left)).summary,
+		"Mail deleted for good; 2 files may still be in the storage (sto_1)",
+	);
+});
+
 test("app sign-ins and sign-outs name the app and why it ended", () => {
 	assert.deepEqual(describeActivity(row("auth.app_signed_in", { appName: "Kite for Mac" })), {
 		label: "App signed in",

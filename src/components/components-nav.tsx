@@ -19,6 +19,8 @@ import {
 	RAIL_BADGE_CLASS,
 	RAIL_ICON_SIZE,
 	RAIL_ITEM_CLASS,
+	RAIL_STRIP_ICON_SIZE,
+	RAIL_STRIP_ITEM_CLASS,
 	RAIL_TOOLTIP_CLASS,
 	railBadgeLabel,
 } from "./sidebar-rail-utils";
@@ -49,6 +51,20 @@ function changesRoute(link: NavLink, active: boolean, pathname: string, event: M
  */
 function ariaCurrentOf(link: NavLink, active: boolean, glass: boolean): "page" | undefined {
 	return link.active || (glass && active) ? "page" : undefined;
+}
+
+/**
+ * The icon rail's part of an item after its icon: the count, and in the glass design's strip the word under the icon
+ * (`glass-shell.css` lays both out).
+ */
+function RailItemEnd({ link, strip }: { link: NavLink; strip: boolean }) {
+	const count = typeof link.count === "number" && link.count > 0 ? railBadgeLabel(link.count) : null;
+	return (
+		<>
+			{strip && !link.primary && <span className="rail-strip-label">{link.label}</span>}
+			{count && <span className={strip ? "rail-strip-count" : RAIL_BADGE_CLASS}>{count}</span>}
+		</>
+	);
 }
 
 /** What `glass.css` finds a menu item by; the icon rail's items have no inset. */
@@ -96,10 +112,12 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 	if (!Icon) return null;
 	const active = isNavLinkActive(link, pathname);
 	const iconColor = minimal ? link.railIconColor : link.iconColor;
+	const strip = minimal && glass;
+	const railIconSize = strip ? RAIL_STRIP_ICON_SIZE : RAIL_ICON_SIZE;
 	const classes = cn(
 		"flex h-9 items-center gap-3 rounded-lg text-sm text-neutral-700 transition-colors",
 		// The rail keeps its 40px squares on a narrow window; only the phone sheet (never minimal) grows its rows.
-		minimal ? RAIL_ITEM_CLASS : "max-md:min-h-11 max-md:text-base",
+		minimal ? (strip ? RAIL_STRIP_ITEM_CLASS : RAIL_ITEM_CLASS) : "max-md:min-h-11 max-md:text-base",
 		active ? "bg-blue-100 text-blue-900 font-medium" : "hover:bg-neutral-200/60 hover:text-neutral-900",
 		dragOver && "bg-blue-50 text-blue-900 ring-1 ring-blue-200",
 		// Zero's "New email": a full-width muted button rather than a coloured slab.
@@ -143,7 +161,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 				{...dropProps}
 			>
 				<Icon
-					size={minimal ? RAIL_ICON_SIZE : 16}
+					size={minimal ? railIconSize : 16}
 					style={{ color: minimal ? undefined : link.iconColor }}
 					className={iconClassName}
 				/>
@@ -153,9 +171,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 						{link.count > 99 ? "99+" : link.count}
 					</span>
 				)}
-				{minimal && typeof link.count === "number" && link.count > 0 && (
-					<span className={RAIL_BADGE_CLASS}>{railBadgeLabel(link.count)}</span>
-				)}
+				{minimal && <RailItemEnd link={link} strip={strip} />}
 			</button>
 		);
 		return minimal && link.label ? (
@@ -207,7 +223,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 			<Icon
 				// className={minimal ? "h-4 w-4" : "h-5 w-5"}
 				style={{ color: glass ? railTint(iconColor) : iconColor }}
-				size={minimal ? RAIL_ICON_SIZE : 16}
+				size={minimal ? railIconSize : 16}
 				className={cn(!minimal && "max-md:h-5 max-md:w-5", wrap && !minimal && "mt-0.5 shrink-0", iconClassName)}
 			/>
 			{!minimal && (
@@ -234,9 +250,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 					{link.count > 99 ? "99+" : link.count}
 				</span>
 			)}
-			{minimal && typeof link.count === "number" && link.count > 0 && (
-				<span className={RAIL_BADGE_CLASS}>{railBadgeLabel(link.count)}</span>
-			)}
+			{minimal && <RailItemEnd link={link} strip={strip} />}
 		</Link>
 	);
 
@@ -250,7 +264,7 @@ export function NavItem({ link, iconClassName, labelClassName, wrap }: Props) {
 					/>
 				</div>
 			)}
-			{minimal && link.label ? (
+			{minimal && link.label && !strip ? (
 				<Tooltip label={link.label} placement="right" className={RAIL_TOOLTIP_CLASS}>
 					{navLink}
 				</Tooltip>

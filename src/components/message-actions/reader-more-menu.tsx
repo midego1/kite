@@ -98,7 +98,7 @@ function OverflowedItems(
 	);
 }
 
-/** Reply all, Forward and the read mark. */
+/** Reply all, Forward while the toolbar has no button for it, and the read mark. */
 function AnswerItems(props: ReaderMoreMenuProps) {
 	const t = useT();
 	const { read } = props;

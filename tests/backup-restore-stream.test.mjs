@@ -41,7 +41,7 @@ await build({
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { FileBucket } from "./server/runtime/file-bucket.ts";
 			export * from "./src/lib/backups/backup-reader-utils.ts";
-			export { bucketBackupSource } from "./src/lib/backups/backup-reader.ts";
+			export { storedBackupSource } from "./src/lib/backups/backup-reader.ts";
 			export { RestoreBatchWriter } from "./src/lib/backups/restore-writer.ts";
 			export { exportDatabaseRecords, prepareDatabaseRestore, restoreDatabaseRecords } from "./src/lib/backups/export.ts";
 			export { executeDatabaseRestore } from "./src/lib/backups/restore-engine.ts";
@@ -54,7 +54,7 @@ await build({
 			export { saveLeftoverSettings } from "./src/lib/storage/cold-leftovers-state.ts";
 			export { clearStorageConfigCache } from "./src/lib/storage/config.ts";
 			export { sealSetting } from "./src/lib/security/secret-box.ts";
-			export { createStorageRouter } from "./src/lib/storage/router.ts";
+			export { createStorageRouter, withStorage } from "./src/lib/storage/router.ts";
 		`,
 		resolveDir: root,
 		sourcefile: "backup-restore-stream-test-entry.ts",
@@ -181,7 +181,7 @@ test("pages cover exactly the requested range and never exceed the page size", a
 
 const MESSAGES = 3000;
 
-async function seededDatabase(t) {
+async function seededDatabase(t, messages = MESSAGES) {
 	const db = new lib.SqliteDatabase(":memory:");
 	t.after(() => db.db.close());
 	await lib.applyMigrations(db, join(root, "drizzle/migrations"));
@@ -194,7 +194,7 @@ async function seededDatabase(t) {
 		"INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, text_body, status, created_at) VALUES (?, 'owner', 'mailbox-a', 'inbound', 'a@outside.test', 'alex@example.com', ?, ?, 'received', ?)",
 	);
 	db.db.exec("BEGIN");
-	for (let index = 0; index < MESSAGES; index++)
+	for (let index = 0; index < messages; index++)
 		insert.run(`msg-${index}`, `Subject ${index} “quoted”`, `Body ${index} ${"x".repeat(index % 200)}`, index);
 	db.db.exec("COMMIT");
 	return db;
@@ -286,7 +286,11 @@ test("a backup of several thousand messages restores from storage in pages and b
 	await files.put("backups/database/big.json", document);
 
 	db.db.exec("DELETE FROM messages; DELETE FROM mailboxes WHERE id = 'mailbox-a'");
-	const source = await lib.bucketBackupSource(files, "backups/database/big.json", 4096);
+	const source = await lib.storedBackupSource(
+		lib.withStorage({ DB: db, BUCKET: files }),
+		"backups/database/big.json",
+		4096,
+	);
 	let largestRead = 0;
 	let bytesRead = 0;
 	const counted = {
@@ -349,11 +353,11 @@ test("a restore keeps a bounced address's report message when it restores that m
 	const { db, bytes } = await backupWithReports(t);
 	const prepared = await lib.prepareDatabaseRestore(db, bytes);
 	assert.deepEqual(prepared.reportMessageIds.sort(), ["report-7", "report-missing"]);
-	// The deletes and the kept rows have batches of their own; every restored row goes in one batch between them, so
-	// the messages are not committed yet when the bounced addresses are written.
+	// The deletes have a batch of their own; every restored row goes in one batch after them, so the messages are not
+	// committed yet when the bounced addresses are written. This restore keeps no rows, or they would be a third.
 	const writer = new lib.RestoreBatchWriter(db);
 	assert.equal(await lib.executeDatabaseRestore(db, prepared, { writer }), null);
-	assert.equal(writer.committedBatches, 3);
+	assert.equal(writer.committedBatches, 2);
 	assert.deepEqual(reportLinks(db), [...KEPT_LINKS]);
 });
 
@@ -504,7 +508,8 @@ test("an uploaded backup is restored by the queued job, and the upload is remove
 });
 
 test("a restore runs in chunks across queue messages when its time is up", async (t) => {
-	const db = await seededDatabase(t);
+	// Every message reads the rest of the backup again, so the work grows with the square of the rows.
+	const db = await seededDatabase(t, 600);
 	const expected = messageDigest(db);
 	const files = bucket();
 	await files.put("backups/database/full.json", await lib.exportDatabaseRecords(db));
@@ -650,7 +655,7 @@ test("the rollback leaves the storage tables as they were when the install had n
 
 	const job = await restoreJob(env);
 	assert.equal(job.status, "rolled_back", job.error);
-	assert.deepEqual(job.plan.preserved, []);
+	assert.deepEqual(job.plan.preserved, ["backups", "backup_settings"]);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_stores").get().count, 0);
 	assert.equal(db.db.prepare("SELECT count(*) AS count FROM storage_routes").get().count, 0);
 	assert.deepEqual(messageDigest(db), before);
@@ -1311,7 +1316,7 @@ test("a restore whose rollback fails too is recovered from its safety backup, an
 	assert.equal(failed.status, "failed");
 	assert.equal(failed.needsRecovery, true);
 	assert.equal(failed.safety.id, job.safety.id);
-	assert.deepEqual(failed.recoveryOf, { id: original.id, error: job.error });
+	assert.deepEqual(failed.recoveryOf, { id: original.id, error: job.error, list: "stays" });
 	assert.equal(failed.rollbackPlan, null, "a recovery never rolls back");
 	assert.equal(await snapshots(), 1, "a recovery takes no snapshot of the broken data");
 	await assert.rejects(
@@ -1321,7 +1326,7 @@ test("a restore whose rollback fails too is recovered from its safety backup, an
 
 	const recovery = jobEnv(db, files);
 	const second = await lib.startSafetyRecovery(recovery, "owner");
-	assert.deepEqual(second.recoveryOf, { id: original.id, error: job.error });
+	assert.deepEqual(second.recoveryOf, { id: original.id, error: job.error, list: "stays" });
 	await drain(recovery, SMALL_BATCHES);
 	const done = await restoreJob(recovery);
 	assert.equal(done.status, "completed", done.error);

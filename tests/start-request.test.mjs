@@ -35,11 +35,13 @@ const {
 	START_MAX_PAGES,
 	START_MAX_PARTS,
 	START_PLAN_STORAGE_KEY,
+	SESSION_USER_STORAGE_KEY,
 	autoMailboxId,
 	defaultStartPlan,
 	isRememberedStartUrl,
 	isStartPartUrl,
 	parseStartParts,
+	startAnswerUser,
 	startPlanPage,
 	startRequestScript,
 	wantsAutoMailbox,
@@ -49,15 +51,19 @@ const {
 	clearStartPlan,
 	forgetStartRequest,
 	noteStartUrl,
+	startAnswersTaken,
 	takeStartPart,
 	getMessageQueryParams,
 	d1SessionMode,
 } = await bundleModules("kite-start-request-", [
 	[
-		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
+		"START_AUTO_MAILBOX, START_GLOBAL, START_HAND_OUT_MS, START_MAX_AGE_MS, START_MAX_PAGES, START_MAX_PARTS, START_PLAN_STORAGE_KEY, SESSION_USER_STORAGE_KEY, autoMailboxId, defaultStartPlan, isRememberedStartUrl, isStartPartUrl, parseStartParts, startAnswerUser, startPlanPage, startRequestScript, wantsAutoMailbox, withMailboxId, withinBudget, writeStartPlan",
 		"src/lib/start/start-request-utils.ts",
 	],
-	["clearStartPlan, forgetStartRequest, noteStartUrl, takeStartPart", "src/lib/start/start-request.ts"],
+	[
+		"clearStartPlan, forgetStartRequest, noteStartUrl, startAnswersTaken, takeStartPart",
+		"src/lib/start/start-request.ts",
+	],
 	["getMessageQueryParams", "src/hooks/utils.ts"],
 	["d1SessionMode", "src/lib/d1-session-utils.ts"],
 ]);
@@ -255,9 +261,65 @@ test("a failed start-up request answers null, so every address is fetched as bef
 	assert.equal(await dom.window[START_GLOBAL].response, null);
 });
 
-function startWith(parts, urls = ["/api/auth/me", "/api/mailboxes", ...parts.map((part) => part.url)], response) {
-	window[START_GLOBAL] = { at: performance.now(), urls, response: response ?? Promise.resolve({ parts }) };
+function startWith(
+	parts,
+	urls = ["/api/auth/me", "/api/mailboxes", ...parts.map((part) => part.url)],
+	response,
+	user = null,
+) {
+	window[START_GLOBAL] = { at: performance.now(), user, urls, response: response ?? Promise.resolve({ parts }) };
 }
+
+test("the inline script says who the browser believed was signed in when the request left", () => {
+	assert.equal(boot().handle.user, null);
+	assert.equal(boot({ saved: { [SESSION_USER_STORAGE_KEY]: "user_a" } }).handle.user, "user_a");
+	assert.equal(boot({ blockStorage: true }).handle.user, null);
+});
+
+test("parts are handed out only while the browser and the answer name the same user", async () => {
+	const session = (id) => ({ url: "/api/auth/me", status: 200, body: { user: { id } } });
+	const mail = { url: INBOX, status: 200, body: { messages: [] } };
+	const parts = [session("user_a"), mail];
+	assert.equal(startAnswerUser({ parts }), "user_a");
+	assert.equal(startAnswerUser({ parts: [mail] }), null);
+	assert.equal(startAnswerUser({ parts: [{ ...session("user_a"), status: 500 }] }), null);
+	const key = (value) => (value === null ? stored.delete : stored.set).call(stored, SESSION_USER_STORAGE_KEY, value);
+	try {
+		key("user_a");
+		startWith(parts, undefined, undefined, "user_a");
+		assert.equal((await takeStartPart(INBOX, {})).status, 200);
+		// Another tab switched the account, or signed out, before the parts were asked for.
+		for (const now of ["user_b", null]) {
+			key("user_a");
+			startWith(parts, undefined, undefined, "user_a");
+			key(now);
+			assert.equal(takeStartPart(INBOX, {}), null);
+			assert.equal(window[START_GLOBAL], null);
+		}
+		// ... or while a caller waited for the answer.
+		key("user_a");
+		let answer;
+		startWith(parts, undefined, new Promise((resolve) => (answer = resolve)), "user_a");
+		const waiting = takeStartPart(INBOX, {});
+		key("user_b");
+		answer({ parts });
+		assert.equal(await waiting, null);
+		// The answer is another user's than the key says, or does not say whose it is.
+		for (const answered of [[session("user_b"), mail], [mail]]) {
+			key("user_a");
+			startWith(answered, undefined, undefined, "user_a");
+			assert.equal(await takeStartPart(INBOX, {}), null);
+			assert.equal(window[START_GLOBAL], null);
+		}
+		// A session from before the key was kept names nobody: as before, the cookie's answer is used.
+		startWith(parts);
+		key("legacy-session");
+		assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	} finally {
+		key(null);
+		forgetStartRequest();
+	}
+});
 
 test("an answer is handed out once, to a plain GET for exactly that address", async () => {
 	assert.equal(takeStartPart(INBOX, {}), null);
@@ -349,6 +411,82 @@ test("a part nobody took yet is not handed out after the mail changed", async ()
 	announceMailChanged();
 	answer({ parts: [{ url: unread, status: 200, body: {} }] });
 	assert.equal(await waiting, null);
+});
+
+test("after a read mark the counts nobody took yet are asked for again, the list is not", async () => {
+	startWith(
+		[
+			{ url: INBOX, status: 200, body: { messages: [] } },
+			{ url: COUNTS, status: 200, body: { counts: {} } },
+		],
+		[INBOX, COUNTS],
+	);
+	for (const [type, listener] of listeners)
+		if (type === "kite:message-counts-delta") listener(new CustomEvent(type, { detail: { inboxUnreadDelta: -1 } }));
+	assert.equal(takeStartPart(COUNTS, {}), null);
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	assert.equal(startAnswersTaken(), null, "a refused part is no longer waited for");
+	forgetStartRequest();
+});
+
+test("a refresh without a change of its own waits until the start-up answer is used, a change never does", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(window, "setTimeout", (run, ms) => setTimeout(run, ms));
+	t.mock.method(window, "clearTimeout", (id) => clearTimeout(id));
+	const flush = () => new Promise((resolve) => setImmediate(resolve));
+	/** Whether the refresh may go out yet. */
+	const wait = () => {
+		const state = { over: false };
+		startAnswersTaken().then(() => (state.over = true));
+		return state;
+	};
+	const INBOX_PART = { url: INBOX, status: 200, body: { messages: [] } };
+
+	assert.equal(startAnswersTaken(), null, "no start-up request: the refresh goes out at once");
+
+	// The socket opens before the page asked for its list: the list still comes from the start-up answer.
+	startWith([INBOX_PART], ["/api/auth/me", INBOX, COUNTS]);
+	let refresh = wait();
+	assert.equal((await takeStartPart(INBOX, {})).status, 200);
+	// A part the server left out: its caller asks the server, and nobody waits for it.
+	assert.equal(await takeStartPart("/api/auth/me", {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, false, "the counts are still to come");
+	assert.equal(await takeStartPart(COUNTS, {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+	assert.equal(startAnswersTaken(), null, "nothing is left to wait for");
+	forgetStartRequest();
+
+	// A change drops the answer, whoever waits, and the refresh follows.
+	startWith([INBOX_PART]);
+	refresh = wait();
+	announceMailChanged();
+	assert.equal(takeStartPart(INBOX, {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+
+	// A failed start-up request holds nothing up.
+	startWith([], ["/api/auth/me", INBOX], Promise.resolve(null));
+	refresh = wait();
+	assert.equal(await takeStartPart("/api/auth/me", {}), null);
+	t.mock.timers.tick(1_000);
+	await flush();
+	assert.equal(refresh.over, true);
+
+	// A part the page never asks for holds it up for a few seconds at most.
+	startWith([INBOX_PART]);
+	refresh = wait();
+	t.mock.timers.tick(START_HAND_OUT_MS - 1);
+	await flush();
+	assert.equal(refresh.over, false);
+	t.mock.timers.tick(1);
+	await flush();
+	assert.equal(refresh.over, true);
+	forgetStartRequest();
 });
 
 test("after the first hand-out the other parts wait only a few seconds", async (t) => {

@@ -10,11 +10,15 @@ export type ReaderToolsProps = {
 	/** A toolbar action that may move into "More actions". */
 	slot: (id: string, node: ReactNode) => ReactNode;
 	/** One that always stays. */
-	fixedSlot: (node: ReactNode) => ReactNode;
+	fixedSlot: (node: ReactNode, id?: string) => ReactNode;
 	/** A draft is continued, never answered. */
 	draft: boolean;
 	answerDisabled: boolean;
 	onReply: (mode: ReplyMode) => void;
+	/** Whether the row has a Forward of its own; otherwise it is in "More actions". */
+	forwardable: boolean;
+	canForward: boolean;
+	onForward: () => void;
 	messageId: string;
 	status: string;
 	manageDisabled: boolean;

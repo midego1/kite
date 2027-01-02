@@ -3,9 +3,12 @@ import { getDb } from "@/db";
 import { inJsonArray, queryInChunks } from "@/db/chunk-utils";
 import { messages } from "@/db/schema";
 import { storageMigrations } from "@/db/schema/storage";
-import { restoreBlocksMigrations } from "@/lib/backups/restore-job-store";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import type { DatabaseState } from "@/lib/backups/restore-job-types";
+import { isSameDatabase, mayCleanUp } from "@/lib/backups/restore-job-utils";
 import { createLogger } from "@/lib/logger.mjs";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { mayMissObjects } from "@/lib/storage/out-of-reach";
 import { ACTIVE_MIGRATION_STATUSES } from "@/lib/storage/migration-utils";
 import {
 	dueRawObjects,
@@ -21,15 +24,20 @@ import {
 
 const logger = createLogger("raw-sweeper");
 
+type RawSweepBlock = "storage_unreachable" | "storage_migration" | "restore";
+
 export type RawSweepResult =
-	| { skipped: "storage_migration" | "restore" }
-	| { skipped: null; scanned: number; removed: number; after: string | null };
+	{ skipped: RawSweepBlock } | { skipped: null; scanned: number; removed: number; after: string | null };
 
 /**
  * A Mail-class storage migration copies objects between stores and lists only one of them; a restore replaces the
- * `messages` rows the reference check reads. Both make an object look unreferenced that is not, so the sweep waits.
+ * `messages` rows the reference check reads, and one that stopped half way leaves some out until the data is put back.
+ * Both make an object look unreferenced that is not, so the sweep waits. For a week after a restore it waits too: only
+ * the backups made since the restored one still name the mail that came in between (`mayCleanUp`). It also waits for a Mail store that cannot be
+ * used: the listing would be another store's, and move the saved position.
  */
-async function sweepBlockedBy(env: CloudflareEnv): Promise<"storage_migration" | "restore" | null> {
+async function sweepBlockedBy(env: CloudflareEnv, database: DatabaseState, now: Date): Promise<RawSweepBlock | null> {
+	if (await mayMissObjects(env, "mail")) return "storage_unreachable";
 	try {
 		const [running] = await getDb(env)
 			.select({ id: storageMigrations.id })
@@ -46,7 +54,7 @@ async function sweepBlockedBy(env: CloudflareEnv): Promise<"storage_migration" |
 		// Before migration 0065 there are no storage migrations to wait for.
 		if (!isNoSuchTableError(error)) throw error;
 	}
-	return (await restoreBlocksMigrations(env.BUCKET)) ? "restore" : null;
+	return mayCleanUp(database, now.getTime()) ? null : "restore";
 }
 
 /** The intake objects pending self-hosted queue messages still name (`node_queue_messages`, Node only). */
@@ -95,7 +103,8 @@ export async function sweepOrphanedRawMail(
 	now = new Date(),
 	options: { pageSize?: number; maxPages?: number } = {},
 ): Promise<RawSweepResult> {
-	const blocked = await sweepBlockedBy(env);
+	const database = await databaseState(env);
+	const blocked = await sweepBlockedBy(env, database, now);
 	if (blocked) {
 		logger.info("email.raw_sweep_skipped", { reason: blocked });
 		return { skipped: blocked };
@@ -114,6 +123,11 @@ export async function sweepOrphanedRawMail(
 		const { due, reachedYoung } = dueRawObjects(listing.objects as RawSweepObject[], now);
 		if (!due.length) break;
 		const referenced = await referencedKeys(env, due);
+		// Asked again, because a restore may have started while the rows were read. The next run judges this page.
+		if (!isSameDatabase(database, await databaseState(env))) {
+			logger.info("email.raw_sweep_skipped", { reason: "restore", scanned, removed });
+			return { skipped: "restore" };
+		}
 		const orphans = due.filter((key) => !referenced.has(key) && !queued.has(key));
 		if (orphans.length) {
 			await env.BUCKET.delete(orphans);

@@ -56,3 +56,34 @@ export function getAuthGuardDecision(input: AuthGuardDecisionInput): AuthGuardDe
 	if (requirePrimary && !user.isPrimaryAdmin) return { authorized: false, redirect: "/admin" };
 	return { authorized: true, redirect: null };
 }
+
+/**
+ * Whether coming back to the tab or online should check the session again. Without an answer the error state ends
+ * by itself that way, a page opened with "Continue anyway" gets its account menus, and a page started from the local
+ * copy, whose check then failed, gets the settings only the server's answer vouches for (the keyboard shortcuts).
+ */
+export function shouldRetrySessionCheck({
+	status,
+	session,
+	continued,
+}: {
+	status: "pending" | "error" | "success";
+	session: { fromLocalCopy?: boolean } | null | undefined;
+	continued: boolean;
+}): boolean {
+	if (session === undefined) return status === "error" || continued;
+	return status === "error" && session?.fromLocalCopy === true;
+}
+
+/** Whether the stored time zone preference (time/client.ts) changed for one and the same user. */
+export function isTimeZoneChange(before: string | null, after: string | null): boolean {
+	const userOf = (stored: string | null): unknown => {
+		try {
+			return (JSON.parse(stored ?? "null") as { userId?: unknown } | null)?.userId ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const user = userOf(before);
+	return user !== null && user === userOf(after);
+}

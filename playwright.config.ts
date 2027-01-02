@@ -51,7 +51,8 @@ export default defineConfig({
 	},
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1400, height: 900 } } }],
 	webServer: {
-		command: `node e2e/prepare-state.mjs && npx vite dev --port ${E2E_PORT} --strictPort`,
+		// e2e/vite.config.ts is the app's own config plus what only the tests need.
+		command: `node e2e/prepare-state.mjs && npx vite dev --config e2e/vite.config.ts --port ${E2E_PORT} --strictPort`,
 		url: `${BASE_URL}/login`,
 		env: {
 			KITE_PERSIST_DIR: E2E_PERSIST_DIR,

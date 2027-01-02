@@ -4,10 +4,13 @@ import toast from "react-hot-toast";
 import { showUndoToast } from "@/components/ui/undo-toast";
 import type { InviteOption } from "@/lib/agent/auto-read/invite-actions-utils";
 import { announceSuggestionChange, postSuggestion, undoAction } from "@/components/agent/suggestion-card-actions";
+import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
 import type { CardSuggestion } from "@/components/agent/suggestion-card-types";
 
 /** Answers with a decision on their way; a second click on the same suggestion does nothing. */
 const inFlight = new Set<string>();
+// Those of an account this tab leaves are never answered (authFetch).
+if (typeof window !== "undefined") window.addEventListener?.(AUTH_SESSION_CHANGED_EVENT, () => inFlight.clear());
 
 const DONE_TEXT: Partial<Record<InviteOption, string>> = {
 	accept: "Accepted and added to your calendar",

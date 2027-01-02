@@ -130,6 +130,7 @@
 	"/api/domains/[id]",
 	"/api/domains/[id]/sending",
 	"/api/domains/[id]/ses",
+	"/api/domains/available",
 	"/api/domains/check",
 	"/api/domains",
 	"/api/drafts/[id]/attachments/[attachmentId]",

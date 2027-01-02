@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	autosaveKey,
 	createDraftSaveQueue,
 	createRequestedDraftKey,
 	hasDraftContent,
+	isStored,
 	withoutAttachmentIds,
 } from "../src/components/compose/draft-autosave-utils.ts";
 import {
@@ -254,6 +256,23 @@ test("a failed or dropped save leaves the content unknown, so equal content is s
 	requested.request(b, "B");
 	requested.forget();
 	assert.equal(requested.needsSave("B"), true);
+});
+
+test("a draft holds a snapshot only with its content saved and every file of it stored", () => {
+	const snapshot = { payload: { subject: "Agenda" }, attachments: [{ id: "file_1" }], storeAttachments: true };
+	const requested = createRequestedDraftKey();
+	const stored = new Set(["file_1"]);
+	// Nothing was asked for yet.
+	assert.equal(isStored(snapshot, null, stored, requested), false);
+	requested.request(snapshot, autosaveKey("draft_1", snapshot));
+	assert.equal(isStored(snapshot, "draft_1", stored, requested), true);
+	// A file still only in the composer, another draft, or other words are not on it.
+	assert.equal(isStored(snapshot, "draft_1", new Set(), requested), false);
+	assert.equal(isStored(snapshot, "draft_2", stored, requested), false);
+	assert.equal(isStored({ ...snapshot, payload: { subject: "Minutes" } }, "draft_1", stored, requested), false);
+	// A failed save keeps the draft's id and leaves its content unknown.
+	requested.settle(snapshot, null);
+	assert.equal(isStored(snapshot, "draft_1", stored, requested), false);
 });
 
 test("the queue reports a waiting snapshot that was dropped, not one that was never waiting", async () => {

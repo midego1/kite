@@ -473,6 +473,85 @@ for (const [theme, night] of Object.entries(THEMES)) {
 	});
 }
 
+// The mailbox tabs (glass-tabs.css) and Side by side's lanes and strip (glass-lanes.css) have fills of their own.
+const [tabsCss, lanesCss] = await Promise.all(
+	["glass-tabs.css", "glass-lanes.css"].map(async (name) =>
+		(await readFile(join(root, "src/app", name), "utf8")).replace(/\/\*[\s\S]*?\*\//g, ""),
+	),
+);
+
+for (const [theme, night] of Object.entries(THEMES)) {
+	const t = tokens(night);
+	const color = (name) => parseColor(t[name]);
+	/** A value one of the two stylesheets sets on the root for this theme. */
+	const own = (name) => {
+		const rule = flatten(tabsCss).find(
+			(each) => each.at === "" && each.selector === (night ? NIGHT : LIGHT) && each.body.includes(`${name}:`),
+		);
+		return parseColor(rule.body.match(new RegExp(`${name}:\\s*([^;]+);`))[1]);
+	};
+
+	test(`${theme}: a dark mailbox tab keeps its name, count and swatch readable, hovered too`, () => {
+		const [, share] = tabsCss.match(/\.glass-tab \{[^}]*--swatch-share: (\d+)%;\s*--swatch-toward: #fff;/);
+		for (const name of ["--tabs-fill", "--tabs-fill-hover"]) {
+			const fill = own(name);
+			assert.equal(fill.alpha, 1, "solid, so the list under the bar never shows through");
+			for (const ink of ["--on-dark", "--on-dark-2"]) atLeast(4.5, color(ink), { name, color: fill }, ink);
+			for (const label of LABEL_COLORS)
+				atLeast(3, mix(label.value, share, "#fff"), { name, color: fill }, `the ${label.id} swatch`);
+		}
+	});
+
+	test(`${theme}: Side by side's strip is readable over any part of the sky`, () => {
+		assert.match(lanesCss, /\.glass-lanes-strip\[data-glass-sheet\] \{\s*--sheet-fill: var\(--glass-drawer\);/);
+		for (const [behind, back] of backdrops(t)) {
+			const strip = { name: `the strip over ${behind}`, color: over(color("--glass-drawer"), back) };
+			const pressed = { name: `a fill on ${strip.name}`, color: over(color("--rail-fill"), strip.color) };
+			for (const paper of [strip, pressed])
+				for (const ink of ["--on-dark", "--on-dark-2"]) atLeast(4.5, color(ink), paper, ink);
+			atLeast(4.5, color("--on-dark"), { name: "a field", color: over(color("--rail-chosen"), strip.color) }, "typing");
+		}
+	});
+}
+
+// At night the list under its tabs and each lane are a shade lighter than the other sheets.
+test("night: the lighter list and lanes keep text, marks and swatches readable", () => {
+	const t = tokens(true);
+	const fills = [tabsCss, lanesCss].flatMap((source) =>
+		[...source.matchAll(/--sheet-fill: (oklch\([^)]+\));/g)].map(([, value]) => parseColor(value)),
+	);
+	assert.ok(fills.length >= 3);
+	const toward = t["--swatch-toward"];
+	for (const fill of fills)
+		for (const [behind, back] of backdrops(t)) {
+			const glass = over(fill, back);
+			const papers = [{ name: `a night list over ${behind}`, color: glass }];
+			for (const wash of ["--chip", "--chip-hover", "--row-hover", "--row-open"])
+				papers.push({ name: `${wash} on a night list over ${behind}`, color: over(parseColor(t[wash]), glass) });
+			for (const paper of papers) {
+				for (const ink of ["--ink", "--ink-2"]) atLeast(4.5, parseColor(t[ink]), paper, ink);
+				for (const mark of ["--indigo", "--mark", "--star-edge", "--warn"])
+					atLeast(3, parseColor(t[mark]), paper, mark);
+				for (const label of LABEL_COLORS)
+					atLeast(3, mix(label.value, t["--swatch-share"], toward), paper, `the ${label.id} swatch`);
+			}
+		}
+});
+
+test("the strip's More panel is solid and keeps the rail's inks readable", async () => {
+	const shell = await readFile(join(root, "src/app/glass-shell.css"), "utf8");
+	const fills = [...shell.matchAll(/--rail-flyout: ([^;]+);/g)].map(([, value]) => parseColor(value));
+	assert.equal(fills.length, 2);
+	fills.forEach((fill, index) => {
+		assert.equal(fill.alpha, 1);
+		const t = tokens(index === 1);
+		const chosen = over(parseColor(t["--rail-chosen"]), fill);
+		for (const ink of ["--on-dark", "--on-dark-2"])
+			atLeast(4.5, parseColor(t[ink]), { name: "More", color: fill }, ink);
+		atLeast(4.5, parseColor(t["--on-dark"]), { name: "a chosen item in More", color: chosen }, "--on-dark");
+	});
+});
+
 // The assistant and Money Watch draw accents as small text: each is its token mixed towards the ink, on the sheets,
 // their fills, the wash behind a chip and the accent's own notice wash. The assistant's remap is in glass-reader.css,
 // because the command center draws with it on every mail folder.

@@ -1,14 +1,26 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { getDb } from "@/db";
-import { inJsonArray, runInChunks } from "@/db/chunk-utils";
+import { getDb, type AppDatabase } from "@/db";
+import { chunkArray, inJsonArray, runInChunks } from "@/db/chunk-utils";
 import { driveItems, driveShares } from "@/db/schema/drive";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
+import { createLogger } from "@/lib/logger.mjs";
+import { auditLogInserts } from "@/lib/mailboxes/audit";
+import { DEFAULT_STORE_ID } from "@/lib/storage";
+import { DELETE_TIMEOUT_MS } from "@/lib/storage/delete-objects";
+import { deleteFromBucket } from "@/lib/storage/s3-bucket";
+import { removeFromStore, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { KiteBucket } from "@/lib/storage/types";
+import { FILES_LEFT_ACTION } from "./audit-utils";
+import { DriveRefusal } from "./errors";
 import { DRIVE_MAX_DEPTH } from "./name-utils";
-import { bucketOfItem } from "./objects";
+import { abortMultipart, bucketOfItem } from "./objects";
 import { writeDriveChange } from "./revisions";
 import type { DriveRole, DriveRow } from "./types";
 
 type Db = ReturnType<typeof getDb>;
+
+const log = createLogger("drive");
 
 export async function getDriveItem(db: Db, id: string): Promise<DriveRow | null> {
 	const [item] = await db.select().from(driveItems).where(eq(driveItems.id, id)).limit(1);
@@ -137,39 +149,168 @@ export async function withoutTrashedAncestors(env: CloudflareEnv, rows: DriveRow
 }
 
 /**
- * Permanently removes items, their descendants and the stored objects. Each file is deleted from the
- * store its row names; rows go after their objects, so a failure leaves rows to retry rather than orphans.
+ * What happens to files whose object cannot be deleted now, because their store is out of reach or refuses it: `refuse`
+ * removes the rows of the files that were deleted, nothing else, and throws; `keep` leaves those rows (and the folders
+ * above them) for later, `leave` removes the rows and writes down the objects that stay behind.
  */
-export async function deleteDriveItems(env: CloudflareEnv, roots: DriveRow[]): Promise<number> {
+type Undeletable = "refuse" | "keep" | "leave";
+
+/** Tells the page that the person may choose to go on (`leaveFiles`). */
+const FILES_NOT_DELETED = "FILES_NOT_DELETED";
+
+/**
+ * Permanently removes items, their descendants and the stored objects, for a person. Each file is deleted from the store
+ * its row names; rows go after their objects, so a failure leaves rows to retry rather than orphans. When a file cannot be
+ * deleted now it refuses with 503 and removes only the rows of files whose object is gone, unless the person chose to
+ * leave those files behind. While the database is restored it refuses: a restore that is undone brings the rows back, and no
+ * backup holds the files.
+ */
+export async function deleteDriveItems(
+	env: CloudflareEnv,
+	roots: DriveRow[],
+	options: { actorUserId: string; leaveFiles: boolean },
+): Promise<number> {
+	const before = await databaseState(env);
+	const check = async () => {
+		if (before.state === "whole" && isSameDatabase(before, await databaseState(env))) return;
+		throw new DriveRefusal(409, "The database is being restored, so nothing was deleted. Try again when that is done.");
+	};
+	const undeletable = options.leaveFiles ? "leave" : "refuse";
+	return (await removeDriveItems(env, roots, undeletable, options.actorUserId, check)).count;
+}
+
+/**
+ * `deleteDriveItems` for the daily job, which goes on without the files it cannot delete now: with `giveUp` it leaves
+ * their objects behind, else those rows and the folders above them stay for a later run and are in `kept`. `check` runs
+ * once every row is read, right before the first file is deleted; it throws to stop there.
+ */
+export function purgeDriveItems(env: CloudflareEnv, roots: DriveRow[], giveUp: boolean, check: () => Promise<void>) {
+	return removeDriveItems(env, roots, giveUp ? "leave" : "keep", null, check);
+}
+
+async function removeDriveItems(
+	env: CloudflareEnv,
+	roots: DriveRow[],
+	undeletable: Undeletable,
+	actorUserId: string | null,
+	check?: () => Promise<void>,
+): Promise<{ count: number; kept: ReadonlySet<string>; removed: string[] }> {
 	const db = getDb(env);
 	const descendants = await collectDriveDescendants(
 		db,
 		roots.filter((row) => row.kind === "folder").map((row) => row.id),
 	);
-	const all = [...new Map([...roots, ...descendants].map((row) => [row.id, row])).values()];
-	await deleteDriveObjects(env, all);
+	const byId = new Map([...roots, ...descendants].map((row) => [row.id, row]));
+	const kept = new Set<string>();
+	await check?.();
+	const { left, deleted } = await deleteDriveObjects(env, [...byId.values()], undeletable === "refuse");
 	// One statement (the ids go as one JSON value), in one batch with the raise of whoever saw the rows, read while
-	// they are still there.
-	const ids = all.map((row) => row.id);
-	await writeDriveChange(env, [db.delete(driveItems).where(inJsonArray(driveItems.id, ids))], {
-		items: roots.map((row) => row.id),
-		before: true,
-	});
-	return all.length;
+	// they are still there, and with the note of what stays behind: either both are written or neither.
+	const removeRows = (ids: string[], leftBehind: DriveRow[] = []) =>
+		writeDriveChange(
+			env,
+			[...leftFilesNotes(db, leftBehind, actorUserId), db.delete(driveItems).where(inJsonArray(driveItems.id, ids))],
+			{
+				items: roots.map((row) => row.id),
+				before: true,
+			},
+		);
+	if (left.length && undeletable === "refuse") {
+		// Restored from the trash, a file whose object is gone would open as "not found".
+		if (deleted.length) await removeRows(deleted.map((file) => file.id));
+		const which = `${left.length === 1 ? "1 file" : `${left.length} files`}${deleted.length ? "" : ", so nothing was deleted from Drive"}`;
+		throw new DriveRefusal(503, `The file storage did not delete ${which}. Try again in a moment.`, FILES_NOT_DELETED);
+	}
+	const leftBehind = undeletable === "leave" ? left : [];
+	if (undeletable === "keep")
+		for (const file of left)
+			for (let row: DriveRow | undefined = file; row && !kept.has(row.id); row = byId.get(row.parentId ?? ""))
+				kept.add(row.id);
+	const ids = [...byId.keys()].filter((id) => !kept.has(id));
+	if (!ids.length) return { count: 0, kept, removed: [] };
+	await removeRows(ids, leftBehind);
+	if (leftBehind.length)
+		log.warn("drive.files_left_in_storage", { files: leftBehind.length, chosen: actorUserId !== null });
+	return { count: ids.length, kept, removed: ids };
 }
 
-/** Aborts unfinished uploads and deletes stored files, each on the store its row names. */
-async function deleteDriveObjects(env: CloudflareEnv, rows: DriveRow[]): Promise<void> {
-	const byStore = new Map<KiteBucket, string[]>();
-	for (const row of rows) {
-		const bucket = row.kind === "file" && row.objectKey ? await bucketOfItem(env, row) : null;
-		if (!bucket) continue;
-		if (row.status === "uploading" && row.uploadId && bucket.resumeMultipartUpload)
-			await bucket
-				.resumeMultipartUpload(row.objectKey!, row.uploadId)
-				.abort()
-				.catch(() => undefined);
-		byStore.set(bucket, [...(byStore.get(bucket) ?? []), row.objectKey!]);
+const LEFT_FILES_PER_AUDIT_ROW = 100;
+
+function unfinishedUploads(files: DriveRow[]) {
+	const uploads = files.flatMap(({ status, objectKey, uploadId }) =>
+		status === "uploading" && uploadId ? [{ object: objectKey, uploadId }] : [],
+	);
+	return uploads.length ? { uploads } : {};
+}
+
+/**
+ * Writes down the objects that stay in their store once their rows are gone, because after that nothing else names them.
+ * An administrator finds them under Activity and can delete them at the provider; an unfinished upload has no object
+ * yet, so its parts are found by its upload id.
+ */
+function leftFilesNotes(db: AppDatabase, files: DriveRow[], actorUserId: string | null) {
+	const byStore = Map.groupBy(files, (file) => file.storeId ?? DEFAULT_STORE_ID);
+	const entries = [...byStore].flatMap(([storeId, stored]) =>
+		chunkArray(stored, LEFT_FILES_PER_AUDIT_ROW).map((some) => ({
+			actorUserId,
+			action: FILES_LEFT_ACTION,
+			metadata: {
+				storeId,
+				files: some.length,
+				...(actorUserId ? {} : { cleanUp: true }),
+				objects: some.map((file) => file.objectKey),
+				...unfinishedUploads(some),
+			},
+		})),
+	);
+	return auditLogInserts(db, entries);
+}
+
+/**
+ * Aborts unfinished uploads and deletes stored files, each on the store its row names: the ones it did, and `left`.
+ * Every store is looked up before anything is deleted: with `allOrNothing` a store known to be out of reach stops it there.
+ */
+async function deleteDriveObjects(
+	env: CloudflareEnv,
+	rows: DriveRow[],
+	allOrNothing: boolean,
+): Promise<{ left: DriveRow[]; deleted: DriveRow[] }> {
+	const stored = rows.filter((row) => row.kind === "file" && row.objectKey);
+	const left: DriveRow[] = [];
+	const deleted: DriveRow[] = [];
+	const deletions: { files: DriveRow[]; bucket: KiteBucket }[] = [];
+	for (const files of Map.groupBy(stored, (row) => row.storeId ?? DEFAULT_STORE_ID).values()) {
+		try {
+			const bucket = await bucketOfItem(env, files[0]);
+			if (bucket) deletions.push({ files, bucket });
+		} catch (error) {
+			if (!(error instanceof StorageOutOfReachError)) throw error;
+			left.push(...files);
+		}
 	}
-	for (const [bucket, keys] of byStore) await runInChunks(keys, (chunk) => bucket.delete(chunk), 500);
+	if (left.length && allOrNothing) return { left, deleted };
+	for (const { files, bucket } of deletions) {
+		const outcome = await removeFromStore(
+			bucket,
+			files,
+			(file) => file.objectKey!,
+			(some, onDeleted) => deleteFrom(bucket, some, onDeleted),
+		);
+		if (outcome.left.length) log.warn("drive.delete_failed", { files: outcome.left.length, error: outcome.error });
+		left.push(...outcome.left);
+		const failed = new Set(outcome.left);
+		deleted.push(...files.filter((file) => !failed.has(file)));
+	}
+	return { left, deleted };
+}
+
+async function deleteFrom(bucket: KiteBucket, files: DriveRow[], onDeleted: (key: string) => void): Promise<void> {
+	for (const file of files)
+		if (file.status === "uploading" && file.uploadId && bucket.resumeMultipartUpload)
+			await abortMultipart(bucket.resumeMultipartUpload(file.objectKey!, file.uploadId));
+	await runInChunks(
+		files.map((file) => file.objectKey!),
+		(chunk) => deleteFromBucket(bucket, chunk, { timeoutMs: DELETE_TIMEOUT_MS, onDeleted }),
+		500,
+	);
 }

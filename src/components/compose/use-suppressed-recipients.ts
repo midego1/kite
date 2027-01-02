@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { authFetch } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, authFetch } from "@/lib/auth/client";
 import { useSessionUserId } from "@/hooks/use-session-user-id";
 import type { SuppressionReason } from "./suppressed-recipients-utils";
 
@@ -64,4 +64,12 @@ export function useSuppressedRecipients(hasRecipients: boolean): Listed {
 export function forgetSuppressedRecipients() {
 	generation += 1;
 	cached = null;
+}
+
+// A request of an account this tab leaves is never answered (authFetch), so nobody may join it later.
+if (typeof window !== "undefined") {
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, () => {
+		inFlight = null;
+		forgetSuppressedRecipients();
+	});
 }

@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import ts from "typescript";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
+import { checkCatalog } from "./support/catalog-check.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = makeBundleDirectory("kite-i18n-test-");
@@ -36,7 +37,7 @@ await build({
 		contents: `export * from "./src/lib/i18n/message-format-utils.ts";
 			export * as languages from "./src/lib/i18n/language-utils.ts";
 			export { createLanguageLoader } from "./src/lib/i18n/language-loader.ts";
-			export { currentLocale, englishTranslator, setTranslator, t } from "./src/lib/i18n/translator.ts";`,
+			export { currentLocale, currentTranslator, englishTranslator, setTranslator, t } from "./src/lib/i18n/translator.ts";`,
 		resolveDir: root,
 		loader: "ts",
 	},
@@ -53,6 +54,7 @@ await build({
 const {
 	createLanguageLoader,
 	currentLocale,
+	currentTranslator,
 	describeMessage,
 	englishTranslator,
 	formatMessage,
@@ -60,13 +62,6 @@ const {
 	setTranslator,
 	t,
 } = await import(pathToFileURL(outfile).href);
-
-const CATALOGS = Object.fromEntries(
-	["nl", "ar", "ja"].map((language) => [
-		language,
-		JSON.parse(readFileSync(join(root, "src/locales", `${language}.json`), "utf8")),
-	]),
-);
 
 const sourceFiles = (dir) =>
 	readdirSync(dir, { withFileTypes: true, recursive: true })
@@ -199,6 +194,30 @@ test("a key the catalog lacks falls back to English, and context prefixes never 
 	assert.equal(t("menu|Missing"), "Missing");
 	assert.equal(t("{count} new", { count: 1000 }), "1.000 new");
 	assert.equal(createTranslator("en", undefined, {}).t("folder|Archive"), "Archive");
+});
+
+test("English stands in for a missing text with its own plural forms and every value", async () => {
+	const files = "{count, plural, one {# file in {folder}} other {# files in {folder}}}";
+	// Japanese has no "one", French counts 0 as one and Arabic has a "zero": none of that applies to the English shown.
+	for (const [language, count, expected] of [
+		["ja", 1, "1 file in Inbox"],
+		["fr", 0, "0 files in Inbox"],
+		["ar", 1, "1 file in Inbox"],
+		["ja", 2, "2 files in Inbox"],
+	]) {
+		const { t } = createTranslator(language, "en", { Inbox: "translated" });
+		assert.equal(t(files, { count, folder: "Inbox" }), expected, `${language} ${count}`);
+	}
+	const { t } = createTranslator("ja", "ja", { "Hello {name}": "  ", Empty: "" });
+	assert.equal(t("Hello {name}", { name: "Ada" }), "Hello Ada", "a blank translation is a missing one");
+	assert.equal(t("Empty"), "Empty");
+	assert.equal(t("folder|Missing"), "Missing");
+
+	const loader = freshLoader();
+	await loader.apply("nl", "en", "/inbox", async () => DUTCH);
+	assert.equal(currentTranslator().t("Inbox"), "Dutch inbox");
+	assert.equal(currentTranslator().t("{count, plural, one {# file} other {# files}}", { count: 1 }), "1 file");
+	assert.equal(englishTranslator().t(files, { count: 1, folder: "Sent" }), "1 file in Sent", "the server's render");
 });
 
 test("Automatic takes Dutch and Japanese from the browser; Arabic, still a draft, only by choice", () => {
@@ -376,29 +395,119 @@ test("every call is one the catalog check can read, and nothing casts around it"
 	for (const key of keys.keys()) assert.ok(describeMessage(key), `malformed source string: ${key}`);
 });
 
-for (const [language, catalog] of Object.entries(CATALOGS)) {
-	const required = new Intl.PluralRules(language).resolvedOptions().pluralCategories;
+const TRANSLATIONS = languages.INTERFACE_LANGUAGES.filter((language) => language.value !== "en");
 
-	test(`${language}: the catalog has exactly the keys the code uses`, () => {
-		const missing = [...keys.keys()].filter((key) => !catalog[key]?.trim());
-		const extra = Object.keys(catalog).filter((key) => !keys.has(key));
-		assert.deepEqual({ missing, extra }, { missing: [], extra: [] });
-	});
-
-	test(`${language}: placeholders match the source and every plural form is there`, () => {
-		for (const [key, translation] of Object.entries(catalog)) {
-			const source = describeMessage(key);
-			const target = describeMessage(translation);
-			assert.ok(target, `malformed translation of ${key}`);
-			assert.deepEqual(target.names, source.names, `placeholders of ${key}`);
-			if (!source.categories.length) continue;
-			const named = target.categories.filter((category) => !category.startsWith("="));
-			for (const category of required) assert.ok(named.includes(category), `${key} lacks "${category}"`);
-		}
+for (const { value, keptBy } of TRANSLATIONS) {
+	const community = keptBy === "community";
+	const title = community
+		? `${value}: nothing in the catalog is wrong; missing and unused texts are only listed`
+		: `${value}: the catalog has exactly the keys the code uses, with their placeholders and plural forms`;
+	test(title, (context) => {
+		const text = readFileSync(join(root, "src/locales", `${value}.json`), "utf8");
+		const { failures, notes } = checkCatalog({
+			text,
+			keys: keys.keys(),
+			language: value,
+			community,
+			describeMessage,
+		});
+		for (const note of notes) context.diagnostic(note);
+		assert.deepEqual(failures, []);
 	});
 }
 
-test("the language list and the catalogs agree", () => {
-	const values = languages.INTERFACE_LANGUAGES.map((language) => language.value);
-	assert.deepEqual(values, ["en", ...Object.keys(CATALOGS)]);
+const FILES = "{count, plural, one {# file} other {# files}}";
+const MADE_UP_KEYS = ["Inbox", "Hello {name}", "Don't send…", FILES];
+const MADE_UP = {
+	Inbox: "Postvak",
+	"Hello {name}": "Hallo {name}",
+	"Don't send…": "Niet versturen…",
+	[FILES]: "{count, plural, one {# bestand} other {# bestanden}}",
+};
+
+/** Both kinds of language on a made-up catalog: an object, or the file's text. */
+function checkBoth(catalog) {
+	const text = typeof catalog === "string" ? catalog : JSON.stringify(catalog);
+	const check = (community) => checkCatalog({ text, keys: MADE_UP_KEYS, language: "nl", community, describeMessage });
+	return { ours: check(false), community: check(true) };
+}
+
+test("missing and unused texts fail a language we keep and are only listed for a community one", () => {
+	const { ours, community } = checkBoth(MADE_UP);
+	assert.deepEqual(
+		[ours, community],
+		[
+			{ failures: [], notes: [] },
+			{ failures: [], notes: [] },
+		],
+	);
+
+	const { Inbox: _inbox, ...rest } = MADE_UP;
+	const behind = checkBoth({ ...rest, "Hello {name}": " ", "Gone {count}": "Weg {count}" });
+	assert.deepEqual(behind.ours, {
+		failures: ['missing: "Inbox"', 'missing: "Hello {name}"', 'unused: "Gone {count}"'],
+		notes: [],
+	});
+	assert.deepEqual(behind.community, {
+		failures: [],
+		notes: [
+			"nl: 2 missing, shown in English",
+			'missing: "Inbox"',
+			'missing: "Hello {name}"',
+			"nl: 1 no longer used",
+			'unused: "Gone {count}"',
+		],
+	});
+});
+
+test("what is wrong in a catalog fails whoever keeps the language", () => {
+	const without = (key) => {
+		const { [key]: _removed, ...rest } = MADE_UP;
+		return rest;
+	};
+	for (const [wrong, catalog, failure] of [
+		["a lost placeholder", { ...MADE_UP, "Hello {name}": "Hallo" }, /placeholders of Hello/],
+		["a renamed placeholder", { ...MADE_UP, "Hello {name}": "Hallo {naam}" }, /placeholders of Hello/],
+		["a missing plural form", { ...MADE_UP, [FILES]: "{count, plural, other {# bestanden}}" }, /form "one"/],
+		["no plural at all", { ...MADE_UP, [FILES]: "{count} bestanden" }, /form "one"/],
+		["a broken message", { ...MADE_UP, Inbox: "Postvak {" }, /malformed translation of Inbox/],
+		["a value that is no text", { ...MADE_UP, Inbox: 3 }, /not a text: Inbox/],
+		["broken JSON", '{ "Inbox": "Postvak", }', /broken JSON/],
+		["a list", "[]", /one JSON object/],
+		["a key in other capitals", { ...without("Inbox"), inbox: "Postvak" }, /rename "inbox" to "Inbox"/],
+		[
+			"a key with an extra space",
+			{ ...without("Hello {name}"), "Hello  {name} ": "Hallo {name}" },
+			/differs only in form/,
+		],
+		[
+			"a key with another apostrophe and dots",
+			{ ...without("Don't send…"), "Don’t send...": "Niet" },
+			/differs only in form/,
+		],
+	])
+		for (const [kind, { failures }] of Object.entries(checkBoth(catalog)))
+			assert.ok(
+				failures.some((line) => failure.test(line)),
+				`${wrong}, ${kind}: ${failures.join("; ")}`,
+			);
+});
+
+test("a text whose other form is already in the catalog is unused, not a rename", () => {
+	const keys = [...MADE_UP_KEYS, "Reply all"];
+	const catalog = { ...MADE_UP, "Reply All": "Allen beantwoorden", "Reply all": "Allen beantwoorden" };
+	const check = (community) =>
+		checkCatalog({ text: JSON.stringify(catalog), keys, language: "nl", community, describeMessage });
+	assert.deepEqual(check(true), {
+		failures: [],
+		notes: ["nl: 1 no longer used", 'unused: "Reply All"'],
+	});
+	assert.deepEqual(check(false), { failures: ['unused: "Reply All"'], notes: [] });
+});
+
+test("the language list and the catalogs agree, and Dutch and Arabic are ours to keep", () => {
+	const files = readdirSync(join(root, "src/locales")).filter((file) => file.endsWith(".json"));
+	assert.deepEqual(files.sort(), TRANSLATIONS.map((language) => `${language.value}.json`).sort());
+	for (const value of ["nl", "ar"])
+		assert.equal(TRANSLATIONS.find((language) => language.value === value)?.keptBy, undefined, value);
 });

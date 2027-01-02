@@ -257,8 +257,8 @@ test("a reply waiting out its undo window keeps its Undo when another message is
 	const { page, errors } = await openPage(browser, { undoSeconds: 30 });
 	await page.goto(`/inbox/${stored.id}`);
 	await page
-		.locator(".glass-reply-row")
-		.getByRole("button", { name: /^Reply to/ })
+		.locator(".glass-reader-bar")
+		.getByRole("button", { name: /^Reply/ })
 		.click({ timeout: 60_000 });
 	const reply = composer(page).getByRole("textbox", { name: "Message body" });
 	// The docked reply shows before its draft has loaded, and cannot be typed into until then.

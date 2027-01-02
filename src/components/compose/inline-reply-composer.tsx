@@ -48,7 +48,8 @@ function parkingElement() {
  * collapses with its draft kept when its reader goes away.
  */
 export function InlineComposerPortal() {
-	const { open, placement, draftId, inlineFor, inlineSlot, collapseInline, finishInline, popOut } = useCompose();
+	const { open, placement, draftId, inlineFor, inlineSlot, collapseInline, finishInline, popOut, redockInline } =
+		useCompose();
 	const [container] = useState(() => {
 		if (typeof document === "undefined") return null;
 		const element = document.createElement("div");
@@ -85,6 +86,7 @@ export function InlineComposerPortal() {
 			mode="inline"
 			draftIdToLoad={draftId}
 			inline={{
+				shown: !!slot,
 				collapse: (id) => collapseInline(id),
 				finish: (id) => finishInline(id),
 				popOut: (id) => popOut(id),
@@ -94,6 +96,7 @@ export function InlineComposerPortal() {
 				},
 				undone: (id) => {
 					if (!shownRef.current) popOut(id);
+					else if (id) redockInline(id);
 				},
 			}}
 		/>,

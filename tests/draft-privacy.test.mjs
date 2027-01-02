@@ -28,7 +28,7 @@ await build({
 			export { GET as getOriginal } from "./src/app/api/messages/[messageId]/original/route.ts";
 			export { POST as postStar } from "./src/app/api/messages/[messageId]/star/route.ts";
 			export { POST as postRead } from "./src/app/api/messages/[messageId]/read/route.ts";
-			export { POST as postStatus } from "./src/app/api/messages/[messageId]/status/route.ts";
+			export { GET as getStatus, POST as postStatus } from "./src/app/api/messages/[messageId]/status/route.ts";
 			export { GET as listMessages } from "./src/app/api/messages/route.ts";
 			export { GET as getCounts } from "./src/app/api/messages/counts/route.ts";
 			export { GET as getNavigation } from "./src/app/api/messages/navigation/route.ts";
@@ -183,10 +183,11 @@ test("isHiddenDraft hides only another user's draft", () => {
 });
 
 test("another user's draft answers 404 by id; its author still reads it", async (t) => {
-	const { as, params } = await fixture(t);
+	const { as, database, params } = await fixture(t);
 	const one = { messageId: "draft-alice" };
 	assert.equal((await m.getMessage(as("bob", "/api/messages/draft-alice"), params(one))).status, 404);
 	assert.equal((await m.getMetadata(as("bob", "/api/messages/draft-alice/metadata"), params(one))).status, 404);
+	assert.equal((await m.getStatus(as("bob", "/api/messages/draft-alice/status"), params(one))).status, 404);
 	assert.equal((await m.getThread(as("bob", "/api/messages/draft-alice/thread"), params(one))).status, 404);
 	assert.equal(
 		(await m.getThread(as("bob", "/api/messages/draft-alice-alone/thread"), params({ messageId: "draft-alice-alone" })))
@@ -204,6 +205,10 @@ test("another user's draft answers 404 by id; its author still reads it", async 
 	assert.equal(own.status, 200);
 	assert.equal((await own.json()).message.textBody, "Confidential zebra");
 	assert.equal((await m.getMetadata(as("alice", "/api/messages/draft-alice/metadata"), params(one))).status, 200);
+	const ownStatus = await m.getStatus(as("alice", "/api/messages/draft-alice/status"), params(one));
+	assert.deepEqual(await ownStatus.json(), { status: "draft" });
+	const shared = params({ messageId: "mail-1" });
+	assert.equal((await m.getStatus(as("bob", "/api/messages/mail-1/status"), shared)).status, 200);
 	const download = await m.getAttachment(
 		as("alice", "/api/messages/draft-alice/attachments/att-alice"),
 		params(attachment),
@@ -218,6 +223,10 @@ test("another user's draft answers 404 by id; its author still reads it", async 
 	);
 	const bobs = await m.getMessage(as("bob", "/api/messages/draft-bob"), params({ messageId: "draft-bob" }));
 	assert.equal(bobs.status, 200);
+
+	// Without access to the mailbox its mail has no status either.
+	database.db.exec("DELETE FROM mailbox_access WHERE user_id = 'bob'");
+	assert.equal((await m.getStatus(as("bob", "/api/messages/mail-1/status"), shared)).status, 404);
 });
 
 test("lists, search, counts and navigation show each user only their own drafts", async (t) => {

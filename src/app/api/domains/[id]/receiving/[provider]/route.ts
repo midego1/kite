@@ -67,12 +67,14 @@ export async function POST(request: Request, { params }: Params) {
 	if (!provider.success) return NextResponse.json({ error: "Unknown provider" }, { status: 400 });
 	const body = (await request.json().catch(() => ({}))) as { replaceMx?: boolean };
 	try {
-		await setupReceiving(env, domain, provider.data, originOf(env, request), { replaceMx: body.replaceMx === true });
+		const keptAddresses = await setupReceiving(env, domain, provider.data, originOf(env, request), {
+			replaceMx: body.replaceMx === true,
+		});
 		// Resend mail is only taken for a domain that receives through Resend (`intakeProviderMail`): with the MX now
 		// pointing there, an API-only setup would otherwise lose every message with just a warning in the log.
 		if (provider.data === "resend" && domain.receivingProvider !== "resend")
 			await getDb(env).update(domains).set({ receivingProvider: "resend" }).where(eq(domains.id, domain.id));
-		return NextResponse.json({ ok: true }, { headers: noStore });
+		return NextResponse.json({ ok: true, keptAddresses }, { headers: noStore });
 	} catch (error) {
 		if (error instanceof MxConflictError)
 			return NextResponse.json({ error: error.message, code: error.code, records: error.records }, { status: 409 });

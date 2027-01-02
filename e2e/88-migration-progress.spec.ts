@@ -122,6 +122,8 @@ test("the mailbox notice shows the same steps and ends with the result", async (
 	server.landTwo();
 	await expect(notice).toContainText("Applying 2 of 4…");
 
+	// The last line waits for the result to leave by itself, which it does not while the pointer rests on it.
+	await page.mouse.move(5, 5);
 	server.finish();
 	await expect(notice).toContainText("Database updated");
 	await expect(notice).toContainText("4 database updates applied. A safety backup was saved first.");

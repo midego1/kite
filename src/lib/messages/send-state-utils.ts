@@ -46,6 +46,8 @@ export type SendState = {
 	inFlight: boolean;
 	/** Whole minutes a claimed send has been stuck, once it passed `STUCK_SENDING_AFTER_MS`. */
 	stuckMinutes?: number;
+	/** Too old to tell whether it went out: its job is gone. It cannot be taken back as if it was never sent. */
+	outcomeUnknown?: boolean;
 	/** The viewer wrote it, so only they can cancel or edit it. */
 	own: boolean;
 	/** Why it failed; only its author is told. */
@@ -91,6 +93,7 @@ export function getSendStateLabel(
 	now = Date.now(),
 ): SendStateLabel {
 	if (state.status === FAILED_SEND_STATUS) return { kind: "failed", text: "Failed to send" };
+	if (state.outcomeUnknown) return { kind: "stuck", text: "Not known if sent" };
 	if (state.stuckMinutes !== undefined) {
 		const minutes = state.stuckMinutes;
 		return { kind: "stuck", text: `Stuck: still sending after ${minutes} ${minutes === 1 ? "minute" : "minutes"}` };

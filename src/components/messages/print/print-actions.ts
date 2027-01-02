@@ -3,6 +3,7 @@
 import toast from "react-hot-toast";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
 import { formatUserDate } from "@/lib/time/utils";
+import { holdPictureWidths } from "../picture-width-utils";
 import { buildPrintDocument, pdfFileName, toPrintMessage } from "./print-document-utils";
 import type { ReaderPrint } from "./print-menu-types";
 import type { PrintDocumentInput, PrintSource } from "./print-types";
@@ -21,9 +22,13 @@ const PRINT_DATE: Intl.DateTimeFormatOptions = {
 	minute: "2-digit",
 };
 
-function printDocumentInput(sources: PrintSource[]): PrintDocumentInput {
+function printDocumentInput(sources: PrintSource[], drawsImages = true): PrintDocumentInput {
 	const messages = sources.map((source) =>
-		toPrintMessage(source, { sanitize: sanitizeEmailHtml, formatDate: (value) => formatUserDate(value, PRINT_DATE) }),
+		toPrintMessage(source, {
+			sanitize: sanitizeEmailHtml,
+			formatDate: (value) => formatUserDate(value, PRINT_DATE),
+			drawsImages,
+		}),
 	);
 	return { title: messages[0]?.subject ?? "", messages };
 }
@@ -62,6 +67,8 @@ function printInFrame(html: string): Promise<void> {
 				// Focus goes back where it was, so the reader's keys keep working after the dialog.
 				const previous = document.activeElement;
 				try {
+					// Before the page is laid out for paper: a picture in a table keeps its size there too.
+					holdPictureWidths(view.document.images);
 					view.focus();
 					view.print();
 					resolve();
@@ -108,7 +115,7 @@ function saveFile(bytes: Uint8Array, fileName: string) {
 export async function downloadMessagesPdf(sources: PrintSource[]): Promise<void> {
 	if (!sources.length) return;
 	try {
-		const input = printDocumentInput(sources);
+		const input = printDocumentInput(sources, false);
 		const { buildMessagePdf } = await import("./message-pdf");
 		const pdf = buildMessagePdf(input);
 		saveFile(pdf.bytes, pdfFileName(input.title));

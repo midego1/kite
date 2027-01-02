@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { AUTH_ME_QUERY_KEY, AUTH_ME_STALE_TIME_MS, fetchAuthMe } from "@/lib/auth/me-client";
+import { AUTH_ME_QUERY_KEY, AUTH_ME_STALE_TIME_MS, fetchAuthMe, localAuthMe } from "@/lib/auth/me-client";
 import { authMeRetryDelay, authMeTimeoutMs, shouldRetryAuthMe } from "@/lib/auth/me-client-utils";
 
 /**
@@ -14,7 +14,19 @@ export function useAuthMe(enabled = true) {
 	return useQuery({
 		queryKey: AUTH_ME_QUERY_KEY,
 		// A retry gets a shorter timeout than the first attempt; the count resets with every new fetch.
-		queryFn: () => fetchAuthMe(authMeTimeoutMs(queryClient.getQueryState(AUTH_ME_QUERY_KEY)?.fetchFailureCount ?? 0)),
+		queryFn: () => {
+			const ask = () =>
+				fetchAuthMe(authMeTimeoutMs(queryClient.getQueryState(AUTH_ME_QUERY_KEY)?.fetchFailureCount ?? 0));
+			// With mail kept in this browser, the session of the last visit starts the page and the server is asked
+			// right after: its answer replaces this one, and no session there sends the page to sign-in.
+			const local = localAuthMe();
+			if (!local) return ask();
+			return local.then((session) => {
+				if (!session) return ask();
+				setTimeout(() => void queryClient.refetchQueries({ queryKey: AUTH_ME_QUERY_KEY }), 0);
+				return session;
+			});
+		},
 		staleTime: AUTH_ME_STALE_TIME_MS,
 		// A slow or failing first check (a cold isolate right after a deploy) is retried before AuthGuard shows its
 		// error state: a timeout once, other failures twice (me-client-utils.ts).

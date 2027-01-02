@@ -72,12 +72,22 @@ test("every manifest record kind is a known kind with a neutral label", () => {
 });
 
 test("isSameOriginPath accepts a single leading slash only", () => {
-	for (const ok of ["/", "/inbox", "/calendar?date=2026-10-12&event=evt_1", "/settings/import", "/inbox/a%2Fb"])
+	for (const ok of [
+		"/",
+		"/inbox",
+		"/calendar?date=2026-10-12&event=evt_1",
+		"/settings/import",
+		"/inbox/a%2Fb",
+		"/drive//x",
+	])
 		assert.equal(isSameOriginPath(ok), true, ok);
 	for (const bad of [
 		"//evil.example",
 		"//",
 		"/\\evil.example",
+		"/.//evil.example",
+		"/inbox/..//evil.example",
+		"/%2e//evil.example",
 		"/\t/evil.example",
 		"/\n/evil.example",
 		"https://evil.example",

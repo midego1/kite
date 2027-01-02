@@ -8,6 +8,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { buildCallContext } from "@/lib/modules/capability-utils";
 import { moduleHost } from "@/lib/modules/host";
 import type { CapabilityCallContext, CapabilityHandler, JsonValue } from "@/lib/modules/module-types";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { normalizeTimeZone } from "@/lib/time/utils";
 import { recordPaymentFromInput } from "./payment-step";
 import { worthScanning } from "./payment-utils";
@@ -30,6 +31,8 @@ const LEASE_MS = 120_000;
  * forever, as `failStaleBackups` does for backups; the owner sees Try again instead of a silent retry loop.
  */
 const STALE_SCAN_FAILED_AFTER_MS = 30 * 60_000;
+/** How long a scan waits for a file storage that is out of reach before it passes over what it cannot read. */
+const STORAGE_WAIT_LIMIT_MS = 24 * 60 * 60_000;
 const SCAN_STALLED_ERROR = "The scan stopped making progress and could not be resumed.";
 const SCAN_KIND = "finance.scan" as const;
 const STEP_CAPABILITY = "payments";
@@ -191,6 +194,8 @@ type Progress = {
 	skipped: number;
 	cursor: { receivedAt: string; id: string } | null;
 	done: boolean;
+	/** The file storage is out of reach: the safety net goes on with the scan later. */
+	waiting?: boolean;
 };
 
 /** Reads one message and records its payment; true when a row was written. */
@@ -199,15 +204,21 @@ async function recordMessage(ctx: CapabilityCallContext, messageId: string): Pro
 	return !!input && (await recordPaymentFromInput(ctx, input as unknown as DetectStepInput, "scan")) === "recorded";
 }
 
-/** One retry for a passing failure; a message that fails twice is passed over and counted, never retried forever. */
+/**
+ * One retry for a passing failure. While the file storage is out of reach the scan waits at this message instead
+ * (`mayWait`), and the five-minute safety net goes on with it; after a day it passes over what it cannot read. A
+ * message that fails twice is passed over and counted, never retried forever.
+ */
 async function recordWithRetry(
 	ctx: CapabilityCallContext,
 	messageId: string,
-): Promise<"recorded" | "none" | "skipped"> {
+	mayWait: boolean,
+): Promise<"recorded" | "none" | "skipped" | "waiting"> {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			return (await recordMessage(ctx, messageId)) ? "recorded" : "none";
 		} catch (error) {
+			if (mayWait && error instanceof StorageOutOfReachError) return "waiting";
 			if (attempt === 1) {
 				log.warn("finance.scan_message_failed", { messageId, error });
 				return "skipped";
@@ -230,13 +241,14 @@ async function scanPage(ctx: CapabilityCallContext, row: LeasedScan, started: nu
 	let recorded = 0;
 	let skipped = 0;
 	let cursor = after;
+	const mayWait = started - row.startedAt.getTime() < STORAGE_WAIT_LIMIT_MS;
 	for (const message of page.messages) {
 		// At least one message per run, so a slow listing still moves the cursor.
 		if (scanned > 0 && Date.now() - started > RUN_BUDGET_MS) return { scanned, recorded, skipped, cursor, done: false };
+		const outcome = worthScanning(message) ? await recordWithRetry(ctx, message.id, mayWait) : "none";
+		if (outcome === "waiting") return { scanned, recorded, skipped, cursor, done: false, waiting: true };
 		scanned += 1;
 		cursor = { receivedAt: message.receivedAt, id: message.id };
-		if (!worthScanning(message)) continue;
-		const outcome = await recordWithRetry(ctx, message.id);
 		if (outcome === "recorded") recorded += 1;
 		else if (outcome === "skipped") skipped += 1;
 	}
@@ -334,7 +346,7 @@ export const scanPayments: CapabilityHandler = async (raw, cron): Promise<JsonVa
 	}
 	await saveProgress(row, progress, new Date());
 	if (!progress.done) {
-		await enqueueScan(userId);
+		if (!progress.waiting) await enqueueScan(userId);
 	} else {
 		const finished = await ownerScan(userId);
 		if (finished)

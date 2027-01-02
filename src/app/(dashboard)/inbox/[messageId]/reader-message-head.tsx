@@ -10,7 +10,7 @@ import { useT } from "@/lib/i18n/use-t";
 import { formatUserDate } from "@/lib/time/utils";
 import type { ReaderMessageHeadProps } from "./reader-message-head-types";
 
-/** Who the open message is from and to, and when: a definition list in the glass design, a sender line in classic. */
+/** Who the open message is from and to, and when: one line with its details folded in the glass design. */
 export function ReaderMessageHead({
 	glass,
 	message,
@@ -21,6 +21,7 @@ export function ReaderMessageHead({
 	ownAddress,
 	ownAddresses,
 	fullRecipientAddresses,
+	unverified,
 	menu,
 }: ReaderMessageHeadProps) {
 	const t = useT();
@@ -58,15 +59,21 @@ export function ReaderMessageHead({
 	if (glass) {
 		return (
 			<GlassMessageHead
-				from={
-					<>
-						<b dir="auto">{sender}</b> <span dir="ltr">{fromAddress}</span>
-					</>
+				// Another message starts with its own details folded.
+				key={message.id}
+				name={
+					<b dir="auto" className="glass-msg-from">
+						{sender}
+					</b>
 				}
-				to={recipients(toEntries)}
-				cc={ccEntries.length > 0 && recipients(ccEntries)}
-				bcc={bccEntries.length > 0 && recipients(bccEntries)}
-				date={sentOn}
+				message={message}
+				detailsOpen={unverified}
+				details={{
+					from: <span dir="ltr">{fromAddress}</span>,
+					to: recipients(toEntries),
+					cc: ccEntries.length > 0 && recipients(ccEntries),
+					bcc: bccEntries.length > 0 && recipients(bccEntries),
+				}}
 				aside={
 					<>
 						{viaChip}

@@ -4,18 +4,16 @@ import { routeTemplate } from "./src/lib/metrics-route-utils";
 import { createLogger } from "./src/lib/logger.mjs";
 
 import vinextHandler from "vinext/server/fetch-handler";
-import {
-	newInboundRawKey,
-	processInboundMessage,
-	storeRawToR2,
-	type InboundQueueMessage,
-} from "./src/lib/email/inbound";
+import { newInboundRawKey, storeRawToR2, type InboundQueueMessage } from "./src/lib/email/inbound";
 import { enqueueOrDiscard } from "./src/lib/email/inbound-enqueue";
+import { runInboundQueueMessage } from "./src/lib/email/inbound-queue";
+import { resumeLeftBehindRequests } from "./src/lib/agent/email/process";
+import { failOverdueSends, runOutboundQueueMessage } from "./src/lib/email/outbound-queue";
 import {
 	INBOUND_QUEUE_PAYLOAD_TOO_LARGE_REASON,
 	inboundQueuePayloadTooLarge,
 } from "./src/lib/email/inbound-queue-utils";
-import { processOutboundQueue, type OutboundQueueMessage } from "./src/lib/email/send";
+import type { OutboundQueueMessage } from "./src/lib/email/send";
 import {
 	describeQueueMessage,
 	isFinalQueueAttempt,
@@ -38,7 +36,7 @@ import {
 	isDocumentPath,
 } from "./src/lib/security/headers";
 import { getAccountForwardingDestination, wasForwardedByKite } from "./src/lib/email/account-forwarding";
-import { runDatabaseBackup, runScheduledDatabaseBackup } from "./src/lib/backups/runner";
+import { processBackupRunMessage, runScheduledDatabaseBackup } from "./src/lib/backups/runner";
 import { isBackupRunMessage } from "./src/lib/backups/queue-utils";
 import { processBackupObjectsMessage } from "./src/lib/backups/objects";
 import { isBackupObjectsMessage } from "./src/lib/backups/objects-utils";
@@ -46,8 +44,8 @@ import { processRestoreMessage, runRestoreMaintenance } from "./src/lib/backups/
 import { isRestoreJobMessage } from "./src/lib/backups/restore-job-utils";
 import { runStorageMigrationMaintenance } from "./src/lib/storage/migration";
 import { processStorageQueueMessage, runColdStorageSweep, runStorageColdMaintenance } from "./src/lib/storage/cold";
-import { processAttachmentJob, runAttachmentJobMaintenance } from "./src/lib/email/attachment-storage-jobs";
-import { isAttachmentStorageJobMessage } from "./src/lib/email/attachment-storage-jobs-utils";
+import { runAttachmentJobMaintenance } from "./src/lib/email/attachment-storage-jobs";
+import { processMailStorageMessage } from "./src/lib/email/storage-queue";
 import { processAppendSent } from "./src/lib/external-accounts/submit";
 import { isAppendSentMessage } from "./src/lib/external-accounts/submit-utils";
 import { failStaleBackups } from "./src/lib/backups/service";
@@ -57,6 +55,7 @@ import { drainDeleteTombstones, runEmbeddingDrainBatches } from "./src/lib/seman
 import { runSemanticBackfillTick } from "./src/lib/semantic/backfill";
 import { runTrashRetention } from "./src/lib/email/trash-retention";
 import { sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
+import { sweepHeldPlaces } from "./src/lib/email/held-notices";
 import {
 	MAIL_CHANGES_FREQUENT_BUDGET_MS,
 	pruneMailChanges,
@@ -258,10 +257,11 @@ export default {
 		for (const msg of batch.messages) {
 			const started = performance.now();
 			const version = env.CF_VERSION_METADATA?.id ?? "";
+			const final = isFinalQueueAttempt(msg.attempts);
 			try {
 				if (isInboundQueueMessage(msg.body)) {
-					await processInboundMessage(env, msg.body, { finalAttempt: isFinalQueueAttempt(msg.attempts) });
-				} else if (await processAgentQueueMessage(env, msg.body)) {
+					await runInboundQueueMessage(env, msg.body, { final });
+				} else if (await processAgentQueueMessage(env, msg.body, { final })) {
 					// Draft and triage jobs both run through the agent dispatcher.
 				} else if (await processExternalAccountMessage(env, msg.body)) {
 					// A connected account's check or write-back (core, so it runs whatever modules are on).
@@ -272,15 +272,15 @@ export default {
 				} else if (isMailboxPurgeMessage(msg.body)) {
 					await processMailboxPurge(env, msg.body);
 				} else if (isBackupRunMessage(msg.body)) {
-					await runDatabaseBackup(env, msg.body.backupId);
+					await processBackupRunMessage(env, msg.body);
 				} else if (isBackupObjectsMessage(msg.body)) {
-					await processBackupObjectsMessage(env, msg.body);
+					await processBackupObjectsMessage(env, msg.body, { final });
 				} else if (isRestoreJobMessage(msg.body)) {
 					await processRestoreMessage(env, msg.body);
 				} else if (await processStorageQueueMessage(env, msg.body)) {
 					// A storage migration or cold storage sweep batch.
-				} else if (isAttachmentStorageJobMessage(msg.body)) {
-					await processAttachmentJob(env, msg.body);
+				} else if (await processMailStorageMessage(env, msg.body, { final })) {
+					// An attachment storage batch, or what a storage outage left to do.
 				} else if (isAppendSentMessage(msg.body)) {
 					await processAppendSent(env, msg.body);
 				} else if (
@@ -288,7 +288,7 @@ export default {
 					msg.body !== null &&
 					(msg.body as { kind?: unknown }).kind === "email.scheduled"
 				) {
-					await processOutboundQueue(env, msg.body as OutboundQueueMessage);
+					await runOutboundQueueMessage(env, msg.body as OutboundQueueMessage, { final });
 				} else {
 					throw new Error("Unknown queue message type");
 				}
@@ -340,6 +340,8 @@ export default {
 			);
 			// Raw MIME nothing references a day after intake (a message the queue gave up on).
 			ctx.waitUntil(sweepOrphanedRawMail(env, now).catch((error) => logger.error("email.raw_sweep_failed", { error })));
+			// What notices held during a restore left behind.
+			ctx.waitUntil(sweepHeldPlaces(env).catch((error) => logger.error("inbound.places_sweep_failed", { error })));
 			// Cold storage: starts a fresh sweep for every class with an enabled rule (docs/specs/drive-storage.md §10).
 			ctx.waitUntil(
 				runColdStorageSweep(env, now).catch((error) => logger.error("storage.cold_sweep_failed", { error })),
@@ -358,6 +360,13 @@ export default {
 					.catch((error) => logger.error("backup.stale_recover_failed", { error }))
 					.then(() => runOperationalAlerts(env, now))
 					.catch((error) => logger.error("alerts.evaluation_failed", { error })),
+			);
+			// Mail that still waits a day after its time is marked failed, so its author learns that it did not go out.
+			ctx.waitUntil(
+				failOverdueSends(env, now).catch((error) => logger.error("outbound.overdue_check_failed", { error })),
+			);
+			ctx.waitUntil(
+				resumeLeftBehindRequests(env, now).catch((error) => logger.error("assistant_email.resume_failed", { error })),
 			);
 			// One audit row per MCP tool call: pruned in bounded batches every five minutes so heavy use cannot outgrow it.
 			ctx.waitUntil(

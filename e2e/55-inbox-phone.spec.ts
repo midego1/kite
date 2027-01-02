@@ -135,6 +135,9 @@ test("starring and marking a row read or unread from its ⋯ sheet has a real ef
 	await sheet2.getByRole("button", { name: "Mark as read" }).click();
 	await expect(sheet2).toHaveCount(0);
 	await expect.poll(readNow).toBe(true);
+	// The specs share this account: no starred message stays behind.
+	const unstarred = await api.post(`/api/messages/${message.id}/star`);
+	expect(await unstarred.json()).toEqual({ starred: false });
 	await api.dispose();
 });
 

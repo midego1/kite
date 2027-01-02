@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { showUndoToast } from "@/components/ui/undo-toast";
 import { announceSuggestionChange, postSuggestion, undoAction } from "@/components/agent/suggestion-card-actions";
 import type { SuggestionBlockProps } from "@/components/agent/suggestion-card-types";
+import { getAuthHeaders } from "@/lib/auth/client";
 import { cancelLinkLine, documentLine, modelFieldsNote, priceText } from "@/lib/finance/text-utils";
 import type { SubscriptionPayload } from "@/lib/finance/types";
 import { getUserTimeZone } from "@/lib/time/utils";
@@ -31,7 +32,7 @@ function useAttachmentName(messageId: string, attachmentId: string | null): stri
 	useEffect(() => {
 		if (!attachmentId) return;
 		let live = true;
-		fetch(`/api/messages/${encodeURIComponent(messageId)}`, { credentials: "same-origin" })
+		fetch(`/api/messages/${encodeURIComponent(messageId)}`, { credentials: "same-origin", headers: getAuthHeaders() })
 			.then((response) => (response.ok ? (response.json() as Promise<MessageDetail>) : null))
 			.then((detail) => {
 				const found = detail?.attachments?.find((item) => item.id === attachmentId);

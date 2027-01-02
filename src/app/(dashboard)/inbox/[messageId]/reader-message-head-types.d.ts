@@ -12,6 +12,8 @@ export type ReaderMessageHeadProps = {
 	ownAddress: string;
 	ownAddresses: string[];
 	fullRecipientAddresses: boolean;
+	/** Something about the sender did not check out, so their address is shown without being asked for. */
+	unverified: boolean;
 	/** The message's own star and ⋯ menu. */
 	menu: ReactNode;
 };

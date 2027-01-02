@@ -1,7 +1,7 @@
 import { and, eq, ne, or } from "drizzle-orm";
 import { getDb } from "@/db";
-import { domains, mailboxes } from "@/db/schema";
-import { disableEmailRouting } from "@/lib/cloudflare-api";
+import { domains, mailboxAliases, mailboxes } from "@/db/schema";
+import { disableEmailRouting, ensureEmailRoutingRuleToWorker, RoutedElsewhereError } from "@/lib/cloudflare-api";
 import { deleteDnsRecord } from "@/lib/cloudflare-dns";
 import { deleteEmailRoutingRulesForDomain } from "@/lib/domains/cloudflare-cleanup";
 import { removeMxRecords } from "@/lib/domains/mx-records";
@@ -27,7 +27,7 @@ export async function setupCloudflareReceiving(
 	env: CloudflareEnv,
 	skippedOrManaged: DomainRow,
 	options: { replaceMx: boolean },
-): Promise<void> {
+): Promise<string[]> {
 	const domain = await adoptCloudflareZone(env, skippedOrManaged);
 	if (isManualZone(domain.zoneId)) throw new Error("Cloudflare Email Routing needs a domain on a Cloudflare zone");
 	const foreign = (await listDomainMx(env, domain)).filter((record) => !isCloudflareMx(record.content ?? ""));
@@ -53,9 +53,31 @@ export async function setupCloudflareReceiving(
 		.where(
 			and(eq(domains.userId, domain.userId), or(eq(mailboxes.domainId, domain.id), eq(mailboxes.useAllDomains, true))),
 		);
-	await Promise.allSettled(
-		mailboxRows.map((mailbox) => ensureMailboxDomainRouting(env, db, { ...mailbox, useAllDomains: true })),
-	);
+	// An alias here of a mailbox that lives elsewhere. The mailboxes above bring their own aliases along.
+	const routed = new Set(mailboxRows.map((mailbox) => mailbox.id));
+	const aliasRows = (
+		await db
+			.select({ mailboxId: mailboxAliases.mailboxId, localPart: mailboxAliases.localPart })
+			.from(mailboxAliases)
+			.where(eq(mailboxAliases.domainId, domain.id))
+	).filter((alias) => !routed.has(alias.mailboxId));
+	// An address whose mail a rule in Cloudflare sends elsewhere is left to that rule, and named to the person.
+	const kept: string[] = [];
+	await Promise.allSettled([
+		...mailboxRows.map(async (mailbox) => {
+			kept.push(...(await ensureMailboxDomainRouting(env, db, mailbox, undefined, {})));
+		}),
+		...aliasRows.map(async (alias) => {
+			const address = `${alias.localPart}@${domain.hostname}`;
+			await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, undefined, { newDomain: false }).catch(
+				(error: unknown) => {
+					if (!(error instanceof RoutedElsewhereError)) throw error;
+					kept.push(error.address);
+				},
+			);
+		}),
+	]);
+	return [...new Set(kept)].filter((address) => address.endsWith(`@${domain.hostname}`)).sort();
 }
 
 export async function removeCloudflareReceiving(env: CloudflareEnv, domain: DomainRow): Promise<void> {
@@ -78,16 +100,18 @@ async function removeCloudflareMx(env: CloudflareEnv, domain: DomainRow): Promis
 	}
 }
 
+/** Sets the provider up; returns the addresses on the domain whose mail a rule in Cloudflare keeps sending elsewhere. */
 export async function setupReceiving(
 	env: CloudflareEnv,
 	domain: DomainRow,
 	provider: ConfigurableReceiving,
 	origin: string,
 	options: { replaceMx: boolean },
-): Promise<void> {
+): Promise<string[]> {
 	if (provider === "cloudflare") return setupCloudflareReceiving(env, domain, options);
-	if (provider === "resend") return setupResendReceiving(env, domain, origin, options);
-	return setupSesReceiving(env, domain, origin, options);
+	if (provider === "resend") await setupResendReceiving(env, domain, origin, options);
+	else await setupSesReceiving(env, domain, origin, options);
+	return [];
 }
 
 export async function removeReceiving(

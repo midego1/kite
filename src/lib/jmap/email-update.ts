@@ -6,7 +6,7 @@ import { refuseDraftMove } from "./email-access";
 import { snoozePatch } from "./kite-utils";
 import { unescapePointerToken } from "./pointer-utils";
 import type { messages } from "@/db/schema";
-import type { MailboxRef } from "./types";
+import type { JmapSetError, MailboxRef } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
 
@@ -29,6 +29,8 @@ export function planEmailUpdate(
 	const snoozes = kite && Object.hasOwn(patch, "kite:snoozedUntil");
 	if (row.status === SCREENING_STATUS && (snoozes || touchesMailboxIds(patch)))
 		return { error: { type: "forbidden", description: "Mail held in the Screener is approved or denied in Kite" } };
+	const malformed = malformedPatch(patch);
+	if (malformed) return { error: malformed };
 	const move = targetFromMailboxIds(row, patch, accessible);
 	if (move && "error" in move) return { error: move.error };
 	// Snoozing needs the same access as moving (the web asks full access too), and is judged where the patch leaves
@@ -44,6 +46,25 @@ export function planEmailUpdate(
 	if (move?.folderId !== undefined) set.folderId = move.folderId;
 	if (snooze.set) set.snoozedUntil = snooze.value;
 	return { set };
+}
+
+/** `keywords` or `mailboxIds` in a form that would be skipped: not a set, or given whole and by its entries at once. */
+function malformedPatch(patch: Record<string, unknown>): JmapSetError | null {
+	for (const property of ["keywords", "mailboxIds"]) {
+		if (!Object.hasOwn(patch, property)) continue;
+		if (Object.keys(patch).some((key) => key.startsWith(`${property}/`)))
+			return { type: "invalidPatch", description: `Give ${property} whole or by its entries, not both` };
+		const value = patch[property];
+		// `keywords: null` sets the default, no keywords (RFC 8620 §5.3); an email is always in a mailbox.
+		if (property === "keywords" && value === null) continue;
+		if (!value || typeof value !== "object" || Array.isArray(value))
+			return {
+				type: "invalidProperties",
+				properties: [property],
+				description: `${property} must be an object whose values are true`,
+			};
+	}
+	return null;
 }
 
 /** Where a patched `mailboxIds` puts the message: exactly one JMAP mailbox is supported. */
@@ -130,8 +151,8 @@ function keywordsFromPatch(patch: Record<string, unknown>): { read?: boolean; st
 		if (keyword === KEYWORD_SEEN) result.read = !!value;
 		if (keyword === KEYWORD_FLAGGED) result.starred = !!value;
 	};
-	if (patch.keywords && typeof patch.keywords === "object") {
-		const map = patch.keywords as Record<string, boolean>;
+	if (Object.hasOwn(patch, "keywords")) {
+		const map = (patch.keywords ?? {}) as Record<string, boolean>;
 		result.read = !!map[KEYWORD_SEEN];
 		result.starred = !!map[KEYWORD_FLAGGED];
 	}

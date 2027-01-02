@@ -6,7 +6,7 @@ on:
   # Default types only (opened, synchronize, reopened): a labeled run would skip the required
   # checks, which GitHub counts as passing. Labels take effect on the next push or reopen.
   pull_request:
-  # Dispatched on release/next by release-pr.yml, whose GITHUB_TOKEN push starts no run (docs/releasing.md).
+  # Run by hand from the Actions tab when needed (docs/releasing.md).
   workflow_dispatch:
 
 concurrency:
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Fetch the base commit
@@ -67,29 +67,33 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - if: github.event_name == 'pull_request'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - id: areas
         if: github.event_name == 'pull_request'
         run: node scripts/changed-areas.mjs HEAD^1
 
-  mission-validation:
-    name: Mission validation
+  mission-parts:
+    # What `npm run check:mission` runs, less build:node and test:e2e (their own jobs below), over three jobs side by
+    # side: one after another they took 16 to 28 minutes. tests/ci-workflows.test.mjs fails when a task is in none of
+    # the jobs or in two. `bundles` writes the generated files the tests import; in the static part typecheck does that.
+    name: Mission validation (${{ matrix.part }})
     needs: changes
     # Runs when the changes job could not tell (it failed), so a broken check never skips the web jobs.
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Boat bills per runner start (the $20 plan allows 12 starts a minute, 60 an
-    # hour, 200 a day and 277 h of boat-large a month), so only this job uses it by
-    # default: on every run whose actor rules hold below. Mission validation took a
+    # hour, 200 a day and 277 h of boat-large a month; the three parts are three
+    # starts), so only this job uses it by default: on every run whose actor rules
+    # hold below. Before the split, Mission validation took a
     # median 842 s on ubuntu-latest; the Boat figure (417 s) rests on only 3 jobs,
     # and this change's own run took 508 s with a cache-miss npm ci.
     # Boat runs jobs of a public repo only for its allowed GitHub users and never
     # for bots (it cancels the job), so Boat is used only when the actor is in the
     # list below (the one place to edit; runs-on cannot read env), the run was not
-    # rerun by someone else, and a PR is the actor's own. Bot merges to main
-    # (auto-merge), release/next dispatches and everything else run on
-    # ubuntu-latest, which also keeps main validated when Boat is down.
+    # rerun by someone else, and a PR is the actor's own. Bot merges to main and
+    # everything else runs on ubuntu-latest, which also keeps main validated when
+    # Boat is down.
     # Kill switch: the repository variable BOAT_CI set to off puts every job of this
     # workflow on ubuntu-latest (unset means on). It does not free a job already
     # queued (its runs-on is resolved): set it, cancel the waiting run, then rerun or
@@ -99,12 +103,23 @@ jobs:
     # unset). Only boat-small, boat and boat-large fit the plan; a typo makes Boat
     # refuse the job.
     runs-on: ${{ (vars.BOAT_CI != 'off' && contains(fromJSON('["midego1"]'), github.actor) && github.triggering_actor == github.actor && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.user.login == github.actor))) && (vars.BOAT_RUNNER || 'boat-large') || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # The longest part (coverage) takes from 7 to about 13 minutes, depending on the hosted runner.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: static
+            tasks: typecheck typecheck:relay lint quality:check docs:check build quality:report test:relay:integration
+          - part: tests
+            tasks: bundles test
+          - part: coverage
+            tasks: bundles test:coverage
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every job restores the same node_modules, saved right after a clean `npm ci` so
@@ -122,10 +137,8 @@ jobs:
         with:
           path: node_modules
           key: ${{ steps.node-modules.outputs.cache-primary-key }}
-      - name: Run the worker validation contract (e2e runs in the sharded E2E jobs)
-        run: npm run check:mission
-        env:
-          MISSION_SKIP_TASKS: build:node,test:e2e
+      - name: Run this part of the worker validation contract
+        run: npm run quality:timings -- ${{ matrix.tasks }}
       - name: Summarize timings and coverage
         if: always()
         run: node scripts/quality/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
@@ -133,34 +146,60 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mission-validation-evidence
+          name: mission-validation-evidence-${{ matrix.part }}
           path: test-results/
           retention-days: 14
 
+  mission-validation:
+    # The required check for the three parts above; it works like the E2E gate below.
+    name: Mission validation
+    needs: [changes, mission-parts]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to have succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          WEB: ${{ needs.changes.outputs.web }}
+          PARTS_RESULT: ${{ needs.mission-parts.result }}
+        run: |
+          if [ "$CHANGES_RESULT" = "success" ] && [ "$WEB" = "false" ] && [ "$PARTS_RESULT" = "skipped" ]; then
+            echo "Only the Mac app changed; Mission validation had nothing to check."
+            exit 0
+          fi
+          if [ "$PARTS_RESULT" != "success" ]; then
+            echo "::error::The Mission validation parts finished as '$PARTS_RESULT', not 'success'."
+            exit 1
+          fi
+          echo "All Mission validation parts succeeded."
+
   e2e:
-    # The suite runs one test at a time against a shared database, so a single
-    # runner needs about 20 minutes. Each job runs two slices of 20 side by side
+    # The suite runs one test at a time against a shared database, about three hours
+    # of tests in all. Each job runs two slices of 28 side by side
     # (scripts/quality/e2e-pair.mjs), because a slice mostly waits on the app, not
     # the CPU; each slice starts its own dev server and database and is planned from
     # e2e/timings.json so every slice takes about as long (scripts/quality/e2e-shard.mjs).
     # Public repositories get standard runners for free; the job count is the only
     # knob, kept low enough that a pull request's jobs fit the account's concurrent-job limit.
-    name: E2E (shard ${{ matrix.shard }} of 10)
+    # The count is in the job name, the matrix and E2E_PAIR below; change all three together.
+    name: E2E (shard ${{ matrix.shard }} of 14)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     # Stays on ubuntu-latest: measured on boat-large the shards took 718-896 s against
     # 586-804 s here, because a slice mostly waits and does not use the CPU. Do not retry.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Hosted runners differ: the same tests take from 0.8 to 1.25 times their usual time, setup included.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every job restores the same node_modules, saved right after a clean `npm ci` so
@@ -195,7 +234,7 @@ jobs:
       - name: Run two end-to-end slices side by side
         run: npm run quality:timings -- test:e2e:pair
         env:
-          E2E_PAIR: ${{ matrix.shard }}/10
+          E2E_PAIR: ${{ matrix.shard }}/14
       - name: Summarize timings and flaky tests
         if: always()
         run: node scripts/quality/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
@@ -210,7 +249,7 @@ jobs:
           retention-days: 14
 
   e2e-gate:
-    # The ten shards are not required checks one by one (a matrix has no stable single name);
+    # The fourteen shards are not required checks one by one (a matrix has no stable single name);
     # this one job is. `if: always()` makes it run when a shard fails or is cancelled instead of
     # being skipped, and a skipped required check counts as passing, so every result other than
     # success fails it. The one exception: the changes job found that only the Mac app changed,
@@ -318,7 +357,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every job restores the same node_modules, saved right after a clean `npm ci` so
@@ -365,7 +404,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every job restores the same node_modules, saved right after a clean `npm ci` so

@@ -2,13 +2,17 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, CheckCircle2, LoaderCircle, MailPlus } from "lucide-react";
+import { ArrowRight, CheckCircle2, LoaderCircle, MailPlus } from "lucide-react";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { OnboardingChecklistCard } from "@/components/admin-onboarding-checklist-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { AddedDomainNotice, WakingRulesNotice } from "@/components/domain-conflict-notices";
+import { addedDomainNotes } from "@/lib/domains/catch-all-utils";
+import { useDomainConflicts } from "@/components/use-domain-conflicts";
+import { AddDomainActions } from "./add-domain-actions";
 import { checkDomain, createDomain, createMailbox, getDomains } from "./utils";
 import type { DomainCreateResult, DomainPreflight } from "./types";
 import { SkipDnsSwitch } from "@/components/skip-dns-switch";
@@ -39,8 +43,11 @@ export function OnboardingClient() {
 	const [domainId, setDomainId] = useState("");
 	const [localPart, setLocalPart] = useState("me");
 	const [error, setError] = useState<string | null>(null);
-	const [mxConflict, setMxConflict] = useState(false);
+	/** What was last shown of the domain's MX records and catch-all; continuing confirms exactly that. */
+	const conflicts = useDomainConflicts();
 	const [loading, setLoading] = useState(false);
+	/** What the added domain's answer said about addresses whose mail Kite does not get. */
+	const [notes, setNotes] = useState<string[]>([]);
 
 	useEffect(() => {
 		void getDomains()
@@ -54,7 +61,8 @@ export function OnboardingClient() {
 			.catch(() => undefined);
 	}, []);
 
-	async function addDomain(replaceMxRecords = false) {
+	/** Adds the domain; what is on screen of its MX records and catch-all is what was agreed to. */
+	async function addDomain() {
 		setLoading(true);
 		setError(null);
 
@@ -80,21 +88,23 @@ export function OnboardingClient() {
 			return;
 		}
 
-		finishDomain(await createDomain(checkedDomain.hostname, { enableSending: sendingRequested, replaceMxRecords }));
+		finishDomain(
+			await createDomain(checkedDomain.hostname, {
+				enableSending: sendingRequested,
+				...conflicts.shown,
+			}),
+		);
 	}
 
 	function finishDomain({ ok, data }: { ok: boolean; data: DomainCreateResult }) {
 		setLoading(false);
 		if (!ok || !data.domain) {
-			if (data.code === "MX_RECORDS_CONFLICT") {
-				setMxConflict(true);
-				setError(null);
-				return;
-			}
+			if (conflicts.ask(data, conflicts.shown)) return;
 			setError(data.error ?? "Failed to add domain");
 			return;
 		}
-		setMxConflict(false);
+		conflicts.forget();
+		setNotes(addedDomainNotes(data));
 		setDomainId(data.domain.id);
 		setStep(2);
 	}
@@ -106,7 +116,7 @@ export function OnboardingClient() {
 		const revision = ++domainCheckRevision.current;
 		setDomainChecking(true);
 		setError(null);
-		setMxConflict(false);
+		conflicts.forget();
 		const result = await checkDomain(normalized);
 		if (revision !== domainCheckRevision.current) return;
 		setDomainChecking(false);
@@ -170,7 +180,7 @@ export function OnboardingClient() {
 									if (domainCheck?.hostname !== e.target.value.toLowerCase().trim()) {
 										setDomainCheck(null);
 										setEnableSending(false);
-										setMxConflict(false);
+										conflicts.forget();
 									}
 								}}
 								onBlur={() => void inspectDomain()}
@@ -185,7 +195,7 @@ export function OnboardingClient() {
 								setDomainChecking(false);
 								setSkipDns(checked);
 								setError(null);
-								setMxConflict(false);
+								conflicts.forget();
 							}}
 							disabled={loading}
 						/>
@@ -223,37 +233,20 @@ export function OnboardingClient() {
 								)}
 							</>
 						)}
-						{mxConflict && (
-							<div className="auth-caution space-y-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
-								<div className="flex items-start gap-3">
-									<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-									<p className="text-sm leading-6">
-										Existing MX records deliver mail to another provider. Continuing deletes those records and replaces
-										them with Cloudflare Email Routing, so the previous provider will stop receiving mail.
-									</p>
-								</div>
-								<Button
-									onClick={() => void addDomain(true)}
-									disabled={loading}
-									className="h-10 w-full [@media(pointer:coarse)]:h-11"
-								>
-									{loading ? "Replacing MX records..." : "Delete MX records and continue"}
-								</Button>
-							</div>
-						)}
-						{!mxConflict && (
-							<Button
-								onClick={() => void addDomain()}
-								disabled={!hostname || loading || domainChecking}
-								className="h-10 w-full [@media(pointer:coarse)]:h-11"
-							>
-								{loading ? "Adding..." : "Add domain"}
-							</Button>
-						)}
+						{!skipDns && domainCheck?.wakingRules && <WakingRulesNotice found={domainCheck.wakingRules} />}
+						<AddDomainActions
+							mxRecords={conflicts.mxRecords}
+							catchAll={conflicts.catchAll}
+							changed={conflicts.changed}
+							loading={loading}
+							disabled={!hostname || domainChecking}
+							onAdd={() => void addDomain()}
+						/>
 					</>
 				)}
 				{step === 2 && (
 					<>
+						<AddedDomainNotice notes={notes} />
 						<div className="space-y-2">
 							<Label htmlFor="localPart">Mailbox address</Label>
 							<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">

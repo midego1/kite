@@ -3,6 +3,7 @@ import { InboxThreadingSettings } from "@/components/settings/inbox-threading-se
 import { LabelColorsSettings } from "@/components/settings/label-colors-settings";
 import { MessageLabelsSetting } from "@/components/settings/message-labels-setting";
 import { LayoutSyncSetting } from "@/components/settings/layout-sync-setting";
+import { LocalCopySetting } from "@/components/settings/local-copy-setting";
 import { RecipientAddressSettings } from "@/components/settings/recipient-address-settings";
 import { RemoteImageSettings } from "@/components/settings/remote-image-settings";
 import { InboxShortcutsSettings } from "@/components/settings/inbox-shortcuts-settings";
@@ -28,6 +29,7 @@ export default function SettingsInboxPage() {
 							<MessageLabelsSetting />
 							<RecipientAddressSettings />
 							<RemoteImageSettings />
+							<LocalCopySetting />
 							<InboxShortcutsSettings />
 						</SettingRows>
 					</SettingsCardSection>

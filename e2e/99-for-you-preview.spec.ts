@@ -260,6 +260,24 @@ test("Dismiss and a card action inside the preview return focus to the row", asy
 	const { context, page } = await openAs(browser, account, account.mailboxId);
 	try {
 		await page.goto("/for-you");
+		await expect(page.locator("[data-for-you-entry]")).toHaveCount(3);
+
+		// Either action takes its row off the list at the next refresh, which may come before focus is looked at. So
+		// the refreshed list is held back while the row is still there, and let through afterwards.
+		let letThrough: () => void = () => {};
+		let gate: Promise<void> | null = null;
+		const holdList = () => {
+			gate = new Promise((resolve) => (letThrough = resolve));
+		};
+		await page.route(
+			(url) =>
+				url.pathname === "/api/agent/suggestions" &&
+				![...url.searchParams.keys()].some((key) => key === "messageId" || key === "threadId"),
+			async (route) => {
+				await gate;
+				await route.fallback();
+			},
+		);
 
 		// A card action (Discard, inside the reader card's block) resolves the suggestion; the reply row's
 		// own request to discard its draft disables the button clicked, which used to blur focus to nowhere
@@ -267,17 +285,123 @@ test("Dismiss and a card action inside the preview return focus to the row", asy
 		const replyLink = pageEntry(page, reply.subject!).getByRole("link").first();
 		await pageEntry(page, reply.subject!).hover({ position: START });
 		await expect(popover(page)).toBeVisible();
+		holdList();
 		await popover(page).getByRole("button", { name: "Discard" }).click();
 		await expect(popover(page)).toHaveCount(0);
 		await expect(replyLink).toBeFocused();
+		letThrough();
+		await expect(pageEntry(page, reply.subject!)).toHaveCount(0);
 
 		// The preview's own Dismiss does the same.
 		const phishingLink = pageEntry(page, phishing.subject!).getByRole("link").first();
 		await pageEntry(page, phishing.subject!).hover({ position: START });
 		await expect(popover(page)).toBeVisible();
+		holdList();
 		await popover(page).getByRole("button", { name: "Dismiss" }).click();
 		await expect(popover(page)).toHaveCount(0);
 		await expect(phishingLink).toBeFocused();
+		letThrough();
+		await expect(pageEntry(page, phishing.subject!)).toHaveCount(0);
+	} finally {
+		await closeAll(account, restore, context);
+	}
+});
+
+/** Tab until `target` has focus, as a keyboard user would. */
+async function tabTo(page: Page, target: ReturnType<Page["locator"]>) {
+	for (let step = 0; step < 60 && !(await target.evaluate((node) => node === document.activeElement)); step++)
+		await page.keyboard.press("Tab");
+	await expect(target).toBeFocused();
+}
+
+test("after Dismiss and Discard on the For you page the next card has the focus, and the empty page once none is left", async ({
+	browser,
+}) => {
+	const restore = await useFakeProvider(api, fake);
+	const { account, reply } = await setUp();
+	const { context, page } = await openAs(browser, account, account.mailboxId);
+	try {
+		await page.goto("/for-you");
+		const entries = page.locator("[data-for-you-entry]");
+		await expect(entries).toHaveCount(3);
+		// Whichever is first; the reply among them is taken off with Discard, the others with Dismiss.
+		const ids = await entries.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-for-you-entry")!));
+		const entry = (id: string) => page.locator(`[data-for-you-entry="${id}"]`);
+		const link = (id: string) => entry(id).getByRole("link").first();
+		// The middle one first: the one after it takes the focus. Then that one, the last: the one before it does.
+		const steps = [
+			{ off: ids[1], next: ids[2] },
+			{ off: ids[2], next: ids[0] },
+			{ off: ids[0], next: null },
+		];
+		await tabTo(page, link(ids[1]));
+		for (const { off, next } of steps) {
+			const isReply = (await entry(off).textContent())!.includes(reply.subject!);
+			await expect(popover(page)).toBeVisible();
+			await expect(popover(page).getByRole("button", { name: "Dismiss" })).toBeVisible();
+			await page.keyboard.press("ArrowDown");
+			await tabTo(page, popover(page).getByRole("button", { name: isReply ? "Discard" : "Dismiss" }));
+			await page.keyboard.press("Enter");
+			await expect(entry(off)).toHaveCount(0);
+			if (next) await expect(link(next)).toBeFocused();
+		}
+		await expect(page.locator(":focus")).toHaveText("Nothing needs your attention right now.");
+	} finally {
+		await closeAll(account, restore, context);
+	}
+});
+
+test("dismissing the ticked suggestions with the keyboard keeps the focus on the list", async ({ browser }) => {
+	const restore = await useFakeProvider(api, fake);
+	const { account } = await setUp();
+	const { context, page } = await openAs(browser, account, account.mailboxId);
+	try {
+		await page.goto("/for-you");
+		const entries = page.locator("[data-for-you-entry]");
+		await expect(entries).toHaveCount(3);
+		const last = (await entries.last().getAttribute("data-for-you-entry"))!;
+		await entries.first().getByRole("checkbox").click();
+		await tabTo(page, page.getByRole("button", { name: "Dismiss (1)" }));
+		await page.keyboard.press("Enter");
+		await expect(entries).toHaveCount(2);
+		await expect(entries.first().getByRole("link").first()).toBeFocused();
+		await expect(page.locator(`[data-for-you-entry="${last}"]`)).toHaveCount(1);
+
+		await page.getByRole("checkbox", { name: "Select all" }).click();
+		await tabTo(page, page.getByRole("button", { name: "Dismiss (2)" }));
+		await page.keyboard.press("Enter");
+		await expect(entries).toHaveCount(0);
+		await expect(page.locator(":focus")).toHaveText("Nothing needs your attention right now.");
+	} finally {
+		await closeAll(account, restore, context);
+	}
+});
+
+test("Undo on the Dismiss notice, and Dismiss of ticked suggestions with the mouse, leave the focus in the list", async ({
+	browser,
+}) => {
+	const restore = await useFakeProvider(api, fake);
+	const { account, phishing } = await setUp();
+	const { context, page } = await openAs(browser, account, account.mailboxId);
+	try {
+		await page.goto("/for-you");
+		const entries = page.locator("[data-for-you-entry]");
+		await expect(entries).toHaveCount(3);
+		await pageEntry(page, phishing.subject!).hover({ position: START });
+		await popover(page).getByRole("button", { name: "Dismiss" }).click();
+		await expect(entries).toHaveCount(2);
+		await page.getByRole("button", { name: "Undo" }).click();
+		await expect(entries).toHaveCount(3);
+		const back = pageEntry(page, phishing.subject!).getByRole("link").first();
+		await expect(back).toBeFocused();
+		// Also once the notice is gone.
+		await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+		await expect(back).toBeFocused();
+
+		await entries.first().getByRole("checkbox").click();
+		await page.getByRole("button", { name: "Dismiss (1)" }).click();
+		await expect(entries).toHaveCount(2);
+		await expect(entries.first().getByRole("link").first()).toBeFocused();
 	} finally {
 		await closeAll(account, restore, context);
 	}

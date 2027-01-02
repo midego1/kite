@@ -1,4 +1,5 @@
 import { getAuthHeaders } from "@/lib/auth/client";
+import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import type { ImportMessagesResult, ImportProgressHandler } from "./import-messages-types";
 
 export async function importMessageFiles(
@@ -16,6 +17,8 @@ export async function importMessageFiles(
 
 	return new Promise((resolve, reject) => {
 		const request = new XMLHttpRequest();
+		const endWork = beginUnfinishedWork();
+		request.onloadend = endWork;
 		request.open("POST", "/api/import/messages");
 		getAuthHeaders().forEach((value, key) => request.setRequestHeader(key, value));
 		request.upload.onprogress = (event) => {

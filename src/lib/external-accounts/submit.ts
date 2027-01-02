@@ -10,6 +10,7 @@ import { openImapSession } from "@/lib/imap/session";
 import { createLogger } from "@/lib/logger.mjs";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { SmtpReplyError } from "@/lib/smtp/errors";
+import { foundOrGone, StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { submitMessage } from "@/lib/smtp/session";
 import type { SmtpLogin } from "@/lib/smtp/types";
 import { connectRefusal } from "./access";
@@ -265,23 +266,36 @@ export async function sendViaSubmission(
 
 /**
  * Stores the bytes about to go out and names them on the still queued row at once, so whatever happens next (a crash
- * mid-send, "delivery unknown") the object belongs to a message and is deleted with it.
+ * mid-send, "delivery unknown") the object belongs to a message and is deleted with it. A store that does not take them
+ * throws `StorageOutOfReachError`: nothing was submitted, so the send can wait (`deliverEmail`).
  */
 async function storeSentRaw(env: CloudflareEnv, messageId: string, key: string, raw: Uint8Array): Promise<void> {
-	await env.BUCKET.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
+	try {
+		await env.BUCKET.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
+	} catch (error) {
+		log.warn("external.submit.store_failed", { messageId, error });
+		throw new StorageOutOfReachError();
+	}
 	await getDb(env)
 		.update(messages)
 		.set({ rawR2Key: key })
 		.where(and(eq(messages.id, messageId), eq(messages.status, "queued")));
 }
 
-/** A send that certainly did not go out keeps no stored bytes. */
+/**
+ * A send that certainly did not go out keeps no stored bytes. The row names them until the store has deleted them, so a
+ * file that stays behind goes with the message later. It never hides why the send failed.
+ */
 async function dropSentRaw(env: CloudflareEnv, messageId: string, key: string): Promise<void> {
-	await getDb(env)
-		.update(messages)
-		.set({ rawR2Key: null })
-		.where(and(eq(messages.id, messageId), eq(messages.rawR2Key, key)));
-	await env.BUCKET.delete(key);
+	try {
+		await env.BUCKET.delete(key);
+		await getDb(env)
+			.update(messages)
+			.set({ rawR2Key: null })
+			.where(and(eq(messages.id, messageId), eq(messages.rawR2Key, key)));
+	} catch (error) {
+		log.warn("external.submit.drop_failed", { messageId, error });
+	}
 }
 
 /** Queues the Sent copy at the provider (spec §7.4); it never holds up or fails the send. */
@@ -300,7 +314,7 @@ async function appendToSent(
 	rawR2Key: string,
 	alreadyTriedId: string | null,
 ): Promise<"saved" | "present"> {
-	const object = await env.BUCKET.get(rawR2Key);
+	const object = await foundOrGone(env, rawR2Key, () => env.BUCKET.get(rawR2Key));
 	if (!object) throw new Error("The sent message is no longer stored");
 	const raw = new Uint8Array(await object.arrayBuffer());
 	const session = await withAccountCredential(

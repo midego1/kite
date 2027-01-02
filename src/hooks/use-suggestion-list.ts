@@ -10,10 +10,12 @@ const store = createSuggestionListStore((url) => authFetch(url), {
 });
 if (typeof window !== "undefined") {
 	// Signed in to another account: the readers on screen load its suggestions. Signed out: they only empty, since
-	// a request now would be refused and send the page to the sign-in screen.
-	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, (event) =>
-		store.reset({ reload: (event as CustomEvent<AuthSessionChangedDetail>).detail?.authenticated === true }),
-	);
+	// a request now would be refused and send the page to the sign-in screen. Starting over: the readers mount again
+	// and ask by themselves, while those still on screen would ask for the other account's mailbox.
+	window.addEventListener(AUTH_SESSION_CHANGED_EVENT, (event) => {
+		const detail = (event as CustomEvent<AuthSessionChangedDetail>).detail;
+		store.reset({ reload: detail?.authenticated === true && !detail.startOver });
+	});
 	window.addEventListener(AGENT_SUGGESTION_EVENT, store.scheduleRefresh);
 	window.addEventListener("kite:messages-changed", store.scheduleRefresh);
 }

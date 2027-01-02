@@ -16,12 +16,15 @@ import { createTopic, listSubscriptions, setTopicPolicy, subscribeHttps } from "
 import { getCallerIdentity } from "@/lib/aws/sts";
 import { hasMx, isInboundSmtpMx, MX_UNCHECKED, publishMx, removeMx } from "@/lib/domains/receiving-dns";
 import { isManualZone } from "@/lib/domains/provision";
+import { createLogger } from "@/lib/logger.mjs";
 import type { SesReceivingState } from "@/lib/aws/aws-types";
 import type { ReceivingStep, SesReceivingView } from "@/lib/aws/ses-receiving-types";
 import type { DomainRow } from "@/lib/domains/types";
 import { openSetting, sealSetting } from "@/lib/security/secret-box";
 
 export const SES_OBJECT_PREFIX = "inbound/";
+const log = createLogger("inbound");
+
 // AWS resource names from before the rename to Kite. Setup and cleanup find
 // existing resources in customers' accounts by these names, so they stay.
 const RULE_SET = "mailflare-inbound";
@@ -42,6 +45,22 @@ export async function getSesReceivingState(env: CloudflareEnv): Promise<SesRecei
 		return JSON.parse(value) as SesReceivingState;
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * How long the bucket keeps a mail Kite did not fetch. Each is deleted once it is in Kite, so this is for the ones that
+ * could not be: with a restore of the database that stopped half way, that can take days.
+ */
+const SES_KEEP_DAYS = 30;
+
+/** Before a restore: buckets set up by earlier releases delete a mail after a day. Never throws. */
+export async function keepSesMailForRestore(env: CloudflareEnv): Promise<void> {
+	try {
+		const state = await getSesReceivingState(env);
+		if (state) await putExpiryLifecycle(await requireAwsConfig(env), state.bucket, SES_OBJECT_PREFIX, SES_KEEP_DAYS);
+	} catch (error) {
+		log.warn("ses.keep_longer_failed", { error });
 	}
 }
 
@@ -112,7 +131,7 @@ export async function setupSesReceiving(
 			},
 		],
 	});
-	await putExpiryLifecycle(config, state.bucket, SES_OBJECT_PREFIX, 1).catch(() => undefined);
+	await putExpiryLifecycle(config, state.bucket, SES_OBJECT_PREFIX, SES_KEEP_DAYS).catch(() => undefined);
 
 	state.topicArn = await createTopic(config, TOPIC_NAME);
 	await setTopicPolicy(config, state.topicArn, {

@@ -2,20 +2,19 @@
 
 import * as Popover from "@radix-ui/react-popover";
 import { Plus, SlidersHorizontal, UsersRound } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { AllMailboxesFilter } from "@/components/all-mailboxes-option";
-import { showOneMailboxAsList } from "@/components/glass/use-inbox-view";
-import { useSelectedMailbox, type MailboxOption } from "@/components/mailbox-provider";
+import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { getMailboxAddress, getMailboxName } from "@/components/mailbox-selector-utils";
 import { useMailboxLabelColor } from "@/components/messages/use-label-colors";
-import { useSidebar } from "@/components/sidebar-state";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useT } from "@/lib/i18n/use-t";
 import { mailboxFolderCount, sumMailboxFolderCount } from "@/lib/mailboxes/mailbox-counts-utils";
 import { visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
 import type { RailMailboxRowProps } from "./rail-mailbox-list-types";
-import { mailboxFilterHref, railTint, splitSwatch } from "./rail-utils";
+import { railTint, splitSwatch } from "./rail-utils";
+import { useChooseMailbox } from "./use-choose-mailbox";
 
 const SIDE_BUTTON_CLASS =
 	"flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-900 pointer-coarse:h-11 pointer-coarse:w-11";
@@ -57,27 +56,15 @@ function RailMailboxRow({ pressed, swatch, name, address, unread, shared, onSele
  */
 export function RailMailboxList() {
 	const t = useT();
-	const { selectedMailbox, setSelectedMailbox, mailboxes, allMailboxes, setAllMailboxes, hiddenMailboxIds } =
-		useSelectedMailbox();
-	const { setMobileOpen } = useSidebar();
+	const { selectedMailbox, mailboxes, allMailboxes, hiddenMailboxIds } = useSelectedMailbox();
 	const user = useCurrentUser();
 	const router = useRouter();
-	const pathname = usePathname();
+	const choose = useChooseMailbox();
 	const colorOf = useMailboxLabelColor();
-	const { counts } = useMessageCounts(null, true, "inbox");
+	// Only once there is a mailbox to count for: the menu is drawn wide for a moment before a saved strip applies.
+	const { counts } = useMessageCounts(null, mailboxes.length > 0, "inbox");
 	if (mailboxes.length === 0) return null;
 	const ids = mailboxes.map((mailbox) => mailbox.id);
-
-	function choose(mailbox: MailboxOption | null) {
-		// Choosing what is already chosen changes no route, so the drawer has to close itself.
-		setMobileOpen(false);
-		// Also for the mailbox already chosen (an account with one mailbox).
-		if (mailbox) showOneMailboxAsList();
-		if (mailbox ? !allMailboxes && mailbox.id === selectedMailbox?.id : allMailboxes) return;
-		if (mailbox) setSelectedMailbox(mailbox);
-		setAllMailboxes(!mailbox);
-		router.push(mailboxFilterHref(pathname));
-	}
 
 	return (
 		<>

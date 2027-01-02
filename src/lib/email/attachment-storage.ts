@@ -3,8 +3,12 @@ import { getDb } from "@/db";
 import { messageAttachments, messages } from "@/db/schema";
 import { chunkArray, queryInChunks } from "@/db/chunk-utils";
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
-import { createLogger } from "@/lib/logger.mjs";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
+import { putWhileMoving } from "@/lib/storage/watched-put";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { isSameDatabase, wasWholeSince } from "@/lib/backups/restore-job-utils";
 import { sha256Hex } from "@/lib/aws/sigv4";
+import { attachmentObjectKey } from "./attachment-name-utils";
 import { materializeMismatchedRaw, repairLostRawLocation, repairMissingObject } from "./attachment-repair";
 import {
 	ATTACHMENT_OBJECT_ROWS_SQL,
@@ -17,6 +21,7 @@ import {
 	toRawLocation,
 } from "./attachment-storage-utils";
 import { createBase64DecodeStream } from "./mime-index-utils";
+import { deleteObjectsOrLater, namedKeys, rememberDeletes } from "./object-deletes";
 import type {
 	AttachmentByteRange,
 	AttachmentRef,
@@ -27,8 +32,6 @@ import type {
 	ReferencedObjectKeys,
 	SharedAttachmentRow,
 } from "./attachment-storage-types";
-
-const log = createLogger("attachments");
 
 /** R2 accepts up to 1,000 keys in one delete call. */
 const R2_DELETE_BATCH = 1000;
@@ -152,14 +155,24 @@ async function openRawRow(env: CloudflareEnv, row: AttachmentRef, range: Attachm
 		const bytes = await repairLostRawLocation(env, row.id);
 		return bytes ? openedBytes(bytes, row, range) : null;
 	}
-	return location ? openRawAttachment(env.BUCKET, location, row, range) : null;
+	if (!location) return null;
+	return foundOrGone(env, location.rawKey, () => openRawAttachment(env.BUCKET, location, row, range));
 }
 
 /**
  * The object of an 'object' row; when it is missing, the lazy repair rebuilds the row from its message's raw (a
- * 'raw' row then, or its object put back) and it is read again. Null when it cannot be repaired.
+ * 'raw' row then, or its object put back) and it is read again. Null when it cannot be repaired; while a store that may
+ * hold the object is out of reach it throws instead (`foundOrGone`), so null always means the file is lost.
  */
-async function openObjectRow(
+function openObjectRow(
+	env: CloudflareEnv,
+	row: AttachmentRef,
+	range: AttachmentByteRange | undefined,
+): Promise<{ object: R2ObjectBody } | { repaired: OpenedAttachment } | null> {
+	return foundOrGone(env, row.r2Key, () => findOrRepairObject(env, row, range));
+}
+
+async function findOrRepairObject(
 	env: CloudflareEnv,
 	row: AttachmentRef,
 	range: AttachmentByteRange | undefined,
@@ -175,7 +188,10 @@ async function openObjectRow(
 	return restored ? { object: restored } : null;
 }
 
-/** An attachment's decoded bytes as a stream, or a range of them; null when its content is not in storage. */
+/**
+ * An attachment's decoded bytes as a stream, or a range of them; null when its content is lost. Storage that is out of
+ * reach throws.
+ */
 export async function openAttachment(
 	env: CloudflareEnv,
 	row: AttachmentRef,
@@ -210,7 +226,8 @@ export async function isAttachmentStored(env: CloudflareEnv, row: AttachmentRef)
 async function readRawRow(env: CloudflareEnv, row: AttachmentRef): Promise<ArrayBuffer | null> {
 	const location = await rawLocation(env, row.id);
 	if (location === LOST_LOCATION) return repairLostRawLocation(env, row.id);
-	const opened = location ? await openRawAttachment(env.BUCKET, location, row) : null;
+	const opened =
+		location && (await foundOrGone(env, location.rawKey, () => openRawAttachment(env.BUCKET, location, row)));
 	if (!location || !opened) return null;
 	const bytes = await new Response(opened.body).arrayBuffer();
 	const expected = { size: row.size, sha256: location.sha256 ?? null };
@@ -233,6 +250,21 @@ export async function readAttachmentBytes(
 	const read = await openObjectRow(env, row, options.range);
 	if (!read) return null;
 	return "repaired" in read ? new Response(read.repaired.body).arrayBuffer() : read.object.arrayBuffer();
+}
+
+/**
+ * `readAttachmentBytes`, read once more when the row was repointed meanwhile (a repair, or the admin storage job turning
+ * an object into a 'raw' row), so a file is only reported missing when its current row cannot be read either.
+ */
+export async function readCurrentAttachmentBytes(env: CloudflareEnv, row: AttachmentRef): Promise<ArrayBuffer | null> {
+	const content = await readAttachmentBytes(env, row);
+	if (content) return content;
+	const [current] = await getDb(env)
+		.select(ATTACHMENT_ROW_COLUMNS)
+		.from(messageAttachments)
+		.where(eq(messageAttachments.id, row.id))
+		.limit(1);
+	return current && current.r2Key !== row.r2Key ? readAttachmentBytes(env, current) : null;
 }
 
 /**
@@ -277,30 +309,90 @@ async function insertShared(env: CloudflareEnv, statement: string, params: unkno
 const placeholders = (count: number) => Array.from({ length: count }, () => "?").join(", ");
 
 /**
- * Inserts the row of an object written for it. It names only columns every schema has (plus `sha256` when known, retried
- * without it before migration 0088), so a deploy running ahead of the migration costs one statement per attachment.
+ * The statement that inserts the row of a stored object. It names only columns every schema has, plus `sha256` when
+ * known. With `sharedFrom` the object is the one of that 'object' row, read in the statement itself: when the row no
+ * longer names it, the key is NULL, which the column refuses, so the statement (and the batch it is in) fails instead
+ * of naming an object that may be gone (`docs/specs/attachments-once.md` invariant 5).
+ */
+export function attachmentObjectInsert(
+	row: SharedAttachmentRow,
+	object: { r2Key: string; size: number; sha256?: string; sharedFrom?: string },
+): { sql: string; params: unknown[] } {
+	const key = object.sharedFrom
+		? `(SELECT r2_key FROM message_attachments WHERE id = ? AND r2_key = ? AND ${ATTACHMENT_OBJECT_ROWS_SQL})`
+		: "?";
+	const fixed = [...sharedRowParams(row), object.size];
+	return {
+		sql: `INSERT INTO message_attachments (${SHARED_COLUMNS}${object.sha256 ? ", sha256" : ""})
+			VALUES (${placeholders(fixed.length)}, ${key}${object.sha256 ? ", ?" : ""})`,
+		params: [
+			...fixed,
+			...(object.sharedFrom ? [object.sharedFrom] : []),
+			object.r2Key,
+			...(object.sha256 ? [object.sha256] : []),
+		],
+	};
+}
+
+/**
+ * Whether a batch with `attachmentObjectInsert` rows failed because an object cannot be named (its row is gone, or keys
+ * are unique before migration 0088) or a storage column does not exist yet. Copies that write their own objects, without
+ * a digest, then still work.
+ */
+export function needsOwnObjects(error: unknown): boolean {
+	return (
+		/constraint failed: message_attachments\.r2_key/i.test(String((error as Error)?.message ?? error)) ||
+		!!missingColumnFromError(error)
+	);
+}
+
+/**
+ * Writes `content` as a new object for `row`; the key is unique to the row, so nobody else names it. A store that hangs
+ * counts as out of reach (`putWhileMoving`), and what it may still make of the file is deleted.
+ */
+export async function putAttachmentObject(
+	env: CloudflareEnv,
+	row: SharedAttachmentRow,
+	content: ArrayBuffer,
+): Promise<string> {
+	const r2Key = attachmentObjectKey(row.messageId, row.id);
+	const put = () =>
+		env.BUCKET.put(r2Key, content, {
+			httpMetadata: { contentType: row.contentType },
+			customMetadata: { filename: row.filename, messageId: row.messageId },
+		});
+	await putWhileMoving(content.byteLength, put, async (write) => {
+		// A binding cannot be ended: when the file arrives after all it is deleted then, or by the queue.
+		void write.then(
+			() => deleteObjectsOrLater(env, [r2Key]),
+			() => {},
+		);
+		await rememberDeletes(env, { keys: [r2Key], stores: [] });
+	});
+	return r2Key;
+}
+
+/**
+ * Inserts the row of an object written for it, retried without its digest before migration 0088, so a deploy running
+ * ahead of the migration costs one statement per attachment.
  */
 export async function insertObjectAttachmentRow(
 	env: CloudflareEnv,
 	row: SharedAttachmentRow,
 	object: { r2Key: string; size: number; sha256?: string },
 ): Promise<void> {
-	const params = [...sharedRowParams(row), object.size, object.r2Key];
-	if (object.sha256) {
-		try {
-			await env.DB.prepare(
-				`INSERT INTO message_attachments (${SHARED_COLUMNS}, sha256) VALUES (${placeholders(params.length + 1)})`,
-			)
-				.bind(...params, object.sha256)
-				.run();
-			return;
-		} catch (error) {
-			if (!missingColumnFromError(error)) throw error;
-		}
+	const insert = async (stored: typeof object) => {
+		const { sql, params } = attachmentObjectInsert(row, stored);
+		await env.DB.prepare(sql)
+			.bind(...params)
+			.run();
+	};
+	try {
+		await insert(object);
+	} catch (error) {
+		if (!object.sha256 || !missingColumnFromError(error)) throw error;
+		await insert({ ...object, sha256: undefined });
 	}
-	await env.DB.prepare(`INSERT INTO message_attachments (${SHARED_COLUMNS}) VALUES (${placeholders(params.length)})`)
-		.bind(...params)
-		.run();
 }
 
 /**
@@ -357,27 +449,30 @@ export function shareAttachmentObject(
 	);
 }
 
+/** Whether an 'object' row's object is in storage; false for a 'raw' row, which has none to share. */
+export async function hasOwnObject(env: CloudflareEnv, row: AttachmentRef): Promise<boolean> {
+	return !isRawAttachmentKey(row.r2Key) && !!(await env.BUCKET.head(row.r2Key));
+}
+
 /**
- * Inserts `row` naming an existing object with the same decoded bytes (`sha256`, `size`) that belongs to a message of
- * the same user as `row.messageId`, so content is never linked between accounts (spec §6). Used for a forwarded 'raw'
- * row, which has no object to share; null when there is none.
+ * An 'object' row of the same user with the same decoded bytes (`sha256`, `size`) whose object is in storage, so content
+ * is never linked between accounts (spec §6). Used for the copy of a file that has no object to share; null when there is
+ * none, or when the one found lost its object.
  */
-export function shareAttachmentObjectByDigest(
+export async function findStoredTwin(
 	env: CloudflareEnv,
-	row: SharedAttachmentRow,
+	userId: string,
 	digest: { sha256: string; size: number },
-): Promise<{ r2Key: string; size: number } | null> {
-	return insertShared(
-		env,
-		`INSERT INTO message_attachments (${SHARED_COLUMNS}, sha256)
-			SELECT ?, ?, ?, ?, ?, ?, ?, a.size, a.r2_key, a.sha256
+): Promise<{ id: string; r2Key: string } | null> {
+	const twin = await env.DB.prepare(
+		`SELECT a.id, a.r2_key AS r2Key
 			FROM message_attachments a JOIN messages m ON m.id = a.message_id AND ${ATTACHMENT_OBJECT_ROWS_SQL}
-			WHERE a.sha256 = ? AND a.size = ? AND a.storage = 'object'
-				AND m.user_id = (SELECT user_id FROM messages WHERE id = ?)
-			LIMIT 1
-			RETURNING r2_key AS r2Key, size`,
-		[...sharedRowParams(row), digest.sha256, digest.size, row.messageId],
-	);
+			WHERE a.sha256 = ? AND a.size = ? AND a.storage = 'object' AND m.user_id = ?
+			LIMIT 1`,
+	)
+		.bind(digest.sha256, digest.size, userId)
+		.first<{ id: string; r2Key: string }>();
+	return twin && (await env.BUCKET.head(twin.r2Key)) ? twin : null;
 }
 
 /** The candidate keys that rows still name; read after the deleted rows are gone. */
@@ -408,25 +503,35 @@ async function findReferencedKeys(
  * Deletes the objects of rows that are already gone, keeping every object a remaining row still names
  * (`docs/specs/attachments-once.md` §5.4). Callers delete their rows first: if storage fails afterwards the cost is an
  * orphaned object, never a missing file that another message still uses. It never throws, since the rows are gone
- * and the request has done its work; keys it could not delete are logged (ids only) until an orphan sweep exists.
+ * and the request has done its work; what could not be deleted now is deleted later (`object-deletes.ts`). So is
+ * everything while the database is restored: the rows that name an object may be on their way back.
  */
 export async function deleteUnreferencedObjects(
 	env: CloudflareEnv,
 	candidates: ObjectDeletionCandidates,
 ): Promise<void> {
+	const since = Date.now();
 	let keys: string[];
 	try {
 		keys = planObjectDeletion(candidates, await findReferencedKeys(env, candidates));
-	} catch (error) {
-		const { attachmentKeys, rawKeys } = referenceCheckedKeys(candidates);
-		log.error("attachment.objects_orphaned", { keys: [...attachmentKeys, ...rawKeys], error });
-		keys = planObjectDeletion({ ownedKeys: candidates.ownedKeys }, { attachmentKeys: [], rawKeys: [] });
-	}
-	for (const batch of chunkArray(keys, R2_DELETE_BATCH)) {
-		try {
-			await env.BUCKET.delete(batch);
-		} catch (error) {
-			log.error("attachment.objects_orphaned", { keys: batch, error });
+		const before = keys.length ? await databaseState(env) : null;
+		if (before && !wasWholeSince(before, since)) {
+			// One that has just ended may have been putting rows back while they were read, so they are read again.
+			// This time also the bodies: a mail that came back names those of its own too.
+			if (before.state === "whole") {
+				const named = await namedKeys(env, keys);
+				keys = keys.filter((key) => !named.has(key));
+			}
+			if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env)))
+				return await rememberDeletes(env, { keys, stores: [] });
 		}
+	} catch (error) {
+		// Whether a row still names these is asked again before they are deleted.
+		return rememberDeletes(
+			env,
+			{ keys: planObjectDeletion(candidates, { attachmentKeys: [], rawKeys: [] }), stores: [] },
+			error,
+		);
 	}
+	for (const batch of chunkArray(keys, R2_DELETE_BATCH)) await deleteObjectsOrLater(env, batch);
 }

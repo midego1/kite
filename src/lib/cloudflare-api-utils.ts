@@ -1,4 +1,5 @@
-import type { CfApiError, CfAuth } from "@/lib/cloudflare-api.types";
+import type { CfApiError, CfAuth, CfEmailRoutingRule } from "@/lib/cloudflare-api.types";
+import { isNodeRuntime } from "@/lib/runtime";
 
 export function getCloudflareAuth(env: CloudflareEnv): CfAuth {
 	const token = env.CF_TOKEN?.trim();
@@ -70,6 +71,27 @@ export function getEmailWorkerName(): string {
  * Worker instead of being duplicated.
  */
 export const LEGACY_EMAIL_WORKER_NAMES: readonly string[] = ["mailflare"];
+
+/**
+ * The Workers that hand mail to this Kite; null for any, on Node, where the relay has a name Kite does not know. An
+ * earlier name counts only with `earlier`: on a domain that is new here, such a Worker can be another install.
+ */
+export function kiteWorkerNames(
+	env: Pick<CloudflareEnv, "KITE_RUNTIME"> | undefined,
+	options: { earlier?: boolean } = {},
+): readonly string[] | null {
+	if (isNodeRuntime(env)) return null;
+	return options.earlier ? [getEmailWorkerName(), ...LEGACY_EMAIL_WORKER_NAMES] : [getEmailWorkerName()];
+}
+
+/** Whether a rule takes its mail somewhere without giving it to one of `workers` (null: any Worker is Kite's). */
+export function goesElsewhere(rule: CfEmailRoutingRule, workers: readonly string[] | null): boolean {
+	if (!rule.enabled || !rule.actions?.length) return false;
+	return !rule.actions.some(
+		({ type, value }) =>
+			type === "worker" && (workers === null || !value?.length || value.some((name) => workers.includes(name))),
+	);
+}
 
 /** Rule names Kite generates end in "to <worker>"; others are the user's own and stay as they are. */
 export function renameRouteForWorker(

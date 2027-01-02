@@ -5,17 +5,22 @@ import type { ReactNode } from "react";
 import {
 	clearMailboxesCache,
 	fetchMailboxOptions,
+	isFailedMailboxList,
+	localMailboxOptions,
 	getCachedSemanticSearchAvailable,
 	MAILBOXES_CHANGED_EVENT,
 	isIdentityMailbox,
+	mailboxToShow,
 	SELECTED_MAILBOX_STORAGE_KEY,
 	ALL_MAILBOXES_HIDDEN_STORAGE_KEY,
 	ALL_MAILBOXES_STORAGE_KEY,
 } from "./mailbox-provider-utils";
 import { AUTH_SESSION_CHANGED_EVENT, getClientSessionKey } from "@/lib/auth/client";
+import { tabAccount } from "@/lib/auth/tab-account";
 import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import { PROFILE_AVATAR_CHANGED_EVENT } from "@/lib/profile/avatar-client";
 import type { ProfileNameChangedDetail } from "@/lib/profile/types";
+import { loadWithRetries } from "@/hooks/retry-utils";
 import { useStoredState } from "@/hooks/use-stored-state";
 import type { SendIdentity } from "@/lib/external-accounts/types";
 import { mailboxIdsParam, visibleMailboxIds } from "@/lib/mailboxes/scope-utils";
@@ -91,37 +96,55 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 
 	useEffect(() => {
 		let cancelled = false;
-		const sessionToken = getClientSessionKey();
+		// The account the lists are asked for. The first answer may name it only now, and correct the session key with
+		// it, so the key says nothing about whose list this is; an account this tab took since then does.
+		const askedAs = tabAccount();
+		const isCurrent = () => !cancelled && (askedAs === null || askedAs === tabAccount());
+		const cancel = () => {
+			cancelled = true;
+		};
+		window.addEventListener(AUTH_SESSION_CHANGED_EVENT, cancel);
 
-		fetchMailboxOptions()
-			.then((items) => {
-				if (cancelled || sessionToken !== getClientSessionKey()) return;
-				setMailboxes(items);
-				setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
-				publishStartupStats({ mailboxes: items.length });
+		function show(items: MailboxOption[]) {
+			if (!isCurrent()) return;
+			setMailboxes(items);
+			setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
+			publishStartupStats({ mailboxes: items.length });
 
-				const storedId = localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY);
-				if (storedId) {
-					const found = items.find((mb) => mb.id === storedId);
-					if (found) {
-						setSelectedMailboxState(found);
-						return;
-					}
+			// The server's list after the local copy's: a chosen mailbox that is gone gives way, even to none.
+			const shown = mailboxToShow(items, localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY));
+			setSelectedMailboxState(shown);
+			if (shown) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, shown.id);
+		}
+		const loaded = () => {
+			if (isCurrent()) setIsLoading(false);
+		};
+		// A refresh that failed leaves the local copy's mailboxes, and with them the rows of their lists, on screen.
+		const ask = (showsLocalCopy = false) =>
+			loadWithRetries(() => fetchMailboxOptions(), isCurrent)
+				.then((items) => {
+					if (!showsLocalCopy || !isFailedMailboxList(items)) show(items);
+				})
+				.catch(() => {})
+				.finally(loaded);
+
+		// With mail kept in this browser, the list of the last visit is shown first; the server's then replaces it.
+		const local = localMailboxOptions();
+		if (local) {
+			void local.then((items) => {
+				if (items) {
+					show(items);
+					loaded();
 				}
-
-				const primary = items.find((mb) => mb.isPrimary) ?? items[0] ?? null;
-				if (primary) {
-					setSelectedMailboxState(primary);
-					localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
-				}
-			})
-			.catch(() => {})
-			.finally(() => {
-				if (!cancelled && sessionToken === getClientSessionKey()) setIsLoading(false);
+				return ask(items !== null);
 			});
+		} else {
+			void ask();
+		}
 
 		return () => {
-			cancelled = true;
+			cancel();
+			window.removeEventListener(AUTH_SESSION_CHANGED_EVENT, cancel);
 		};
 	}, []);
 
@@ -154,16 +177,17 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 	}, []);
 
 	useEffect(() => {
-		// Reloads the list in place, keeping the chosen mailbox (now with its fresh From addresses).
+		// Reloads the list in place, keeping the chosen mailbox (now with its fresh From addresses) while it is still there.
 		function reloadMailboxes() {
 			clearMailboxesCache();
 			const sessionToken = getClientSessionKey();
 			fetchMailboxOptions()
 				.then((items) => {
-					if (sessionToken !== getClientSessionKey()) return;
+					// A request that failed says nothing about the mailboxes there are.
+					if (sessionToken !== getClientSessionKey() || isFailedMailboxList(items)) return;
 					setMailboxes(items);
 					setSemanticSearchAvailable(getCachedSemanticSearchAvailable());
-					setSelectedMailboxState((current) => items.find((mailbox) => mailbox.id === current?.id) ?? current);
+					setSelectedMailboxState((current) => mailboxToShow(items, current?.id));
 				})
 				.catch(() => {});
 		}

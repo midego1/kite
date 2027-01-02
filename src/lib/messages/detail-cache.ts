@@ -1,4 +1,5 @@
 import { authFetch, getClientSessionKey } from "@/lib/auth/client";
+import { patchKeptMessages } from "@/lib/local-copy/local-copy";
 import type { Message, ThreadMessage } from "@/hooks/types";
 import type { CachedMessageDetail } from "./detail-cache-types";
 import { CONVERSATION_CACHE_LIMIT, MESSAGE_DETAIL_CACHE_LIMIT, readRecent, rememberRecent } from "./detail-cache-utils";
@@ -51,16 +52,19 @@ function setCachedRead(messageId: string, read: boolean): void {
 export function setCachedMessageRead(messageId: string, read: boolean): void {
 	noteLocalRead(messageId, read);
 	setCachedRead(messageId, read);
+	patchKeptMessages([messageId], { read });
 }
 
 /** A read change this tab made did not land: the cached detail is unread again and the server's answer counts. */
 export function revertCachedMessageRead(messageId: string): void {
 	localReads.delete(messageId);
 	setCachedRead(messageId, false);
+	patchKeptMessages([messageId], { read: false });
 }
 
 /** A message was snoozed or woken (`null`): a later open from the cache must say the same. */
 export function setCachedMessageSnooze(messageId: string, snoozedUntil: string | null): void {
+	patchKeptMessages([messageId], { snoozedUntil });
 	const cached = detailCache.get(messageId);
 	if (cached?.message) detailCache.set(messageId, { ...cached, message: { ...cached.message, snoozedUntil } });
 }

@@ -8,7 +8,7 @@ import { createLogger } from "@/lib/logger.mjs";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
-import { attachmentObjectKey, sanitizeFilename } from "./attachment-name-utils";
+import { sanitizeFilename } from "./attachment-name-utils";
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE } from "./attachment-limits-utils";
 import {
 	ATTACHMENT_ROW_COLUMNS,
@@ -16,9 +16,9 @@ import {
 	insertObjectAttachmentRow,
 	insertRawAttachmentRow,
 	openAttachment,
-	readAttachmentBytes,
+	putAttachmentObject,
+	readCurrentAttachmentBytes,
 	shareAttachmentObject,
-	shareAttachmentObjectByDigest,
 } from "./attachment-storage";
 import {
 	ATTACHMENT_OBJECT_ROWS_SQL,
@@ -30,6 +30,9 @@ import {
 	locateAttachmentParts,
 	rawAttachmentKey,
 } from "./attachment-storage-utils";
+import { MissingAttachmentError } from "./missing-attachment";
+import { rememberDeletes } from "./object-deletes";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import type { AttachmentRow, RawPartLocation, SharedAttachmentRow } from "./attachment-storage-types";
 import type { AttachmentContent, AttachmentMetadata, StoredAttachment } from "./attachment-types";
 
@@ -39,7 +42,11 @@ export { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_SIZE, MAX_TOTAL_ATTACHMENT_SIZE };
 
 export function validateAttachments(attachments: AttachmentContent[]): void {
 	if (attachments.length > MAX_ATTACHMENT_COUNT) {
-		throw new Error(`A message can include at most ${MAX_ATTACHMENT_COUNT} attachments`);
+		// The composer lists no picture that shows in the text, so say that those count too.
+		const pictures = attachments.some((attachment) => attachment.disposition === "inline");
+		throw new Error(
+			`A message can include at most ${MAX_ATTACHMENT_COUNT} ${pictures ? "files, pictures in the text included" : "attachments"}`,
+		);
 	}
 
 	let totalSize = 0;
@@ -57,11 +64,16 @@ export function validateAttachments(attachments: AttachmentContent[]): void {
 }
 
 /**
- * Attachments this isolate read from a stored 'object' row, mapped to that row's id. Only server code that loaded a row
- * it may read adds to it (`storedAttachmentContent`), and a request body cannot reach it, so a client-supplied
- * `storageId` never makes a send share another row's object.
+ * Attachments this isolate read from a stored 'object' row, mapped to that row's id and key. Only server code that
+ * loaded a row it may read adds to it (`storedAttachmentContent`), and a request body cannot reach it, so a
+ * client-supplied `storageId` never makes a send share another row's object.
  */
-const storedSources = new WeakMap<AttachmentContent, string>();
+const storedSources = new WeakMap<AttachmentContent, { id: string; r2Key: string }>();
+
+/** The stored 'object' row these bytes were read from, if any. */
+export function storedSourceOf(attachment: AttachmentContent): { id: string; r2Key: string } | undefined {
+	return storedSources.get(attachment);
+}
 
 /**
  * An attachment's bytes read from `row`, remembered as coming from it so storing it again (a send from a draft, the
@@ -79,29 +91,11 @@ export function storedAttachmentContent(
 		disposition: row.disposition,
 		contentId: row.contentId,
 	};
-	if (!isRawAttachmentKey(row.r2Key)) storedSources.set(attachment, row.id);
+	if (!isRawAttachmentKey(row.r2Key)) storedSources.set(attachment, { id: row.id, r2Key: row.r2Key });
 	return attachment;
 }
 
-/** Writes `content` as a new object of its own and its row; the key is unique to the row, so nobody else names it. */
-async function writeAttachmentObject(
-	env: CloudflareEnv,
-	row: SharedAttachmentRow,
-	content: ArrayBuffer,
-	written: string[],
-	sha256?: string,
-): Promise<string> {
-	const r2Key = attachmentObjectKey(row.messageId, row.id);
-	await env.BUCKET.put(r2Key, content, {
-		httpMetadata: { contentType: row.contentType },
-		customMetadata: { filename: row.filename, messageId: row.messageId },
-	});
-	written.push(r2Key);
-	await insertObjectAttachmentRow(env, row, { r2Key, size: content.byteLength, sha256 });
-	return r2Key;
-}
-
-function storedMetadata(row: SharedAttachmentRow, size: number): AttachmentMetadata {
+export function storedMetadata(row: SharedAttachmentRow, size: number): AttachmentMetadata {
 	return {
 		id: row.id,
 		messageId: row.messageId,
@@ -113,14 +107,23 @@ function storedMetadata(row: SharedAttachmentRow, size: number): AttachmentMetad
 	};
 }
 
-/** Undoes a store that failed part way: its rows first, then the objects it wrote itself, never a shared one. */
-async function rollBackStoredAttachments(env: CloudflareEnv, ids: string[], written: string[]): Promise<void> {
+/**
+ * Undoes a store that failed part way (`cause`): its rows first, then the objects it wrote itself, never a shared one.
+ * A storage that was given up is not asked to delete them now, which can hang as long as the write did.
+ */
+export async function rollBackStoredAttachments(
+	env: CloudflareEnv,
+	ids: string[],
+	written: string[],
+	cause: unknown,
+): Promise<void> {
 	try {
 		if (ids.length) await getDb(env).delete(messageAttachments).where(inArray(messageAttachments.id, ids));
 	} catch (error) {
 		log.error("attachment.rollback_failed", { count: ids.length, error });
 	}
-	await deleteUnreferencedObjects(env, { attachmentKeys: written });
+	if (!(cause instanceof StorageOutOfReachError)) await deleteUnreferencedObjects(env, { attachmentKeys: written });
+	else if (written.length) await rememberDeletes(env, { keys: written, stores: [] }, cause);
 }
 
 /** The raw message a stored message was parsed from: its Mail store key, its bytes and the message's status. */
@@ -178,10 +181,13 @@ async function storeOneAttachment(
 	// A file read from a stored row (a draft being sent) names that row's object; the bytes are written only when the
 	// source has gone meanwhile or keys cannot be shared yet.
 	const source = run.sharing ? storedSources.get(attachment) : undefined;
-	const shared = source ? await shareAttachmentObject(env, row, source) : null;
+	const shared = source ? await shareAttachmentObject(env, row, source.id) : null;
 	const digest = run.digests ? sha256 : undefined;
-	const r2Key = shared?.r2Key ?? (await writeAttachmentObject(env, row, attachment.content, run.written, digest));
-	return { ...storedMetadata(row, shared?.size ?? size), r2Key };
+	if (shared) return { ...storedMetadata(row, shared.size), r2Key: shared.r2Key };
+	const r2Key = await putAttachmentObject(env, row, attachment.content);
+	run.written.push(r2Key);
+	await insertObjectAttachmentRow(env, row, { r2Key, size, sha256: digest });
+	return { ...storedMetadata(row, size), r2Key };
 }
 
 /**
@@ -221,7 +227,7 @@ export async function storeMessageAttachments(
 			stored.push(await storeOneAttachment(env, run, row, attachment, index));
 		}
 	} catch (error) {
-		await rollBackStoredAttachments(env, ids, run.written);
+		await rollBackStoredAttachments(env, ids, run.written, error);
 		throw error;
 	}
 
@@ -229,98 +235,10 @@ export async function storeMessageAttachments(
 }
 
 /**
- * A forwarded 'raw' row has no object to share: its bytes are decoded once and stored as an object, or name one
- * with the same bytes that the same user already has (`sha256`, `size`).
+ * Attachments with their bytes, for handing a message's files to the send path (a draft, or a queued send when it is
+ * delivered). Throws `MissingAttachmentError` naming every file whose content is lost (storage that is out of reach is
+ * another error, worth another try): a mail never goes out without one of its files.
  */
-async function copyRawAttachment(
-	env: CloudflareEnv,
-	source: AttachmentRow,
-	row: SharedAttachmentRow,
-	written: string[],
-): Promise<number | null> {
-	const content = await readAttachmentBytes(env, source);
-	if (!content) return null;
-	const sha256 = await sha256Hex(content);
-	const shared = isAttachmentSharingEnabled(env.ATTACHMENT_SHARING)
-		? await shareAttachmentObjectByDigest(env, row, { sha256, size: content.byteLength })
-		: null;
-	if (shared) return shared.size;
-	await writeAttachmentObject(env, row, content, written, sha256);
-	return content.byteLength;
-}
-
-/**
- * A forwarded 'object' row: its object is shared, or copied when keys cannot be shared yet (before 0088) or
- * `ATTACHMENT_SHARING` is off.
- */
-async function copyObjectAttachment(
-	env: CloudflareEnv,
-	source: AttachmentRow,
-	row: SharedAttachmentRow,
-	written: string[],
-): Promise<number | null> {
-	const shared = isAttachmentSharingEnabled(env.ATTACHMENT_SHARING)
-		? await shareAttachmentObject(env, row, source.id)
-		: null;
-	if (shared) return shared.size;
-	const content = await readAttachmentBytes(env, source);
-	if (!content) return null;
-	await writeAttachmentObject(env, row, content, written);
-	return content.byteLength;
-}
-
-/**
- * Puts a message's attachments on another message (a forward draft). An 'object' row's object is shared rather than
- * copied (`docs/specs/attachments-once.md` §5.3); deleting the draft keeps it, because the original still names it.
- */
-export async function copyMessageAttachments(
-	env: CloudflareEnv,
-	fromMessageId: string,
-	toMessageId: string,
-): Promise<AttachmentMetadata[]> {
-	const db = getDb(env);
-	const rows = await db
-		.select(ATTACHMENT_ROW_COLUMNS)
-		.from(messageAttachments)
-		.where(eq(messageAttachments.messageId, fromMessageId));
-	const copied: AttachmentMetadata[] = [];
-	const ids: string[] = [];
-	const written: string[] = [];
-	try {
-		for (const source of rows) {
-			const row: SharedAttachmentRow = {
-				id: newId("att"),
-				messageId: toMessageId,
-				// Rows stored before names were sanitised keep theirs; the copy gets a clean one.
-				filename: sanitizeFilename(source.filename),
-				contentType: source.contentType,
-				disposition: source.disposition,
-				contentId: source.contentId,
-			};
-			ids.push(row.id);
-			const size = isRawAttachmentKey(source.r2Key)
-				? await copyRawAttachment(env, source, row, written)
-				: await copyObjectAttachment(env, source, row, written);
-			if (size === null) continue;
-			copied.push({
-				id: row.id,
-				messageId: toMessageId,
-				filename: row.filename,
-				type: row.contentType,
-				size,
-				disposition: row.disposition,
-				contentId: row.contentId,
-			});
-		}
-	} catch (error) {
-		// A forward that fails part way leaves the draft without any of the copies, as a failed store does.
-		await rollBackStoredAttachments(env, ids, written);
-		throw error;
-	}
-	return copied;
-}
-
-/** Attachments with their bytes, for handing a draft's files to the send path. */
 export async function loadMessageAttachmentContents(
 	env: CloudflareEnv,
 	messageId: string,
@@ -331,9 +249,15 @@ export async function loadMessageAttachmentContents(
 		.from(messageAttachments)
 		.where(eq(messageAttachments.messageId, messageId));
 	const result: AttachmentContent[] = [];
+	const missing: { id: string; filename: string }[] = [];
 	for (const row of rows) {
-		const content = await readAttachmentBytes(env, row);
+		const content = await readCurrentAttachmentBytes(env, row);
 		if (content) result.push(storedAttachmentContent(row, content));
+		else missing.push({ id: row.id, filename: row.filename });
+	}
+	if (missing.length) {
+		log.error("attachment.send_stopped", { messageId, count: missing.length });
+		throw new MissingAttachmentError(missing);
 	}
 	return result;
 }

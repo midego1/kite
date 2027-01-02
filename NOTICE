@@ -61,6 +61,9 @@ The mail change log behind JMAP's Email/changes, Thread/changes and Mailbox/chan
 (drizzle/migrations/0120_add_mail_changes.sql, src/lib/jmap/changes.ts, src/lib/jmap/changes-utils.ts) is
 adapted from Mailflare commit c9137ca (pull request #154) by Hieu Nguyen (AGPL-3.0).
 
+The reading of a JMAP draft's bodyStructure (src/lib/jmap/draft-body-utils.ts) is adapted from
+Mailflare commit 6342e4a (pull request #563) by Oikantik Basu (AGPL-3.0).
+
 Third-party code
 ----------------
 

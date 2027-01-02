@@ -8,11 +8,33 @@ import {
 	SEND_PENDING_MOVE_REFUSED,
 	isMoveRefusedWhileSending,
 } from "@/lib/messages/send-state-utils";
+import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { getEnv } from "@/lib/cloudflare";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { updateMessageStatusForUser } from "@/lib/user";
 import type { MessageStatusPayload } from "./types";
 import { isAllowedMessageStatus } from "./utils";
+
+/** Only the status, for the undo bar: what became of a message it can no longer take back. */
+export async function GET(request: Request, { params }: { params: Promise<{ messageId: string }> }) {
+	const { messageId } = await params;
+	const env = getEnv();
+	const user = await getCurrentUser(env, request);
+	if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+	const db = getDb(env);
+	const [message] = await db
+		.select({ status: messages.status, mailboxId: messages.mailboxId, userId: messages.userId })
+		.from(messages)
+		.where(eq(messages.id, messageId))
+		.limit(1);
+	const access =
+		message?.mailboxId && !isHiddenDraft(message, user.id)
+			? await getMailboxAccessLevel(db, user, message.mailboxId)
+			: null;
+	if (!access?.canRead) return NextResponse.json({ error: "Not found" }, { status: 404 });
+	return NextResponse.json({ status: message.status });
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ messageId: string }> }) {
 	const { messageId } = await params;

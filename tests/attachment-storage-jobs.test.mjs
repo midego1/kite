@@ -32,7 +32,8 @@ await build({
 				getSharedObjectCounts,
 				verifyAttachmentObjects,
 			} from "./src/lib/email/attachment-storage-report.ts";
-			export { copyMessageAttachments, storeMessageAttachments } from "./src/lib/email/attachments.ts";
+			export { storeMessageAttachments } from "./src/lib/email/attachments.ts";
+			export { insertWithAttachmentsOf } from "./src/lib/email/message-files.ts";
 			export { parseRawMime } from "./src/lib/email/parse.ts";
 			export {
 				isRawBackedMessage,
@@ -65,6 +66,13 @@ await build({
 	logLevel: "silent",
 });
 const m = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+
+/** Forwards one message's files onto another, for the user it belongs to; that one is there, so its insert does nothing. */
+async function copyFiles(env, from, to) {
+	const { userId } = await env.DB.prepare("SELECT user_id AS userId FROM messages WHERE id = ?").bind(to).first();
+	const insert = { toSQL: () => ({ sql: "UPDATE messages SET read = read WHERE id = ?", params: [to] }) };
+	return (await m.insertWithAttachmentsOf(env, from, { messageId: to, userId, insert })).attachments;
+}
 const { utils } = m;
 
 const encoder = new TextEncoder();
@@ -261,7 +269,7 @@ test("reclaim turns verified object rows into 'raw' rows, keeps shared objects, 
 	await deliver(env, "msg-c", "imports/c.eml", "related inside alternative inside mixed, with an inline cid image");
 	await deliver(env, "msg-b", "inbound/2-b.eml", "quoted-printable and uuencode attachments");
 	// A forward draft made before the job shares msg-a's object.
-	await m.copyMessageAttachments(env, "msg-a", "msg-draft");
+	await copyFiles(env, "msg-a", "msg-draft");
 	const before = await contents(env, database);
 	const pending = (await m.getReclaimCounts(env)).pending.rows;
 	assert.ok(pending >= 4);
@@ -304,8 +312,8 @@ test("materialize gives raw rows objects and shared rows their own copies; recla
 	await deliver(env, "msg-c", "imports/c.eml", "two identical attachments", { asRaw: true });
 	await deliver(env, "msg-b", "inbound/2-b.eml", "quoted-printable and uuencode attachments", { asRaw: true });
 	// msg-b's object rows are shared by a draft and by the message sent from it.
-	await m.copyMessageAttachments(env, "msg-b", "msg-draft");
-	await m.copyMessageAttachments(env, "msg-draft", "msg-sent");
+	await copyFiles(env, "msg-b", "msg-draft");
+	await copyFiles(env, "msg-draft", "msg-sent");
 	const before = await contents(env, database);
 	const rawRows = rows(database).filter((row) => row.storage === "raw").length;
 	assert.ok(rawRows >= 3);
@@ -492,7 +500,7 @@ test("materialize leaves a row whose raw message is gone, and repoints nothing a
 test("un-share leaves a row alone that was repointed while its copy was written", async () => {
 	const { env, database, bucket } = await setup();
 	await deliver(env, "msg-b", "inbound/2-b.eml", "quoted-printable and uuencode attachments");
-	await m.copyMessageAttachments(env, "msg-b", "msg-draft");
+	await copyFiles(env, "msg-b", "msg-draft");
 	const [draftRow] = rows(database).filter((row) => row.messageId === "msg-draft");
 	const put = bucket.put.bind(bucket);
 	bucket.put = async (key, ...rest) => {
@@ -546,7 +554,7 @@ test("before migrations 0088 and 0090 the jobs answer that the update is pending
 test("materialize never removes an object a forward still names when the source message goes away mid-write", async () => {
 	const { env, database, bucket } = await setup();
 	const parsed = await deliver(env, "msg-a", "inbound/1-a.eml", "multipart/mixed");
-	await m.copyMessageAttachments(env, "msg-a", "msg-draft");
+	await copyFiles(env, "msg-a", "msg-draft");
 	const [original] = rows(database).filter((row) => row.messageId === "msg-a");
 	await run(env, "reclaim");
 	// msg-a's row is raw now; its old object stays because the forward draft still names it.

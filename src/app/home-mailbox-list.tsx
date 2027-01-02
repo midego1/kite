@@ -56,16 +56,18 @@ function Row({ email, selected, unread, starred, appName, showFolder, decided, o
 					<span className="glass-row-flags text-xs">{showFolder && viewTitle(email.folder)}</span>
 					<span className="glass-row-when">{email.sample?.when}</span>
 					{/* The line takes the direction of its words, so a mirrored page still cuts English at its end. */}
-					<span dir="auto" className="glass-row-text">
-						<span className="glass-row-subject">{email.subject}</span>{" "}
-						<span className="glass-row-preview">{email.preview}</span>
-					</span>
-					{labels && (
-						<span className="glass-row-box">
-							<span className="text-xs text-glass-ink-2">Example</span>
-							{labels.screening && !decided && <span className="home-row-badge">New sender</span>}
+					<span className="glass-row-line">
+						<span dir="auto" className="glass-row-text">
+							<span className="glass-row-subject">{email.subject}</span>{" "}
+							<span className="glass-row-preview">{email.preview}</span>
 						</span>
-					)}
+						{labels && (
+							<span className="glass-row-box">
+								<span className="text-xs text-glass-ink-2">Example</span>
+								{labels.screening && !decided && <span className="home-row-badge">New sender</span>}
+							</span>
+						)}
+					</span>
 				</button>
 			</div>
 			<button

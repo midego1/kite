@@ -7,7 +7,7 @@ import { selectRow } from "@/lib/db/pending-columns";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { newId } from "@/lib/ids";
 import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
-import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { routeNewMailbox } from "@/lib/mailboxes/provision-routing";
 import { enableScreenerForNewMailbox } from "@/lib/screener/settings";
 
 export async function GET(request: Request) {
@@ -73,6 +73,8 @@ export async function POST(request: Request) {
 		.limit(1);
 	if (alias) return NextResponse.json({ error: "An alias already uses this address" }, { status: 409 });
 	const id = newId("mbx");
+	// Existing API and MCP clients keep the previous behavior when this is omitted.
+	const useAllDomains = parsed.data.useAllDomains ?? true;
 	await db.insert(mailboxes).values({
 		id,
 		userId: ownerUserId,
@@ -80,11 +82,11 @@ export async function POST(request: Request) {
 		localPart,
 		displayName: parsed.data.displayName,
 		type: mailboxType,
+		useAllDomains,
 	});
 	try {
-		await ensureMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains: true });
+		await routeNewMailbox(env, db, { id, domainId: domain.id, localPart, useAllDomains });
 	} catch (error) {
-		await db.delete(mailboxes).where(eq(mailboxes.id, id));
 		return NextResponse.json(
 			{ error: error instanceof Error ? error.message : "Failed to create Cloudflare routing rule" },
 			{ status: 502 },

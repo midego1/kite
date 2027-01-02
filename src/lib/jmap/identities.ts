@@ -1,8 +1,6 @@
-import { and, eq } from "drizzle-orm";
-import { agentDraftMetadata, messages } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { messages } from "@/db/schema";
 import { sendEmail } from "@/lib/email/send";
-import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
-import { loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { listSendIdentities } from "@/lib/external-accounts/identities";
 import { jmapSendsAsConnected } from "./app-scope-utils";
@@ -10,6 +8,7 @@ import { submissionConfirmedSuppressed } from "./compose-utils";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
 import { currentEmailState, getEmailState, stateAfterWrites } from "./state";
+import { loadSubmission, submissionFailure } from "./submission";
 import { JmapError, invalidArguments } from "./errors";
 import { identityDigest, maxChangesArgument } from "./changes-utils";
 import { trackWrite } from "./changes";
@@ -98,33 +97,6 @@ export const identitySet: JmapMethodHandler = async (ctx, args) => {
 };
 
 /**
- * The key user's own draft in the identity's mailbox, or the SetError to answer: another account's message is
- * `invalidProperties`, and an AI draft is `forbidden` until it is reviewed in Kite, as /api/send enforces
- * (upstream Mailflare #225).
- */
-async function loadSubmittableDraft(ctx: JmapContext, emailId: string, mailboxId: string) {
-	const [draft] = await ctx.db
-		.select()
-		.from(messages)
-		.where(and(eq(messages.id, emailId), eq(messages.status, "draft")))
-		.limit(1);
-	if (!draft || draft.userId !== ctx.auth.userId || draft.mailboxId !== mailboxId)
-		return {
-			error: { type: "invalidProperties", properties: ["emailId"], description: "Not a draft of this account" },
-		} as const;
-	const [agentDraft] = await ctx.db
-		.select({ draftId: agentDraftMetadata.draftId })
-		.from(agentDraftMetadata)
-		.where(eq(agentDraftMetadata.draftId, draft.id))
-		.limit(1);
-	if (agentDraft)
-		return {
-			error: { type: "forbidden", description: "Review and confirm this AI draft in Kite before sending" },
-		} as const;
-	return { draft } as const;
-}
-
-/**
  * EmailSubmission/set: send a draft. Kite's send writes a fresh Sent row,
  * so the draft is removed afterwards and the submission id is the sent
  * message's id; onSuccessDestroyEmail / onSuccessUpdateEmail are honoured
@@ -147,14 +119,8 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 			notCreated[creationId] = { type: "invalidProperties", properties: ["identityId"] };
 			continue;
 		}
-		const submittable = await loadSubmittableDraft(ctx, emailId, identity.mailboxId);
-		if ("error" in submittable) {
-			notCreated[creationId] = submittable.error;
-			continue;
-		}
-		const { draft } = submittable;
 		try {
-			const attachments = await loadMessageAttachmentContents(ctx.env, draft.id);
+			const { draft, html, attachments, messageId } = await loadSubmission(ctx, emailId, identity.mailboxId);
 			const result = await trackWrite(ctx, () =>
 				sendEmail(ctx.env, {
 					userId: ctx.auth.userId,
@@ -164,12 +130,13 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 					bcc: draft.bccAddr ?? undefined,
 					subject: draft.subject ?? "(no subject)",
 					text: draft.textBody ?? undefined,
-					html: draft.htmlBody ?? undefined,
+					html: html ?? undefined,
 					inReplyTo: draft.inReplyTo,
 					references: draft.references,
 					threadId: draft.threadId,
 					mailboxId: identity.mailboxId,
 					attachments,
+					messageId,
 					publicOrigin: ctx.origin,
 					// Only an app token with `mail:send` may send from a connected account (decision 8 of the macOS plan).
 					connectedAccounts: jmapSendsAsConnected(ctx.auth),
@@ -194,11 +161,7 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 				mdnBlobIds: [],
 			};
 		} catch (error) {
-			// RFC 8621 §7.5: recipients the server will not send to; here, addresses on the bounce and complaint list.
-			notCreated[creationId] =
-				error instanceof SuppressedRecipientError
-					? { type: "invalidRecipients", invalidRecipients: error.addresses, description: error.message }
-					: { type: "forbidden", description: error instanceof Error ? error.message : "Send failed" };
+			notCreated[creationId] = submissionFailure(error);
 		}
 	}
 

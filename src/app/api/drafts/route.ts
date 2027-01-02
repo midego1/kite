@@ -8,8 +8,12 @@ import { messageColumnsWithoutBodies, withStoredBodies } from "@/lib/messages/bo
 import { requireSessionUser } from "@/lib/api/auth";
 import type { SessionUser } from "@/lib/auth/types";
 import { newId } from "@/lib/ids";
+import { draftVersion } from "@/lib/email/draft-version";
 import { buildSnippet } from "@/lib/email/parse";
-import { copyMessageAttachments } from "@/lib/email/attachments";
+import { insertWithAttachmentsOf } from "@/lib/email/message-files";
+import { storedFileRefusal } from "@/lib/email/missing-attachment";
+import { withoutNewUnansweredPictures } from "@/lib/email/inline-picture-utils";
+import type { AttachmentMetadata } from "@/lib/email/attachment-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import { getDraftSender, readDraftPayload } from "./utils";
@@ -54,6 +58,22 @@ async function readableForwardSource(db: AppDatabase, user: SessionUser, message
 	return access?.canRead ? source.id : null;
 }
 
+/**
+ * A forwarded quote can name a picture the original did not carry, or whose file is no longer stored. The new draft does
+ * not keep it. In the same write as the draft, so that a failure leaves nothing behind.
+ */
+function dropMissingPictures(db: AppDatabase, draftId: string, html: string, files: (AttachmentMetadata | null)[]) {
+	const copied = files.filter((file) => file !== null);
+	const kept = withoutNewUnansweredPictures(html, null, copied);
+	if (kept === html) return [];
+	return [
+		db
+			.update(messages)
+			.set({ htmlBody: kept || null })
+			.where(eq(messages.id, draftId)),
+	];
+}
+
 export async function POST(request: Request) {
 	const env = getEnv();
 	const { user, error } = await requireSessionUser(env, request);
@@ -78,7 +98,7 @@ export async function POST(request: Request) {
 	const text = input.text ?? "";
 	const html = input.html ?? "";
 
-	await db.insert(messages).values({
+	const insert = db.insert(messages).values({
 		id: draftId,
 		userId: user.id,
 		mailboxId: sender.mailboxId,
@@ -98,7 +118,34 @@ export async function POST(request: Request) {
 		threadId: input.threadId || null,
 	});
 
+	let attachments: AttachmentMetadata[] = [];
+	let missing: string[] = [];
+	if (!forwardSourceId) await insert;
+	else {
+		try {
+			// The draft arrives with the files it forwards, or not at all.
+			const also = (files: (AttachmentMetadata | null)[]) => dropMissingPictures(db, draftId, html, files);
+			const target = { messageId: draftId, userId: user.id, insert, also };
+			({ attachments, missing } = await insertWithAttachmentsOf(env, forwardSourceId, target));
+		} catch (err) {
+			const refusal = storedFileRefusal(err);
+			if (refusal) return refusal;
+			throw err;
+		}
+	}
 	await markAiAssistedDraft(db, draftId, input.aiAssisted);
-	const attachments = forwardSourceId ? await copyMessageAttachments(env, forwardSourceId, draftId) : [];
-	return NextResponse.json({ draft: { id: draftId, attachments } });
+	const { fromAddr } = sender;
+	const version = draftVersion({
+		fromAddr,
+		toAddr: input.to,
+		ccAddr: input.cc,
+		bccAddr: input.bcc,
+		subject: input.subject,
+		textBody: text,
+		htmlBody: html,
+	});
+	return NextResponse.json({
+		// Files of the original that are no longer stored, so the forward goes without them: the composer says which.
+		draft: { id: draftId, version, attachments, ...(missing.length ? { missingAttachments: missing } : {}) },
+	});
 }

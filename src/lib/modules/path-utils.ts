@@ -6,5 +6,6 @@ export function isSameOriginPath(value: unknown): value is string {
 		const code = value.charCodeAt(index);
 		if (code < 0x20 || code === 0x7f) return false;
 	}
-	return true;
+	// Dot segments can leave a second slash in front (`/.//host`), which a router may read as another host.
+	return !new URL(value, "http://kite.invalid").pathname.startsWith("//");
 }

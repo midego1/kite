@@ -7,8 +7,10 @@ import { selectRow } from "@/lib/db/pending-columns";
 import { requireSessionUser } from "@/lib/api/auth";
 import { newId } from "@/lib/ids";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 import { mailboxSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
-import { ensureMailboxDomainRouting, getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { getMailboxesDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { routeNewMailbox } from "@/lib/mailboxes/provision-routing";
 import { isAddressDelivered, isAssistantAddressTaken } from "@/lib/email/routing";
 import { listScreenerSettings, enableScreenerForNewMailbox } from "@/lib/screener/settings";
 import { aiOffMailboxIds } from "@/lib/agent/mailbox-ai";
@@ -63,20 +65,23 @@ export async function GET(request: Request) {
 		getAgentEnabled(env),
 		getMailboxesDomainAddresses(db, rows),
 	]);
-	return NextResponse.json({
-		mailboxes: rows.map((mailbox) => ({
-			...mailbox,
-			...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
-				? { displayName: user.name, hasAvatar: !!user.avatarKey }
-				: {}),
-			senderAddresses: senderAddresses.get(mailbox.id) ?? [],
-			externalIdentities: identities.get(mailbox.id) ?? [],
-			screener: screener.get(mailbox.id) ?? null,
-			aiDisabled: aiOff.has(mailbox.id),
-		})),
-		canCreateShared: user.role === "admin",
-		semanticSearchAvailable: semanticSettings.enabled && assistantEnabled,
-	});
+	return NextResponse.json(
+		{
+			mailboxes: rows.map((mailbox) => ({
+				...mailbox,
+				...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
+					? { displayName: user.name, hasAvatar: !!user.avatarKey }
+					: {}),
+				senderAddresses: senderAddresses.get(mailbox.id) ?? [],
+				externalIdentities: identities.get(mailbox.id) ?? [],
+				screener: screener.get(mailbox.id) ?? null,
+				aiDisabled: aiOff.has(mailbox.id),
+			})),
+			canCreateShared: user.role === "admin",
+			semanticSearchAvailable: semanticSettings.enabled && assistantEnabled,
+		},
+		{ headers: { [ANSWER_USER_HEADER]: user.id } },
+	);
 }
 
 export async function POST(request: Request) {
@@ -122,6 +127,7 @@ export async function POST(request: Request) {
 	if (collision) return NextResponse.json(collision, { status: 409 });
 
 	const id = newId("mbx");
+	const useAllDomains = parsed.data.useAllDomains === true;
 	await db.insert(mailboxes).values({
 		id,
 		userId: ownerUserId,
@@ -129,11 +135,11 @@ export async function POST(request: Request) {
 		localPart,
 		displayName: parsed.data.displayName,
 		type: mailboxType,
+		useAllDomains,
 	});
 	try {
-		await ensureMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains: true });
+		await routeNewMailbox(env, db, { id, domainId: domain.id, localPart, useAllDomains });
 	} catch (err) {
-		await db.delete(mailboxes).where(eq(mailboxes.id, id));
 		const message = err instanceof Error ? err.message : "Failed to create Cloudflare routing rule";
 		return NextResponse.json({ error: message }, { status: 502 });
 	}

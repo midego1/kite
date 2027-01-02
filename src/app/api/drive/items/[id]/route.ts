@@ -22,5 +22,6 @@ export const DELETE = withModule<DriveIdContext>("drive", async (request, { para
 	const { env, user, error } = await checkAuth(requireDriveUser(request, { scope: "drive:write" }));
 	if (error) return error;
 	const { id } = await params;
-	return driveJson(env, () => deleteItemForever(env, user, id));
+	const leaveFiles = new URL(request.url).searchParams.get("leaveFiles") === "1";
+	return driveJson(env, () => deleteItemForever(env, user, id, leaveFiles));
 });

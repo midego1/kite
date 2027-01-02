@@ -1,4 +1,6 @@
-import type { MessageCountsDelta } from "@/hooks/types";
+import { getMessageFolder } from "@/app/api/messages/counts/utils";
+import type { MessageCountRow } from "@/app/api/messages/counts/types";
+import type { Message, MessageCountsDelta, MessageFolder } from "@/hooks/types";
 
 type ThreadMember = { id: string; key: string; read: boolean; direction: string };
 
@@ -9,6 +11,8 @@ type UnreadRow = {
 	threadInboundCount?: number;
 	threadMessageIds?: string[];
 };
+
+type CountedRow = UnreadRow & Pick<Message, "mailboxId" | "folderId" | "status" | "starred" | "snoozedUntil">;
 
 export type ScopedThreads = {
 	ids: Map<string, string[]>;
@@ -74,6 +78,33 @@ export function getInboxUnreadChange(
 	return { inboxUnreadDelta: sign * flipped, mailboxInboxUnreadDeltas: byMailbox };
 }
 
+/**
+ * The change to every unread count that includes this row when it is marked read or unread, from whichever list: the
+ * Inbox numbers while it is in the Inbox, else its folder's, and Starred, the user's own folder and its mailbox. Null
+ * when nothing changes. A conversation row does not say which of its messages are starred or in a folder of the
+ * user's, so with several those two wait for the server's next answer.
+ */
+export function getRowUnreadChange(row: CountedRow, readValue: boolean): MessageCountsDelta | null {
+	const flipped = getUnreadFlipCount(row, readValue);
+	if (flipped === 0) return null;
+	const { mailboxId } = row;
+	const alone = (row.threadMessageIds?.length ?? 1) <= 1;
+	const folderId = alone ? row.folderId : null;
+	const starred = alone && row.starred;
+	const snoozedUntil = row.snoozedUntil ? new Date(row.snoozedUntil) : null;
+	const folder = getMessageFolder({ ...row, snoozedUntil } as MessageCountRow);
+	const unreadDelta = readValue ? -flipped : flipped;
+	const inInbox = folder === "inbox";
+	const folders: MessageFolder[] = [];
+	if (starred) folders.push("starred");
+	if (folder && !inInbox) folders.push(folder);
+	return {
+		...(inInbox ? { inboxUnreadDelta: unreadDelta } : {}),
+		...(inInbox && mailboxId ? { mailboxInboxUnreadDeltas: { [mailboxId]: unreadDelta } } : {}),
+		...(mailboxId ? { elsewhere: { mailboxId, folders, folderId, inInbox, unreadDelta } } : {}),
+	};
+}
+
 /** A counts delta undone, for a change that did not go through. */
 export function reverseCountsDelta(delta: MessageCountsDelta): MessageCountsDelta {
 	const byMailbox = delta.mailboxInboxUnreadDeltas;
@@ -82,6 +113,7 @@ export function reverseCountsDelta(delta: MessageCountsDelta): MessageCountsDelt
 		...(byMailbox
 			? { mailboxInboxUnreadDeltas: Object.fromEntries(Object.entries(byMailbox).map(([id, n]) => [id, -n])) }
 			: {}),
+		...(delta.elsewhere ? { elsewhere: { ...delta.elsewhere, unreadDelta: -delta.elsewhere.unreadDelta } } : {}),
 	};
 }
 

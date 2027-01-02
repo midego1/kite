@@ -1,8 +1,10 @@
-import { formatAttachmentSize, resolveInlineAttachmentUrls } from "@/app/(dashboard)/inbox/[messageId]/utils";
+import { formatAttachmentSize } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import type { EmailHtmlSanitizer } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer-types";
 import { parseEmailAddressParts, splitEmailAddressList } from "@/lib/email/address";
 import { CELL_WRAP_STYLES } from "@/lib/email/word-wrap-utils";
+import { createInlineFiles, listedAttachments } from "../inline-files-utils";
 import type { PrintDocumentInput, PrintHeaderInput, PrintHeaderRow, PrintMessage, PrintSource } from "./print-types";
+import { UNCAPPED_ATTRIBUTE } from "../picture-width-utils";
 
 const FALLBACK_FILE_NAME = "Email";
 const MAX_FILE_NAME_LENGTH = 100;
@@ -60,18 +62,25 @@ export function printHeaderRows(input: PrintHeaderInput): PrintHeaderRow[] {
 /**
  * One message as Print shows it: the whole body through the reader's sanitizer with the quoted history left
  * unfolded (nothing is folded into a toggle), remote images blocked unless the reader shows them, and the names and
- * sizes of its attachments (inline images are part of the body).
+ * sizes of its attachments and of the inline files the body does not show. With `drawsImages` off (the text PDF) no
+ * picture is shown, so every file is named.
  */
 export function toPrintMessage(
 	source: PrintSource,
-	{ sanitize, formatDate }: { sanitize: EmailHtmlSanitizer; formatDate: (value: string) => string },
+	{
+		sanitize,
+		formatDate,
+		drawsImages = true,
+	}: { sanitize: EmailHtmlSanitizer; formatDate: (value: string) => string; drawsImages?: boolean },
 ): PrintMessage {
 	const attachments = source.attachments ?? [];
+	const inlineFiles = createInlineFiles(source.id, attachments);
 	const html = source.htmlBody
-		? sanitize(resolveInlineAttachmentUrls(source.htmlBody, source.id, attachments), {
+		? sanitize(source.htmlBody, {
 				blockRemoteImages: source.blockRemoteImages,
 				proxyRemoteImagesFor: source.id,
 				linkify: true,
+				inlineFiles,
 			})
 		: null;
 	return {
@@ -84,9 +93,10 @@ export function toPrintMessage(
 			bcc: source.bccAddr,
 			date: formatDate(source.createdAt),
 		}),
-		attachments: attachments
-			.filter((attachment) => attachment.disposition === "attachment")
-			.map((attachment) => ({ filename: attachment.filename, size: formatAttachmentSize(attachment.size) })),
+		attachments: listedAttachments(attachments, drawsImages ? inlineFiles.shown : new Set()).map((attachment) => ({
+			filename: attachment.filename,
+			size: formatAttachmentSize(attachment.size),
+		})),
 		// The reader loads images lazily; the hidden print frame must have them all before the dialog opens.
 		html: html?.trim() ? html.replace(/(<img\b[^>]*?)\sloading="lazy"/g, "$1") : null,
 		text: source.textBody ?? source.snippet ?? "",
@@ -129,7 +139,8 @@ const PRINT_STYLES = [
 	".print-attachments li{margin-inline-start:18px}",
 	".print-attachment-size{color:#525252}",
 	".print-body{border-top:1px solid #e5e5e5;padding-top:12px}",
-	".print-body img{max-width:100%;height:auto;break-inside:avoid}",
+	".print-body img{height:auto;break-inside:avoid}",
+	`:where(:root:not([${UNCAPPED_ATTRIBUTE}])) .print-body img{max-width:100%}`,
 	".print-body table{max-width:100%}",
 	".print-body tr{break-inside:avoid}",
 	".print-body ul{list-style:disc;padding-inline-start:1.5rem;margin:.25rem 0}",

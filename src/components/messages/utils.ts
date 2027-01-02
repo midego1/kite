@@ -1,4 +1,4 @@
-import type { Message, MessageListResponse } from "@/hooks/types";
+import type { Message, MessageCounts, MessageListResponse } from "@/hooks/types";
 import { authFetch } from "@/lib/auth/client";
 import { fetchMessageCounts, markMessagesReadInCaches } from "@/hooks/utils";
 import { planEmptyFolder } from "@/lib/mailboxes/scope-utils";
@@ -98,6 +98,12 @@ export function getMailboxAddress(
 /** A folder's name on screen; a custom folder's is the name its owner typed, which is never translated. */
 export function folderTitle(config: MessageFolderName): string {
 	return config.folderId === undefined ? t(config.title) : config.title;
+}
+
+/** The counts of the folder on screen. Until they answer (`answered`), those on hand are the previous mailbox's. */
+export function ownFolderCount(counts: MessageCounts, config: MessageFolderConfig, answered: boolean) {
+	if (!answered) return undefined;
+	return config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
 }
 
 export function getEmailPageTitleCount(total: number, unread: number): number {
@@ -202,8 +208,12 @@ export async function runBulkMessageAction(messageIds: string[], action: string,
 
 	const data = mergeBulkResponses(responses);
 	if (completedIds.length > 0) {
-		if (action === "read" || action === "unread") markMessagesReadInCaches(completedIds, action === "read");
-		if (notify) window.dispatchEvent(new Event("kite:messages-changed"));
+		const marksRead = action === "read" || action === "unread";
+		if (marksRead) markMessagesReadInCaches(completedIds, action === "read");
+		if (notify)
+			window.dispatchEvent(
+				new CustomEvent("kite:messages-changed", { detail: { changedIds: marksRead ? [] : completedIds } }),
+			);
 		offerUndoForMove(action, data);
 		announceMessagesLeftView(bulkActionLeftView(action, completedIds, data));
 		if (action === "phishing") announcePhishingReports(data);
@@ -261,7 +271,7 @@ export async function runDraftListAction(draftIds: string[], action: string) {
 		}
 		progress?.succeed(t("{count, plural, one {# draft deleted} other {# drafts deleted}}", { count: done }));
 	} finally {
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 	return null;
 }
@@ -290,7 +300,7 @@ export async function deleteMessagesForever(
 			onProgress?.(done, messageIds.length, batch);
 		}
 	} finally {
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: messageIds } }));
 	}
 	return { deleted, skipped };
 }
@@ -325,9 +335,12 @@ export async function emptyMessageFolder(
 export async function planEmptyFolderInView(mailboxes: MailboxOption[], folder: PermanentDeleteFolder) {
 	const counts = new Map(
 		await Promise.all(
-			mailboxes.map(
-				async (mailbox) => [mailbox.id, (await fetchMessageCounts(mailbox.id))?.folders[folder]?.total ?? 0] as const,
-			),
+			mailboxes.map(async (mailbox) => {
+				const answer = await fetchMessageCounts(mailbox.id);
+				// Not known is not empty: nothing is emptied then, rather than some mailboxes without a word on the rest.
+				if (!answer) throw new Error(t("Unable to empty folder"));
+				return [mailbox.id, answer.folders[folder]?.total ?? 0] as const;
+			}),
 		),
 	);
 	return planEmptyFolder(

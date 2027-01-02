@@ -54,6 +54,24 @@ test("put, get, head and delete round-trip bytes and metadata", async () => {
 	assert.equal(await bucket.head("inbound/one.eml"), null);
 });
 
+test("the checksum is the ETag only where that is the MD5 of the content", async () => {
+	const etag = "5EB63BBBE01EEED093CB22BB8F5ACDC3";
+	const checksum = async (headers) => {
+		const answer = async () =>
+			new Response(null, { headers: { etag: `"${etag}"`, "content-length": "11", ...headers } });
+		const store = new S3Bucket(config(), { fetch: answer });
+		const [head, put] = [await store.head("one"), await store.put("one", "hello world")];
+		assert.deepEqual(put.checksums.toJSON(), head.checksums.toJSON());
+		return head.checksums.md5 ? Buffer.from(head.checksums.md5).toString("hex") : null;
+	};
+	assert.equal(await checksum({}), etag.toLowerCase());
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "AES256" }), etag.toLowerCase());
+	assert.equal(await checksum({ etag: `"${etag}-2"` }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "aws:kms" }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption": "aws:kms:dsse" }), null);
+	assert.equal(await checksum({ "x-amz-server-side-encryption-customer-algorithm": "AES256" }), null);
+});
+
 test("ranges are served with R2's offset, length and suffix forms", async () => {
 	await bucket.put("drive/range", new TextEncoder().encode("0123456789"));
 	const middle = await bucket.get("drive/range", { range: { offset: 2, length: 3 } });
@@ -237,12 +255,59 @@ test("metadata helpers refuse names S3 cannot carry and keep camelCase names", (
 	assert.deepEqual(utils.toHttpMetadata(undefined), {});
 	assert.equal(utils.errorInBody("<Result/>"), null);
 	assert.deepEqual(utils.errorInBody("<Error></Error>"), { code: "InternalError", message: "The store failed" });
-	assert.deepEqual(utils.parseListObjects("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"), {
-		objects: [],
-		truncated: false,
-		cursor: undefined,
-	});
+	assert.throws(
+		() => utils.parseListObjects("<Error><Code>InternalError</Code></Error>"),
+		/did not answer with a list/,
+	);
+	assert.throws(() => utils.parseListObjects(""), /did not answer with a list/);
+	assert.throws(
+		() => utils.parseListObjects("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"),
+		/continuation token|more/i,
+	);
+	assert.deepEqual(
+		utils.parseListObjects(
+			"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken></ListBucketResult>",
+		),
+		{ objects: [], truncated: true, cursor: "next" },
+	);
 	assert.match(utils.corsRuleJson(["https://a.example"]), /"ExposeHeaders": \[\s+"ETag"/);
 	assert.equal(utils.bucketPath({ bucket: "b", addressing: "virtual" }), "/");
 	assert.equal(utils.objectPath({ bucket: "b", addressing: "path" }, "a b/c!"), "/b/a%20b/c%21");
+});
+
+test("a delete with a deadline ends there: no request starts after it, and the keys the store confirmed are named", async () => {
+	const asked = [];
+	const slow = new S3Bucket(config(), {
+		fetch: async (input) => {
+			asked.push(new URL(input.url ?? input).pathname.split("/").pop());
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			return new Response(null, { status: 204 });
+		},
+	});
+	const keys = Array.from({ length: 50 }, (_, index) => `key-${index}`);
+	const gone = [];
+	await assert.rejects(
+		slow.delete(keys, { deadline: performance.now() + 100, onDeleted: (key) => gone.push(key) }),
+		(error) => error.name === "TimeoutError" || error.name === "AbortError" || /time/i.test(error.message),
+	);
+	const count = asked.length;
+	assert.ok(gone.length >= 10 && count < keys.length, `${gone.length} gone, ${count} asked`);
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.equal(asked.length, count, "nothing goes on after it");
+});
+
+test("a delete whose credentials arrive after its deadline sends nothing", async () => {
+	let asked = 0;
+	const late = new S3Bucket(config(), {
+		credentials: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			return { accessKeyId: "id", secretAccessKey: "secret" };
+		},
+		fetch: async () => {
+			asked += 1;
+			return new Response(null, { status: 204 });
+		},
+	});
+	await assert.rejects(late.delete(["a", "b"], { deadline: performance.now() + 20 }), { name: "TimeoutError" });
+	assert.equal(asked, 0);
 });

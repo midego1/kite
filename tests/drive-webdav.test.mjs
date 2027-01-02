@@ -737,6 +737,7 @@ test("a compressed part of a file is refused, a compressed whole file loses its 
 		"GET",
 	);
 	assert.equal(whole.status, 200);
+	assert.equal(whole.headers.get("cache-control"), "private, no-store");
 	assert.equal(whole.headers.get("content-length"), null);
 	assert.equal(whole.headers.get("accept-ranges"), null, "a decoded body offers no byte ranges");
 	assert.equal(whole.headers.get("etag"), '"e1"');
@@ -752,6 +753,7 @@ test("a compressed part of a file is refused, a compressed whole file loses its 
 		"GET",
 	);
 	assert.equal(ranged.status, 206);
+	assert.equal(ranged.headers.get("cache-control"), "private, no-store, no-transform");
 	assert.equal(ranged.headers.get("content-range"), "bytes 0-4/10");
 	assert.equal(await ranged.text(), "hello");
 

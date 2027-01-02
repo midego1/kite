@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { getMessageThreadForUser } from "@/lib/email/thread-view";
+import { ANSWER_USER_HEADER } from "@/lib/start/start-request-utils";
 
 type MessageRouteParams = {
 	params: Promise<{ messageId: string }>;
@@ -25,5 +26,6 @@ export async function GET(request: Request, { params }: MessageRouteParams) {
 		return NextResponse.json({ error: "Not found" }, { status: 404 });
 	}
 
-	return NextResponse.json(data);
+	// Named for the browser's local copy: an answer is only ever kept for the user it was given to.
+	return NextResponse.json(data, { headers: { [ANSWER_USER_HEADER]: user.id } });
 }

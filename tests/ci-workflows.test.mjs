@@ -2,6 +2,38 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { summarizeZap } from "../scripts/ci/zap-summary.mjs";
+import { DEFAULT_TASKS } from "../scripts/quality/timings-utils.mjs";
+
+/** The npm scripts `task` comes down to: one that only runs others (`npm run a && npm run b`) counts as those. */
+function expandTask(task, scripts) {
+	const parts = scripts[task].split(" && ").map((command) => /^npm run ([\w:]+)$/.exec(command)?.[1]);
+	return parts.every(Boolean) ? parts.flatMap((part) => expandTask(part, scripts)) : [task];
+}
+
+test("the jobs of ci.yml together run every task of check:mission exactly once", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+	const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	const expand = (tasks) => tasks.flatMap((task) => expandTask(task, scripts)).sort();
+	const parts = [...yaml.matchAll(/^ {12}tasks: (.+)$/gm)].map((match) => match[1].split(" "));
+	assert.equal(parts.length, 3);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- \$\{\{ matrix\.tasks \}\}$/m);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- build:node$/m);
+	assert.match(yaml, /^ {8}run: npm run quality:timings -- test:e2e:pair$/m);
+	// `bundles` only prepares the generated files the tests import.
+	const tasks = parts.flat().filter((task) => task !== "bundles");
+	assert.deepEqual(expand([...tasks, "build:node", "test:e2e"]), expand(DEFAULT_TASKS));
+});
+
+test("the E2E job name, matrix and E2E_PAIR agree on the number of shards", () => {
+	const yaml = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+	const shards = /^ +shard: \[([\d, ]+)\]$/m.exec(yaml)[1].split(", ").map(Number);
+	assert.deepEqual(
+		shards,
+		Array.from({ length: shards.length }, (_, index) => index + 1),
+	);
+	assert.ok(yaml.includes(`\n    name: E2E (shard \${{ matrix.shard }} of ${shards.length})\n`));
+	assert.ok(yaml.includes(`\n          E2E_PAIR: \${{ matrix.shard }}/${shards.length}\n`));
+});
 
 test("release.yml checks that an existing release is a draft before editing it", () => {
 	const yaml = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");

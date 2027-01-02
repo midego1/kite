@@ -165,11 +165,108 @@ async function handlerFunctions(filename, source) {
 	return functions;
 }
 
+const MX_RECORDS_SCHEMA = {
+	type: "array",
+	maxItems: 200,
+	items: {
+		type: "object",
+		required: ["content", "priority"],
+		properties: { content: { type: "string" }, priority: { type: "integer" } },
+	},
+};
+
+const ROUTING_ACTIONS_SCHEMA = {
+	type: "array",
+	maxItems: 20,
+	items: {
+		type: "object",
+		required: ["type"],
+		properties: {
+			type: { type: "string", description: "forward, worker or drop, as Cloudflare gives it" },
+			value: { type: "array", items: { type: "string" } },
+		},
+	},
+};
+
 /**
  * What the route exports cannot show, by "METHOD /path": request properties worth naming and responses with a
  * body of their own. Everything else stays the generic object and Error.
  */
 const OPERATION_DETAILS = {
+	"POST /api/v1/domains": {
+		requestProperties: {
+			confirmedMxRecords: {
+				...MX_RECORDS_SCHEMA,
+				description:
+					"Another mail service's MX records to replace, as named by a 409 MX_RECORDS_CONFLICT answer. Refused again when they are no longer exactly these. See docs/api.md#confirming-mx-records-and-the-catch-all.",
+			},
+			confirmedCatchAll: {
+				...ROUTING_ACTIONS_SCHEMA,
+				description:
+					"What the domain's Email Routing catch-all does now and may stop doing, as named by a 409 CATCH_ALL_CONFLICT answer. Refused again when it no longer does exactly this. replaceMxRecords: true replaces it too, whatever it does.",
+			},
+		},
+		responses: {
+			409: {
+				description:
+					"Another mail service's MX records are in the way (code MX_RECORDS_CONFLICT, with the records), the catch-all sends mail elsewhere (code CATCH_ALL_CONFLICT, with what it does), or another conflict.",
+				content: {
+					"application/json": {
+						schema: {
+							allOf: [
+								{ $ref: "#/components/schemas/Error" },
+								{
+									type: "object",
+									properties: {
+										records: MX_RECORDS_SCHEMA,
+										zone: { type: "string" },
+										catchAll: ROUTING_ACTIONS_SCHEMA,
+										rules: {
+											type: "array",
+											items: {
+												type: "object",
+												properties: { address: { type: "string" }, actions: ROUTING_ACTIONS_SCHEMA },
+											},
+										},
+										moreRules: { type: "integer" },
+									},
+								},
+							],
+						},
+					},
+				},
+			},
+		},
+	},
+	"GET /api/v1/messages": {
+		responses: {
+			200: {
+				description: "Success",
+				content: {
+					"application/json": {
+						schema: {
+							type: "object",
+							properties: {
+								messages: {
+									type: "array",
+									items: {
+										type: "object",
+										properties: {
+											bodyUnavailable: {
+												const: true,
+												description:
+													"Only on a formatted message whose HTML the file storage did not hand over now: htmlBody is null and textBody holds its text. Ask again later for the whole message. See docs/api.md#files-that-are-out-of-reach.",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
 	"POST /api/v1/send": {
 		requestProperties: {
 			confirmedSuppressed: {

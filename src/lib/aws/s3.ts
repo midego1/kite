@@ -71,6 +71,7 @@ export async function putExpiryLifecycle(
 		query: { lifecycle: "" },
 		body,
 		headers: await sha256ChecksumHeaders(body),
+		timeoutMs: 15_000,
 	});
 }
 

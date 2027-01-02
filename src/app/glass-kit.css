@@ -96,12 +96,12 @@
 		color 0.15s;
 }
 
-.glass-tool:hover:not(:disabled) {
+.glass-tool:hover:not(:disabled, [aria-disabled="true"]) {
 	background: var(--chip-hover);
 	color: var(--ink);
 }
 
-.glass-tool:disabled {
+.glass-tool:is(:disabled, [aria-disabled="true"]) {
 	cursor: default;
 	opacity: 0.4;
 }
@@ -113,7 +113,7 @@
 	color: var(--on-kite);
 }
 
-.glass-tool[data-variant="primary"]:hover:not(:disabled) {
+.glass-tool[data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"]) {
 	background: linear-gradient(135deg, var(--kite-a-hover), var(--kite-b-hover));
 	color: var(--on-kite);
 }

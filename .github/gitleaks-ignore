@@ -19,3 +19,9 @@ c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtua
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:55
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:76
 c3b30b8cc546c7464a518ec2e452d6c4258f28f6:tests/fixtures/webauthn/chromium-virtual-authenticator.json:generic-api-key:84
+# The storage path of an invented test message, and the comment here that quoted that line; no credential in either.
+28fc2c81679493e6e292a7c080e415cf54b00614:tests/mail-during-restore.test.mjs:generic-api-key:33
+d8e32993a77ff0ab01615347d9518c780108b8c3:.github/gitleaks-ignore:generic-api-key:22
+# 7e94861 and 0b525c7 (PR #730 only): the example WebSocket handshake value published in RFC 6455, in a test; made at run time from the next commit.
+0b525c76f2fb6e108eaed76896b5f4d76b2b2496:tests/live-connection-errors.test.mjs:generic-api-key:57
+7e948617d52d677ec90377921381f951884e84ea:tests/live-connection-errors.test.mjs:generic-api-key:173

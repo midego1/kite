@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, postInbound, uniqueToken, waitForMessage } from "./support/helpers";
+import {
+	apiContext,
+	deliverInbound,
+	postInbound,
+	uniqueToken,
+	waitForMessage,
+	waitForStartupScreen,
+} from "./support/helpers";
 import { BULK_ACTION_BATCH_SIZE } from "../src/components/messages/bulk-action-batch-utils";
 import { selectAllVisible } from "./support/list-header";
 import { chooseReaderReport } from "./support/reader-menu";
@@ -68,6 +75,8 @@ function rowFor(page: Page, subject: string) {
 async function openReader(page: Page, id: string, subject: string) {
 	await page.goto(`/inbox/${id}`);
 	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
+	// The message is in the page under the startup screen too, where keys do nothing.
+	await waitForStartupScreen(page);
 }
 
 test("Report spam in the reader's menu asks first, Cancel and Esc do nothing, Confirm reports, and the toast undoes it", async ({

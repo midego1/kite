@@ -13,6 +13,8 @@ export type IntakeInput = {
 	authenticationResults?: string | null;
 	/** The SMTP listener saw a private client address, so SPF (and DMARC through SPF) could not be checked. */
 	privateClient?: boolean;
+	/** When it came in (epoch ms), for one that waited for a restore before it got here. */
+	heldSince?: number;
 	/**
 	 * Where to store the raw message; a fresh key when absent. A key the same delivery always derives makes a repeat
 	 * idempotent: the object is overwritten and the queue skips a mailbox that already stored from it (`storedFromRaw`).

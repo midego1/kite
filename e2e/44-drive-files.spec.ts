@@ -83,10 +83,47 @@ test("My Drive: a folder, an upload, preview, rename, move, trash, restore and d
 		expect((await account.api.post("/api/drive/items/bulk", { data: { ids: [file.id], action: "trash" } })).ok()).toBe(
 			true,
 		);
+		const folder = await account.api.post("/api/drive/folders", { data: { name: "Leftovers" } });
+		expect(folder.ok(), await folder.text()).toBe(true);
+		const leftovers = (await folder.json()).item.id as string;
+		await account.api.post("/api/drive/items/bulk", { data: { ids: [leftovers], action: "trash" } });
 		await page.reload();
+		// A storage that does not delete the file asks once more, and only "Delete anyway" goes on without it.
+		const asked: unknown[] = [];
+		await page.route("**/api/drive/items/bulk", async (route) => {
+			const body = route.request().postDataJSON() as { leaveFiles?: boolean };
+			asked.push(body.leaveFiles ?? false);
+			if (body.leaveFiles) return route.continue();
+			const error = "The file storage did not delete 1 file, so nothing was deleted from Drive. Try again in a moment.";
+			return route.fulfill({ status: 503, json: { error, code: "FILES_NOT_DELETED" } });
+		});
+		const dialog = page.getByRole("alertdialog");
+		const anyway = page.getByRole("alertdialog", { name: "Delete anyway?" });
 		await rowAction(page, "renamed.txt", "Delete forever");
-		await page.getByRole("alertdialog").getByRole("button", { name: "Delete forever" }).click();
+		await dialog.getByRole("button", { name: "Delete forever" }).click();
+		await expect(anyway).toContainText("did not delete 1 file, so nothing was deleted from Drive");
+		await anyway.getByRole("button", { name: "Cancel" }).click();
+		await expect(anyway).toHaveCount(0);
+		await expect(row(page, "renamed.txt")).toBeVisible();
+		expect(asked).toEqual([false]);
+		await rowAction(page, "renamed.txt", "Delete forever");
+		await dialog.getByRole("button", { name: "Delete forever" }).click();
+		await anyway.getByRole("button", { name: "Delete anyway" }).click();
 		await expect(row(page, "renamed.txt")).toHaveCount(0);
+		expect(asked).toEqual([false, false, true]);
+
+		// "Delete anyway" that fails after it deleted something: the list shows what is left without a reload.
+		await page.route("**/api/drive/items/bulk", async (route) => {
+			if (!(route.request().postDataJSON() as { leaveFiles?: boolean }).leaveFiles) return route.fallback();
+			await route.fetch();
+			return route.fulfill({ status: 500, json: { error: "Could not delete everything" } });
+		});
+		await rowAction(page, "Leftovers", "Delete forever");
+		await dialog.getByRole("button", { name: "Delete forever" }).click();
+		await expect(anyway).toContainText("under Activity");
+		await anyway.getByRole("button", { name: "Delete anyway" }).click();
+		await expect(page.getByText("Could not delete everything")).toBeVisible();
+		await expect(row(page, "Leftovers")).toHaveCount(0);
 		await expect(page.getByText("The trash is empty")).toBeVisible();
 		expect((await account.api.get(`/api/drive/files/${file.id}/content`)).status()).toBe(404);
 	} finally {

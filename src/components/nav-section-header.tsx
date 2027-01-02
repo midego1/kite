@@ -35,6 +35,18 @@ export function useSectionOpen(storageKey: string, initially = true): [boolean, 
 	return [open, toggle, () => setPeeking(true)];
 }
 
+/** The name of a section that does not fold, with what belongs beside it. */
+export function NavSectionLabel({ label, children }: { label: string; children?: ReactNode }) {
+	return (
+		<div data-nav-section="" className="mt-3 flex h-7 shrink-0 items-center justify-between ps-6 pe-4">
+			<p data-nav-section-label="" className="text-xs font-medium text-neutral-500 max-md:text-sm">
+				{label}
+			</p>
+			{children}
+		</div>
+	);
+}
+
 export function NavSectionHeader({
 	label,
 	open,

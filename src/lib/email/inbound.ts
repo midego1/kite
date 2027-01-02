@@ -3,6 +3,8 @@ import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { acceptAssistantRequest } from "@/lib/agent/email/intake";
+import { createAuditLog } from "@/lib/mailboxes/audit";
+import { RECEIVE_GIVEN_UP_ACTION } from "@/lib/email/inbound-queue-utils";
 import { resolveInboundAddress } from "@/lib/email/routing";
 import { getMessageContactNames } from "@/lib/contacts/service";
 import { findSpoofedSenderContact } from "@/lib/contacts/spoofed-sender";
@@ -10,7 +12,7 @@ import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/s
 import { getEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { listMessageAttachments } from "@/lib/email/attachments";
-import { loadMessageBody } from "@/lib/email/bodies";
+import { loadBodiesForReader } from "@/lib/email/bodies";
 import { deliverInboundMessage, recoverAgentWork, storedFromRaw } from "@/lib/email/inbound-deliver";
 import { processExternalInbound } from "@/lib/email/inbound-external";
 import { getMailingListHeadersFromRawR2Key, getUnsubscribeUrlFromRawR2Key } from "@/lib/email/unsubscribe";
@@ -22,6 +24,8 @@ import { loadMessageVia } from "@/lib/external-accounts/via";
 import { triggerEmbeddingDrain } from "@/lib/semantic/indexer";
 import { withDeliveredTo } from "@/lib/email/delivered-to-utils";
 import { receivedRawMetadata } from "@/lib/email/redelivery";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 
 /** Mail a connected account's sync fetched (spec §6.4), with the flags it had at the source. */
 export type InboundQueueSource = { kind: "external"; accountId: string; read: boolean; starred: boolean };
@@ -45,40 +49,55 @@ export type InboundQueueMessage = {
 	 * routing, and the account's preset decides which Authentication-Results counts.
 	 */
 	source?: InboundQueueSource;
+	/**
+	 * When the first round of tries failed (epoch ms), set by `runInboundQueueMessage` on a message it queued again.
+	 */
+	waitingSince?: number;
+	/**
+	 * When it came in while the database was restored (epoch ms), set by `runInboundQueueMessage`, which keeps the message
+	 * until that is over.
+	 */
+	heldSince?: number;
 };
 
 /**
- * One inbound queue message. `finalAttempt` tells it the queue will not retry it again, so a failure can be recorded
- * where its owner sees it (a synced message's account).
+ * One inbound queue message. `finalAttempt` tells it that it will not be tried again and `waiting` that a later round
+ * follows, so a failure can be recorded where its owner sees it (a synced message's account).
  */
 export async function processInboundMessage(
 	env: CloudflareEnv,
 	payload: InboundQueueMessage,
-	options: { finalAttempt?: boolean } = {},
+	options: { finalAttempt?: boolean; waiting?: boolean } = {},
 ): Promise<void> {
 	if (payload.source?.kind === "external") {
 		await processExternalInbound(env, payload, payload.source, options);
 		return;
 	}
 	const db = getDb(env);
+	const since = Date.now();
 	// The sender is passed so that sender-based block rules resolve the same way here as they
 	// do in the Worker email handler.
 	const decision = await resolveInboundAddress(db, payload.to, payload.from);
 
 	// Nothing is stored on these three paths, so nothing would reference the raw object (Mailflare #219), unless an
 	// earlier delivery of this queue message stored it before its mailbox changed. A thrown error never gets here:
-	// the queue retries it and needs the object.
+	// the queue retries it and needs the object. So does one that is held because a restore ran meanwhile.
 	const dropRaw = async () => {
+		await assertWholeSince(env, since);
+		const failed = (error: unknown) => console.error(`Raw cleanup failed for ${payload.rawR2Key}`, error);
 		try {
 			const [referenced] = await db
 				.select({ id: messages.id })
 				.from(messages)
 				.where(eq(messages.rawR2Key, payload.rawR2Key))
 				.limit(1);
-			if (!referenced) await env.BUCKET.delete(payload.rawR2Key);
+			if (referenced) return;
 		} catch (error) {
-			console.error(`Raw cleanup failed for ${payload.rawR2Key}`, error);
+			return failed(error);
 		}
+		// Again, because that lookup may have met the empty table as well.
+		await assertWholeSince(env, since);
+		await env.BUCKET.delete(payload.rawR2Key).catch(failed);
 	};
 
 	if (!decision) {
@@ -107,9 +126,13 @@ export async function processInboundMessage(
 	// raw object is kept (the daily sweep removes it after a week) and the failure is logged with its key.
 	if (decision.action === "forward" && !decision.keepCopy) {
 		if (!decision.mailbox) {
+			await assertWholeSince(env, since);
 			console.error(
 				`Forward ${payload.to} -> ${decision.forwardTo} failed and the rule has no mailbox; raw kept at ${payload.rawR2Key}`,
 			);
+			// Nothing forwards it any more: an administrator is told while the raw object is kept.
+			const metadata = { to: payload.to, rawR2Key: payload.rawR2Key };
+			await createAuditLog(env, { action: RECEIVE_GIVEN_UP_ACTION, metadata });
 			return;
 		}
 		console.error(`Forward ${payload.to} -> ${decision.forwardTo} failed; delivering to the rule's mailbox`);
@@ -126,7 +149,8 @@ export async function processInboundMessage(
 		return;
 	}
 
-	const raw = await env.BUCKET.get(payload.rawR2Key);
+	// Out of reach throws, so the queue tries again instead of dropping the message.
+	const raw = await foundOrGone(env, payload.rawR2Key, () => env.BUCKET.get(payload.rawR2Key));
 	if (!raw) {
 		console.error(`Missing R2 object: ${payload.rawR2Key}`);
 		return;
@@ -142,6 +166,7 @@ export async function processInboundMessage(
 		headers: payload.headers,
 		authenticationResults: payload.authenticationResults ?? null,
 		privateClient: payload.privateClient === true,
+		heldSince: payload.heldSince,
 	});
 	// Search by meaning: the trigger already queued the message, so this only nudges it sooner; its failure must
 	// never turn an accepted delivery into a retry.
@@ -188,7 +213,7 @@ export async function getMessageWithBodyForUser(env: CloudflareEnv, user: Sessio
 	if (!row?.mailboxId || isHiddenDraft(row, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, row.mailboxId);
 	if (!access?.canRead) return null;
-	const message = await loadMessageBody(env, row);
+	const [message] = await loadBodiesForReader(env, [row]);
 	const [contactNames, attachments, listHeaders, sendStates, viaById, spoofedMatch] = await Promise.all([
 		getMessageContactNames(env, message.userId, message.fromAddr, message.toAddr),
 		listMessageAttachments(env, messageId),

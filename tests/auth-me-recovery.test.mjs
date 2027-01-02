@@ -13,7 +13,7 @@ await build({
 	stdin: {
 		contents: [
 			`export * from "./src/lib/auth/me-client-utils.ts";`,
-			`export { getAuthGuardDecision } from "./src/components/auth/auth-guard-utils.ts";`,
+			`export { getAuthGuardDecision, shouldRetrySessionCheck } from "./src/components/auth/auth-guard-utils.ts";`,
 		].join("\n"),
 		resolveDir: root,
 		sourcefile: "auth-me-recovery-test-entry.js",
@@ -75,6 +75,20 @@ test("auth guard: a failed check without an answer shows the error state, not a 
 		helpers.getAuthGuardDecision({ ...base, status: "success", session: null, continueWithoutSession: true }),
 		{ authorized: false, redirect: "/login" },
 	);
+});
+
+test("auth guard: coming back checks the session again while the server's answer is still missing", () => {
+	const retries = (status, session, continued = false) =>
+		helpers.shouldRetrySessionCheck({ status, session, continued });
+	assert.equal(retries("error", undefined), true);
+	assert.equal(retries("pending", undefined), false);
+	assert.equal(retries("pending", undefined, true), true);
+	// A page started from the local copy whose check failed: the Settings switch says it comes back by itself.
+	assert.equal(retries("error", { fromLocalCopy: true }), true);
+	assert.equal(retries("success", { fromLocalCopy: true }), false);
+	assert.equal(retries("error", {}), false);
+	assert.equal(retries("error", null), false);
+	assert.equal(retries("success", {}, true), false);
 });
 
 test("auth guard: a public page sends an already-signed-in visitor to /inbox, or its own redirect when given one", () => {

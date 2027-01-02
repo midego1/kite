@@ -3,8 +3,15 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Settings } from "lucide-react";
+import { useGlass } from "./glass/use-glass-inbox";
 import { useSidebar } from "./sidebar-state";
-import { RAIL_ICON_SIZE, RAIL_ITEM_CLASS, RAIL_TOOLTIP_CLASS } from "./sidebar-rail-utils";
+import {
+	RAIL_ICON_SIZE,
+	RAIL_ITEM_CLASS,
+	RAIL_STRIP_ICON_SIZE,
+	RAIL_STRIP_ITEM_CLASS,
+	RAIL_TOOLTIP_CLASS,
+} from "./sidebar-rail-utils";
 import { Tooltip } from "./ui/tooltip";
 import { useT } from "@/lib/i18n/use-t";
 import { cn } from "@/lib/utils";
@@ -16,6 +23,7 @@ import { cn } from "@/lib/utils";
 export function SidebarFooter({ notices }: { notices?: ReactNode }) {
 	const t = useT();
 	const { minimal } = useSidebar();
+	const strip = useGlass() && minimal;
 	const settings = (
 		<Link
 			href="/settings/account"
@@ -24,20 +32,24 @@ export function SidebarFooter({ notices }: { notices?: ReactNode }) {
 			aria-label={minimal ? t("Settings") : undefined}
 			className={cn(
 				"flex items-center rounded-lg text-sm text-neutral-700 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900",
-				minimal ? RAIL_ITEM_CLASS : "h-9 gap-3 px-3 max-md:min-h-11 max-md:text-base",
+				strip ? RAIL_STRIP_ITEM_CLASS : minimal ? RAIL_ITEM_CLASS : "h-9 gap-3 px-3 max-md:min-h-11 max-md:text-base",
 			)}
 		>
-			<Settings size={minimal ? RAIL_ICON_SIZE : 16} />
-			{!minimal && t("Settings")}
+			<Settings size={strip ? RAIL_STRIP_ICON_SIZE : minimal ? RAIL_ICON_SIZE : 16} />
+			{strip ? <span className="rail-strip-label">{t("Settings")}</span> : !minimal && t("Settings")}
 		</Link>
 	);
 
 	if (minimal)
 		return (
 			<div data-rail-ink="" className="flex flex-col items-center gap-px pt-2">
-				<Tooltip label={t("Settings")} placement="right" className={RAIL_TOOLTIP_CLASS}>
-					{settings}
-				</Tooltip>
+				{strip ? (
+					settings
+				) : (
+					<Tooltip label={t("Settings")} placement="right" className={RAIL_TOOLTIP_CLASS}>
+						{settings}
+					</Tooltip>
+				)}
 			</div>
 		);
 

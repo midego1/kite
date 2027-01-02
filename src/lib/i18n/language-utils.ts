@@ -6,14 +6,23 @@ export const DEFAULT_INTERFACE_LANGUAGE: LayoutInterfaceLanguage = "auto";
 
 /**
  * The languages the interface is translated into. A language's own name is never translated. `automatic` says Automatic
- * may pick it from the browser: Arabic is an unreviewed draft (`src/locales/GLOSSARY.md`), so for now only
- * someone who chooses it gets it. Give a language `automatic: true` once a native speaker has reviewed it.
+ * may pick it from the browser: Arabic is an unreviewed draft (`src/locales/GLOSSARY.md`), so for now only someone who
+ * chooses it gets it. Give it `automatic: true` once a native speaker has reviewed it.
+ *
+ * `keptBy` says who keeps a translation complete. Without it we do, and `tests/i18n.test.mjs` fails on a text that is
+ * missing. A `community` language is kept by the people who speak it: what it lacks shows in English and holds nothing up
+ * (`docs/translations.md`).
  */
-export const INTERFACE_LANGUAGES: { value: InterfaceLanguage; label: string; automatic: boolean }[] = [
+export const INTERFACE_LANGUAGES: {
+	value: InterfaceLanguage;
+	label: string;
+	automatic: boolean;
+	keptBy?: "community";
+}[] = [
 	{ value: "en", label: "English", automatic: true },
 	{ value: "nl", label: "Nederlands", automatic: true },
 	{ value: "ar", label: "العربية", automatic: false },
-	{ value: "ja", label: "日本語", automatic: true },
+	{ value: "ja", label: "日本語", automatic: true, keptBy: "community" },
 ];
 
 const TRANSLATED = new Set<string>(INTERFACE_LANGUAGES.map((language) => language.value));

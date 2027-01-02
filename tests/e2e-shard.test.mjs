@@ -7,6 +7,7 @@ import {
 	collectTests,
 	formatTestList,
 	isParallelFile,
+	mergeTimings,
 	pairSlices,
 	parseShard,
 	timingsFromReports,
@@ -14,7 +15,7 @@ import {
 
 const spec = (title, duration) => ({
 	title,
-	tests: [{ projectName: "chromium", results: duration === undefined ? [] : [{ duration }] }],
+	tests: [{ projectName: "chromium", results: duration === undefined ? [] : [{ status: "passed", duration }] }],
 });
 
 const report = {
@@ -59,6 +60,63 @@ test("tests are flattened with their describe path and last recorded duration", 
 		],
 	);
 	assert.deepEqual(timingsFromReports([report])["23-p.spec.ts › group › quick"], 400);
+});
+
+test("a test in several reports gets its median duration, whatever the order of the reports", () => {
+	const run = (duration) => ({ suites: [{ file: "x.spec.ts", specs: [spec("same", duration)], suites: [] }] });
+	const reports = [run(9000), run(1000), run(2040)];
+	assert.deepEqual(timingsFromReports(reports), { "x.spec.ts › same": 2000 });
+	assert.deepEqual(timingsFromReports(reports.reverse()), { "x.spec.ts › same": 2000 });
+});
+
+test("a median of an even number of timings lies between the two middle ones", () => {
+	const run = (duration) => ({ suites: [{ file: "x.spec.ts", specs: [spec("same", duration)], suites: [] }] });
+	assert.deepEqual(timingsFromReports([run(9000), run(1000)]), { "x.spec.ts › same": 5000 });
+	assert.deepEqual(timingsFromReports([run(1000), run(8000), run(2000), run(3000)]), { "x.spec.ts › same": 2500 });
+	// A new test counts as that median too.
+	const groups = buildGroups(collectTests(run(1)), new Set(), { a: 1000, b: 9000 });
+	assert.equal(groups[0].durationMs, 5000);
+});
+
+test("written timings drop tests that are gone and give one that always needs a retry its cost", () => {
+	const retried = (title, ...statuses) => ({
+		title,
+		tests: [{ results: statuses.map((status) => ({ status, duration: 2000 })) }],
+	});
+	const specs = [
+		spec("measured", 3000),
+		retried("flaky", "failed", "passed"),
+		retried("timed before", "failed", "passed"),
+		retried("broken", "failed", "failed"),
+	];
+	const reports = [{ suites: [{ file: "x.spec.ts", specs, suites: [] }] }];
+	const key = (title) => `x.spec.ts › ${title}`;
+	const existing = { [key("measured")]: 1000, [key("timed before")]: 500, [key("removed")]: 700, [key("kept")]: 800 };
+	const listed = ["measured", "flaky", "timed before", "broken", "kept"].map(key);
+	assert.deepEqual(mergeTimings(existing, reports, listed), {
+		[key("flaky")]: 4000,
+		[key("kept")]: 800,
+		[key("measured")]: 3000,
+		[key("timed before")]: 500,
+	});
+});
+
+test("failed, retried and left-out tests give no duration, a test that is always skipped does", () => {
+	const run = (title, expectedStatus, ...results) => ({
+		title,
+		tests: [{ expectedStatus, results: results.map(([status, duration]) => ({ status, duration })) }],
+	});
+	const specs = [
+		run("passed", "passed", ["passed", 1000]),
+		run("failed", "passed", ["failed", 15_000]),
+		run("flaky", "passed", ["failed", 15_000], ["passed", 3000]),
+		run("left out", "passed", ["skipped", 0]),
+		run("skipped", "skipped", ["skipped", 0]),
+	];
+	assert.deepEqual(timingsFromReports([{ suites: [{ file: "x.spec.ts", specs, suites: [] }] }]), {
+		"x.spec.ts › passed": 1000,
+		"x.spec.ts › skipped": 0,
+	});
 });
 
 test("a title the test list cannot select is refused instead of silently dropped", () => {
@@ -132,21 +190,21 @@ test("e2e/timings.json is sorted and holds whole-millisecond durations", () => {
 });
 
 test("pairSlices gives job N slices 2N-1 and 2N, on ports that stay clear of each other's fakes", () => {
-	assert.deepEqual(pairSlices("1/10"), [
-		{ slice: 1, shard: "1/20", port: 3200 },
-		{ slice: 2, shard: "2/20", port: 3300 },
+	assert.deepEqual(pairSlices("1/12"), [
+		{ slice: 1, shard: "1/24", port: 3200 },
+		{ slice: 2, shard: "2/24", port: 3300 },
 	]);
 	assert.deepEqual(
-		pairSlices("10/10").map((entry) => entry.shard),
-		["19/20", "20/20"],
+		pairSlices("12/12").map((entry) => entry.shard),
+		["23/24", "24/24"],
 	);
-	assert.throws(() => pairSlices("11/10"));
+	assert.throws(() => pairSlices("13/12"));
 	assert.throws(() => pairSlices(undefined));
-	const seen = Array.from({ length: 10 }, (_, index) =>
-		pairSlices(`${index + 1}/10`).map((entry) => entry.slice),
+	const seen = Array.from({ length: 12 }, (_, index) =>
+		pairSlices(`${index + 1}/12`).map((entry) => entry.slice),
 	).flat();
 	assert.deepEqual(
 		seen,
-		Array.from({ length: 20 }, (_, index) => index + 1),
+		Array.from({ length: 24 }, (_, index) => index + 1),
 	);
 });

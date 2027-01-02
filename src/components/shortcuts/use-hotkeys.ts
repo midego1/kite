@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { ShortcutDefinition } from "./types";
 import {
 	createSequenceTracker,
@@ -10,6 +10,7 @@ import {
 	findSequenceMatch,
 	isBrowserChord,
 	isSpentKey,
+	isTypingInInput,
 } from "./use-hotkeys-utils";
 
 /** Where bare-key shortcuts never fire; mark other areas that own their keys with `data-shortcuts-off`. */
@@ -34,16 +35,7 @@ interface UseHotkeysOptions {
 	enabled?: boolean;
 }
 
-export function isTypingInInput(target: EventTarget | null): boolean {
-	if (!target || !(target instanceof HTMLElement)) return false;
-	const tagName = target.tagName.toUpperCase();
-	const isInputOrTextarea = tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
-	const isContentEditable = target.isContentEditable || target.getAttribute("contenteditable") === "true";
-	// A Select trigger is a button with role="combobox" that types ahead through its options, as a native
-	// select does, so its keys belong to it.
-	const isCombobox = target.getAttribute("role") === "combobox";
-	return isInputOrTextarea || isContentEditable || isCombobox;
-}
+export { isTypingInInput };
 
 /** An extra Shift is refused only where a shortcut asks for that: `?`, `#` and `!` are typed with Shift. */
 function matchShift(e: KeyboardEvent, shortcut: ShortcutDefinition): boolean {
@@ -97,11 +89,13 @@ function finishesAnotherSequence(
 export function useHotkeys(shortcuts: ShortcutDefinition[], options: UseHotkeysOptions = { enabled: true }) {
 	const shortcutsRef = useRef<ShortcutDefinition[]>(shortcuts);
 
-	useEffect(() => {
+	// Layout effects: the keys work from the moment what they act on is on screen. A passive effect may run after the
+	// browser has painted the messages, and a key pressed in between would be lost.
+	useLayoutEffect(() => {
 		shortcutsRef.current = shortcuts;
 	}, [shortcuts]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (options.enabled === false) return;
 		listening.add(shortcutsRef);
 

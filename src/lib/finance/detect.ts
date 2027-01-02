@@ -5,6 +5,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { moduleHost } from "@/lib/modules/host";
 import type { CapabilityCallContext, CapabilityHandler, JsonValue } from "@/lib/modules/module-types";
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { StorageOutOfReachError } from "@/lib/storage/out-of-reach";
 import { financeTablesReady } from "./errors";
 import {
 	analyzeMessage,
@@ -87,7 +88,8 @@ export async function detectionContext(
 
 /**
  * The step input with the text of the message's invoice PDF added, when the body had no amount. Every
- * failure (no access, a truncated, encrypted or unreadable file) leaves the input as it was. The text
+ * failure (no access, a truncated, encrypted or unreadable file) leaves the input as it was, but a file
+ * storage that is out of reach throws, so the message is read again, except on the last try. The text
  * stays inside this step: it is never stored, logged or sent to the model.
  */
 async function withAttachmentText(
@@ -102,7 +104,8 @@ async function withAttachmentText(
 			maxBytes: PDF_READ_MAX_BYTES,
 		});
 		return withPdfText(input, await pdfTextFromContent(content));
-	} catch {
+	} catch (error) {
+		if (error instanceof StorageOutOfReachError && !input.lastTry) throw error;
 		return input;
 	}
 }

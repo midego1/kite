@@ -70,6 +70,30 @@ export function composeFrameAria({ mode, minimized, modalMode }: ComposeFrameSta
 	return {};
 }
 
+/** Puts the focus in the text of a composer, or on the composer itself while that cannot be written in. */
+export function focusText(form: HTMLFormElement | null) {
+	(form?.querySelector<HTMLElement>("[contenteditable='true']") ?? form)?.focus({ preventScroll: true });
+}
+
+/** Moves the cursor to the end of the text, before the signature, while the focus is in the composer or nowhere. */
+export function focusTextEnd(form: HTMLFormElement | null) {
+	const focused = document.activeElement;
+	const text = form?.querySelector<HTMLElement>("[contenteditable='true']");
+	if (!text || (focused !== document.body && !form?.contains(focused))) return;
+	text.focus({ preventScroll: true });
+	const signature = text.querySelector("[data-kite-signature]");
+	// The last thing before the signature, which can be loose text; the white space of the markup is nothing.
+	let last = signature?.previousSibling;
+	while (last?.nodeType === Node.TEXT_NODE && !last.textContent?.trim()) last = last.previousSibling;
+	const end = document.createRange();
+	if (signature && !last) end.setStartBefore(signature);
+	else end.selectNodeContents(last ?? text);
+	end.collapse(!!signature && !last);
+	const selection = document.getSelection();
+	selection?.removeAllRanges();
+	selection?.addRange(end);
+}
+
 /** An opened draft or reply starts in the body; a new message starts in the recipients field (its `autoFocus`). */
 export function useDraftBodyFocus(draftIdToLoad: string | null | undefined, loadingDraft: boolean) {
 	const formRef = useRef<HTMLFormElement>(null);

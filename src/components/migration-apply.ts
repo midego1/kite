@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
+import { AUTH_SESSION_CHANGED_EVENT, getAuthHeaders } from "@/lib/auth/client";
+import { beginUnfinishedWork } from "@/lib/auth/tab-account";
 import {
 	MIGRATION_POLL_MS,
 	MIGRATION_RECOVERY_CAP_MS,
@@ -169,7 +170,7 @@ type PostResult = { transient: true } | { transient: false; ok: boolean; status:
 async function postApply(signal: AbortSignal): Promise<PostResult> {
 	let response: Response;
 	try {
-		response = await fetch(STATUS_API, { method: "POST", signal });
+		response = await fetch(STATUS_API, { method: "POST", headers: getAuthHeaders(), signal });
 	} catch {
 		return { transient: true };
 	}
@@ -269,6 +270,8 @@ async function withRunLock(task: () => Promise<MigrationApplyOutcome>): Promise<
 async function execute(startNames: string[], startedAt: number): Promise<MigrationApplyOutcome> {
 	writeRunFlag();
 	window.addEventListener("beforeunload", warnBeforeLeaving);
+	// Another tab's account switch covers this one until the update is done, instead of asking to leave it.
+	const endWork = beginUnfinishedWork();
 	const controller = new AbortController();
 	let handler: ((pending: string[] | null) => void) | null = null;
 	let emptySince: number | null = null;
@@ -298,6 +301,7 @@ async function execute(startNames: string[], startedAt: number): Promise<Migrati
 	} finally {
 		stopPolling();
 		clearRunFlag();
+		endWork();
 		window.removeEventListener("beforeunload", warnBeforeLeaving);
 	}
 }

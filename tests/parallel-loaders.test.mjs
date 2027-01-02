@@ -210,6 +210,25 @@ const MEMBER = { id: "member", email: "member@b.test", role: "user" };
 const OTHER = { id: "other", email: "other@other.test", role: "user" };
 const ids = (thread) => thread?.messages.map((message) => message.id);
 
+test("the conversation says which of its messages wait for a Screener decision, as the lists do", async (t) => {
+	const { database, env } = await harness(t);
+	seedConversation(database);
+	const pending = async (id) =>
+		(await kite.getMessageThreadForUser(env, OWNER, id, { detail: true })).messages
+			.filter((message) => message.screenerPending)
+			.map((message) => message.id);
+	assert.deepEqual(await pending("t-1"), []);
+	assert.deepEqual(await pending("t-held"), ["t-held"]);
+	// Inbox mode: such mail is delivered as "received", so only this says that its sender is undecided.
+	database.db.exec(
+		"INSERT INTO screener_settings (mailbox_id, enabled, mode, created_at, updated_at) VALUES ('team', 1, 'inbox', 1, 1)",
+	);
+	assert.deepEqual(await pending("t-1"), ["t-1", "t-3"]);
+	database.db.exec(`INSERT INTO screener_senders (id, mailbox_id, address, decision, created_at, updated_at)
+		VALUES ('s-1', 'team', 'sam@partner.test', 'approved', 1, 1)`);
+	assert.deepEqual(await pending("t-1"), []);
+});
+
 test("the conversation view shows the same messages to the same people", async (t) => {
 	const { database, env } = await harness(t);
 	seedConversation(database);

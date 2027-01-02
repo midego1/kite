@@ -3,13 +3,13 @@
 import clsx from "clsx";
 import { isSendPending } from "@/lib/messages/send-state-utils";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { useSemanticSearchChip } from "@/components/mail-search/use-semantic-search-chip";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { usePageLoading } from "@/components/page-loading";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
+import { startCountsChange } from "@/hooks/counts-changes";
 import { useMessageCounts } from "@/hooks/use-message-counts";
 import { useMessages } from "@/hooks/use-messages";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
@@ -17,10 +17,12 @@ import type { Message } from "@/hooks/types";
 import { UpdateNoticeBar } from "@/components/update-notice-bar";
 import { useRegisterUpdateList } from "@/components/update-notice-store";
 import { PartialBulkActionError } from "./bulk-action-batch-utils";
+import { useOpenMessageId } from "./use-open-message-id";
 import { useClearSelection } from "./use-clear-selection";
 import { useOpenRowBridge } from "./use-open-row-bridge";
 import type { MessageListHeaderProps } from "./message-list-header-types";
-import { GlassMailboxTag } from "./glass-mailbox-tag";
+import { GlassListPager, usePageTop } from "./glass-list-pager";
+import { MailboxTabs, useMailboxPanel } from "./mailbox-tabs";
 import { FolderListHeader, FolderListState } from "./folder-list-parts";
 import { useListDesign } from "./use-list-design";
 import { buildListPager, isPagerShown } from "./message-list-pager-utils";
@@ -29,7 +31,6 @@ import { MessageListRow } from "./message-list-row";
 import {
 	applySelection,
 	expandSelectedThreadIds,
-	openIdFromPath,
 	planRowSelection,
 	replaceSelection,
 	resolveSelectedRows,
@@ -38,7 +39,6 @@ import {
 	hasUnreadSelected,
 	type RowClickModifiers,
 } from "./message-range-selection-utils";
-import { dispatchMessageCountsDelta } from "./message-list-row-actions-utils";
 import { useConversationView } from "./use-conversation-view";
 import { useMessageListDensity, useMessageListLabels } from "./use-reading-layout";
 import { useMessageListKeyboard } from "./use-message-list-keyboard";
@@ -59,6 +59,7 @@ import {
 	supportsUnreadFilter,
 	semanticUnavailableNote,
 	LIST_ACTION_CANCELLED,
+	ownFolderCount,
 } from "./utils";
 import {
 	describePermanentDeleteResult,
@@ -77,7 +78,7 @@ import { showProgressToast } from "@/components/ui/progress-toast";
 import { confirmReportPhishing } from "./phishing-report";
 import { confirmReportSpam } from "./spam-report";
 import { reportListActionError, reportReadOnlySkipped, reportSelectAllTruncated } from "./list-action-toast";
-import { MessageMailboxLabel } from "./message-mailbox-label";
+import { rowMailboxLabel } from "./row-mailbox-label";
 import { useMessageAccess } from "./use-message-access";
 import { useEmailPageTitle } from "./use-email-page-title";
 import { useListOpenedRead } from "./use-list-opened-read";
@@ -127,30 +128,48 @@ export function MessageFolderPage({
 	const [density] = useMessageListDensity();
 	const [labels] = useMessageListLabels();
 	const grouped = conversationView && config.folder !== "drafts";
-	const { messages, isLoading, total, limit, nextCursor, updateMessages, semantic, keywordTotal, checkedAt } =
-		useMessages(
-			config.folder,
-			mailboxScope,
-			{
-				query,
-				limit: pageSize,
-				offset,
-				cursor: offset > 0 ? pageCursors[offset] : null,
-				read: unreadOnly ? "unread" : "all",
-				group: grouped ? "thread" : undefined,
-				semantic: semanticOn,
-			},
-			!mailboxesLoading,
-			config.folderId,
-		);
+	const {
+		messages,
+		isLoading,
+		total,
+		limit,
+		nextCursor,
+		updateMessages,
+		semantic,
+		keywordTotal,
+		checkedAt,
+		...loaded
+	} = useMessages(
+		config.folder,
+		mailboxScope,
+		{
+			query,
+			limit: pageSize,
+			offset,
+			cursor: offset > 0 ? pageCursors[offset] : null,
+			read: unreadOnly ? "unread" : "all",
+			group: grouped ? "thread" : undefined,
+			semantic: semanticOn,
+		},
+		!mailboxesLoading,
+		config.folderId,
+	);
 	const semanticUnavailable = semanticUnavailableNote(query, semantic);
-	const { counts } = useMessageCounts(mailboxScope, !mailboxesLoading);
-	// The Inbox list beside the reader groups starred mail under "Pinned" first, as Zero does.
-	const sections = groupListSections(messages, config.folder === "inbox" && !config.folderId && (compact || isMobile));
+	const { counts, answered } = useMessageCounts(mailboxScope, !mailboxesLoading);
+	const listRef = useRef<HTMLDivElement>(null);
+	const { glass, skeleton, pageClassName, listProps } = useListDesign(listRef, {
+		loading: mailboxesLoading || isLoading,
+		count: messages.length,
+		compact: compact || isMobile,
+	});
+	usePageTop(listRef, glass, `${mailboxScope} ${loaded.offset}`);
+	// The Inbox list beside the reader lists starred mail first, as Zero does under "Pinned".
+	const pinsStars = config.folder === "inbox" && !config.folderId && (compact || isMobile);
+	const sections = groupListSections(messages, pinsStars, glass);
 	const orderedMessages = sections.flatMap((section) => section.messages);
 	usePageLoading(mailboxesLoading || isLoading);
 	const hasActiveFilters = !!query.trim();
-	const folderCount = config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
+	const folderCount = ownFolderCount(counts, config, answered);
 	const titleTotal = folderCount?.total ?? total;
 	const titleUnread = folderCount?.unread ?? 0;
 	const mailboxAddress = allMailboxes ? t(ALL_MAILBOXES_LABEL) : getMailboxAddress(selectedMailbox);
@@ -189,8 +208,8 @@ export function MessageFolderPage({
 	// is discarded instead of silently repopulating a selection the user already left or cleared.
 	const selectAllGeneration = useRef(0);
 	// The open message (or draft) is the anchor of the next range, whether a click, a key or a link opened it.
-	const pathname = usePathname();
-	const openMessageId = selectedMessageId ?? openIdFromPath(pathname, config.hrefPrefix);
+	const addressedId = useOpenMessageId(config.hrefPrefix);
+	const openMessageId = selectedMessageId ?? addressedId;
 	useEffect(() => {
 		if (openMessageId) selectionAnchor.current = openMessageId;
 	}, [openMessageId]);
@@ -313,8 +332,8 @@ export function MessageFolderPage({
 	async function emptyFolder() {
 		if (!permanentDeleteFolder) return;
 		// In All mailboxes this empties every listed mailbox the user may manage, never a read-only one.
-		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder);
-		if (plan.targets.length === 0) return;
+		const plan = await planEmptyFolderInView(viewMailboxes, permanentDeleteFolder).catch(reportListActionError);
+		if (!plan?.targets.length) return;
 		if (
 			!(await requestConfirmation({
 				title: permanentDeleteFolder === "trash" ? t("Empty Trash?") : t("Empty Spam?"),
@@ -417,12 +436,12 @@ export function MessageFolderPage({
 		// page, so a folder-wide mark read/unread still moves the sidebar Inbox count by the right amount.
 		const selectedRows = resolveSelectedRows(actionIds, messages, selectedMessages);
 		const inboxUnreadChange = getInboxUnreadChange(selectedRows, readValue, affectsInboxUnreadCount(config));
+		const countsLanded = startCountsChange(inboxUnreadChange);
 		if (readValue !== null) {
 			updateMessages((current) =>
 				current.map((message) => (actionIds.includes(message.id) ? withReadState(message, readValue) : message)),
 			);
 			setSelectedMessages((current) => current.map((message) => ({ ...message, read: readValue })));
-			if (inboxUnreadChange) dispatchMessageCountsDelta(inboxUnreadChange);
 		}
 		/**
 		 * Only the rows a later batch did not reach are rolled back and kept selected: a row whose action
@@ -443,7 +462,7 @@ export function MessageFolderPage({
 					readValue,
 					affectsInboxUnreadCount(config),
 				);
-				if (reverted) dispatchMessageCountsDelta(reverseCountsDelta(reverted));
+				countsLanded(reverted && reverseCountsDelta(reverted));
 			}
 			setSelectedMessages((current) => current.filter((message) => notDoneIds.has(message.id)));
 		}
@@ -457,21 +476,18 @@ export function MessageFolderPage({
 				rollBackUnfinishedRows(error);
 			} else if (readValue !== null) {
 				updateMessages(previousMessages);
-				if (inboxUnreadChange) dispatchMessageCountsDelta(reverseCountsDelta(inboxUnreadChange));
+				countsLanded(inboxUnreadChange && reverseCountsDelta(inboxUnreadChange));
 			}
 			reportListActionError(error);
 		} finally {
+			countsLanded();
 			setPendingBulkAction(false);
 		}
 	}
 
-	const listRef = useRef<HTMLDivElement>(null);
-	const { glass, skeleton, pageClassName, listProps } = useListDesign(listRef, {
-		loading: mailboxesLoading || isLoading,
-		count: messages.length,
-		compact: compact || isMobile,
-	});
 	const sideBySide = useSideBySide(config);
+	const tabbed = glass && !config.folderId;
+	const panel = useMailboxPanel(tabbed);
 	// While this list is on screen the "Kite was updated" notice is its first row instead of a toast.
 	useRegisterUpdateList(listVisible);
 	useMessageListKeyboard({
@@ -530,7 +546,8 @@ export function MessageFolderPage({
 		setOffset,
 		setPageCursors,
 	});
-	const paged = isPagerShown(pager, selectedIds.length > 0 && !compact);
+	const locked = selectedIds.length > 0 && !compact;
+	const paged = !glass && isPagerShown(pager, locked);
 	// The label shares the pager's sticky line only when it names every row on the page; with several sections the
 	// line would keep saying "Pinned" over Primary mail, so the pager gets a slim row of its own above the labels.
 	const joinedLabel = sections.length === 1 ? sections[0] : undefined;
@@ -577,19 +594,6 @@ export function MessageFolderPage({
 	};
 	const filtered = hasActiveFilters || unreadOnly || view !== null;
 
-	function mailboxLabelOf(message: Message) {
-		if (labels === "off") return null;
-		// The glass rows name their mailbox in every view.
-		if (glass) return <GlassMailboxTag mailbox={access.mailboxOf(message.mailboxId)} />;
-		if (!access.showMailboxLabels) return null;
-		return (
-			<MessageMailboxLabel
-				mailbox={access.mailboxOf(message.mailboxId)}
-				variant={labels === "full" ? "full" : "compact"}
-			/>
-		);
-	}
-
 	return (
 		<div className={clsx("flex h-full min-h-0 flex-1 flex-col", pageClassName)} data-selection-scope="">
 			{/* The toolbar's own "{count} selected" is a text swap, not announced on its own; this live region
@@ -600,6 +604,7 @@ export function MessageFolderPage({
 					? `${selectedIds.length} ${selectedIds.length === 1 ? "email" : "emails"} selected`
 					: ""}
 			</p>
+			{tabbed && <MailboxTabs folder={config.folder} listLoading={mailboxesLoading || isLoading} />}
 			<FolderListHeader
 				glass={glass}
 				header={headerProps}
@@ -625,7 +630,7 @@ export function MessageFolderPage({
 					"max-md:pb-20",
 				)}
 				data-density={density}
-				data-paged={paged || undefined}
+				{...panel}
 			>
 				<div
 					ref={listRef}
@@ -665,7 +670,7 @@ export function MessageFolderPage({
 								currentAccountName={accountNameOf(message)}
 								labels={labels}
 								viaSlot={messages.some((item) => item.via)}
-								mailboxLabel={mailboxLabelOf(message)}
+								mailboxLabel={rowMailboxLabel(access, message.mailboxId, { glass, labels })}
 								canManage={access.canManage(message.mailboxId)}
 								onSelectedChange={updateSelectedMessage}
 								onLongPressSelect={(messageId) => {
@@ -698,8 +703,10 @@ export function MessageFolderPage({
 					emptyText={config.emptyText}
 					searching={hasActiveFilters}
 					filtered={filtered}
+					unavailable={loaded.unavailable}
 				/>
 			</div>
+			{glass && !skeleton && pager.several && <GlassListPager pager={pager} locked={locked} />}
 		</div>
 	);
 }

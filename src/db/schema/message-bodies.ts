@@ -8,6 +8,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
  */
 export const messageBodyKeys = sqliteTable("messages", {
 	id: text("id").primaryKey(),
+	textBody: text("text_body"),
 	/** `bodies/<id>.html` in the Mail store when the HTML body was offloaded; `html_body` is null then. */
 	htmlBodyKey: text("html_body_key"),
 	/** UTF-8 bytes of the text part and the HTML as imported, for JMAP's size; set only with `htmlBodyKey`. */

@@ -1,9 +1,10 @@
 "use client";
 
+import { useGlass } from "@/components/glass/use-glass-inbox";
 import { useInterfaceDirection } from "@/components/interface-direction-provider";
 import { INTERFACE_DIRECTION_OPTIONS } from "@/components/interface-direction-utils";
 import { saveMessageListVisible } from "@/components/messages/message-list-visibility-utils";
-import { MESSAGE_DENSITY_OPTIONS, readingPaneOptions } from "@/components/messages/reading-layout-utils";
+import { densitySetting, readingPaneOptions } from "@/components/messages/reading-layout-utils";
 import {
 	useInterfaceDirectionPreference,
 	useInterfaceLanguagePreference,
@@ -59,6 +60,7 @@ export function LayoutSettings() {
 	const rtl = useInterfaceDirection() === "rtl";
 	const [readingPane, setReadingPane] = useReadingPaneMode();
 	const [density, setDensity] = useMessageListDensity();
+	const { label: densityLabel, options: densityOptions } = densitySetting(useGlass());
 	const [direction, setDirection] = useInterfaceDirectionPreference();
 	const [language, setLanguage] = useInterfaceLanguagePreference();
 	return (
@@ -78,9 +80,9 @@ export function LayoutSettings() {
 					}}
 				/>
 				<ChoiceRow
-					label={t("Density")}
+					label={t(densityLabel)}
 					value={density}
-					choices={MESSAGE_DENSITY_OPTIONS.map((option) => ({
+					choices={densityOptions.map((option) => ({
 						value: option.value,
 						label: t(option.label),
 						description: t(option.description),

@@ -2,9 +2,12 @@ import { eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { getDb } from "@/db";
 import { domains, mailboxes, messages } from "@/db/schema";
+import { databaseState, DatabaseRestoringError, restoreIsUnderWay } from "@/lib/backups/restore-job-store";
+import { isSameDatabase } from "@/lib/backups/restore-job-utils";
 import { htmlBodyObjectKey } from "@/lib/email/bodies-utils";
 import { messageAttachmentKeys } from "@/lib/email/attachments";
 import { deleteUnreferencedObjects } from "@/lib/email/attachment-storage";
+import { createLogger } from "@/lib/logger.mjs";
 import type { MailboxDeletionResult, MailboxPurgeMessage } from "./delete-types";
 import {
 	MAILBOX_PURGE_BATCH_SIZE,
@@ -77,6 +80,16 @@ async function deleteDomainIfEmpty(db: AppDatabase, domainId: string) {
 	if (!remaining) await db.delete(domains).where(eq(domains.id, domainId));
 }
 
+const log = createLogger("mailboxes");
+
+/** How long a deletion waits before it looks again whether a restore of the database is over. */
+const RESTORE_WAIT_SECONDS = 10 * 60;
+
+/**
+ * Removes the mailbox batch by batch while there is time; the queue does the rest. A restore of the database can start
+ * at any moment and make the mailbox look empty, or bring it back as one nobody deleted: then the queue goes on, which
+ * waits for it and looks again (`processMailboxPurge`).
+ */
 async function purgeMailbox(
 	env: CloudflareEnv,
 	mailboxId: string,
@@ -85,21 +98,33 @@ async function purgeMailbox(
 ): Promise<MailboxDeletionResult> {
 	const db = getDb(env);
 	const deadline = Date.now() + budgetMs;
+	// While the storage cannot say, the queue takes over as well: the mailbox is off already and must not stay half deleted.
+	const look = () =>
+		databaseState(env).catch((error: unknown) => {
+			log.warn("mailbox.purge_waiting", { mailboxId, error });
+			return null;
+		});
+	const before = await look();
+	const isWhole = async () => {
+		const now = await look();
+		return !!before && !!now && isSameDatabase(before, now);
+	};
 	let deletedMessages = 0;
-	while (Date.now() < deadline) {
+	let whole = before?.state === "whole";
+	while (whole && Date.now() < deadline) {
 		const deleted = await purgeMessageBatch(env, db, mailboxId);
 		deletedMessages += deleted;
 		if (deleted < MAILBOX_PURGE_BATCH_SIZE) {
+			whole = await isWhole();
+			if (!whole) break;
 			await finalizeMailboxDeletion(env, db, mailboxId);
 			if (domainId) await deleteDomainIfEmpty(db, domainId);
 			return { completed: true, deletedMessages };
 		}
+		whole = await isWhole();
 	}
-	await env.OUTBOUND_QUEUE.send({
-		kind: "mailbox.purge",
-		mailboxId,
-		...(domainId ? { domainId } : {}),
-	} satisfies MailboxPurgeMessage);
+	const rest: MailboxPurgeMessage = { kind: "mailbox.purge", mailboxId, ...(domainId ? { domainId } : {}) };
+	await env.OUTBOUND_QUEUE.send(rest, whole ? undefined : { delaySeconds: RESTORE_WAIT_SECONDS });
 	return { completed: false, deletedMessages };
 }
 
@@ -129,6 +154,16 @@ export async function deleteEmptyMailbox(env: CloudflareEnv, mailboxId: string):
 }
 
 export async function processMailboxPurge(env: CloudflareEnv, payload: MailboxPurgeMessage): Promise<void> {
+	// A restore empties the mailbox and fills it again: one with nothing in it now is not done, and may not be there.
+	// While the storage cannot say, it waits as well: the queue would give this message up after a few errors.
+	const wait = await restoreIsUnderWay(env).catch((error: unknown) => {
+		log.warn("mailbox.purge_waiting", { mailboxId: payload.mailboxId, error });
+		return true;
+	});
+	if (wait) {
+		await env.OUTBOUND_QUEUE.send(payload, { delaySeconds: RESTORE_WAIT_SECONDS });
+		return;
+	}
 	const [mailbox] = await getDb(env)
 		.select({ disabled: mailboxes.disabled })
 		.from(mailboxes)
@@ -146,7 +181,14 @@ export async function processMailboxPurge(env: CloudflareEnv, payload: MailboxPu
  */
 export async function deleteDomainWithMailboxes(env: CloudflareEnv, domainId: string): Promise<MailboxDeletionResult> {
 	const db = getDb(env);
+	const before = await databaseState(env);
 	const rows = await db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.domainId, domainId));
+	// No mailbox in tables that a restore empties does not mean that there is none.
+	if (before.state !== "whole" || !isSameDatabase(before, await databaseState(env)))
+		// Its routing at Cloudflare may be gone by now (`removeDomainForUser`).
+		throw new DatabaseRestoringError(
+			"A restore of the database began meanwhile. The domain may be back without its mail routing: when the restore is done, delete it again or set up its routing.",
+		);
 	if (rows.length) await db.update(mailboxes).set({ disabled: true }).where(eq(mailboxes.domainId, domainId));
 	const deadline = Date.now() + MAILBOX_PURGE_REQUEST_BUDGET_MS;
 	let completed = true;

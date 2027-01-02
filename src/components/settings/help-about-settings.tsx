@@ -61,7 +61,7 @@ function MailboxTourRow() {
  */
 export function HelpAboutSettings() {
 	const user = useCurrentUser();
-	const { openHelpModal, shortcutsEnabled, shortcutsPreferenceLoading } = useShortcuts();
+	const { openHelpModal, shortcutsEnabled } = useShortcuts();
 	const [changelogOpen, setChangelogOpen] = useState(false);
 	const [updatedLabel, setUpdatedLabel] = useState<string | null>(null);
 
@@ -81,7 +81,7 @@ export function HelpAboutSettings() {
 						description="Report a problem or ask a question in Kite's issue tracker."
 						control={<ExternalLink href={`${SOURCE_CODE_URL}/issues`}>Support</ExternalLink>}
 					/>
-					{shortcutsEnabled && !shortcutsPreferenceLoading && (
+					{shortcutsEnabled && (
 						<SettingRow
 							label="Keyboard shortcuts"
 							ownName

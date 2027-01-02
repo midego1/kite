@@ -206,7 +206,13 @@ test("a native app signs in with OAuth and PKCE, uses JMAP within its scopes, re
 	expect(capabilities["urn:kite:app"]).toEqual({
 		modules: [],
 		mail: {
-			emailProperties: ["kite:authWarning", "kite:attachmentRisk", "kite:snoozedUntil", "kite:noteCount"],
+			emailProperties: [
+				"kite:authWarning",
+				"kite:attachmentRisk",
+				"kite:snoozedUntil",
+				"kite:noteCount",
+				"kite:bodyUnavailable",
+			],
 			mailboxProperties: ["kite:color", "kite:unreadEmails", "kite:totalEmails"],
 			emailQueryFilters: ["kite:screening"],
 		},

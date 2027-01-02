@@ -1,4 +1,10 @@
-import type { RestoreJob, RestoreJobMessage, RestoreJobStatus, RestoreSummary } from "./restore-job-types";
+import type {
+	DatabaseState,
+	RestoreJob,
+	RestoreJobMessage,
+	RestoreJobStatus,
+	RestoreSummary,
+} from "./restore-job-types";
 
 /** The restore's state object. A `system` key, so it stays on the default store whatever the storage routes say. */
 export const RESTORE_JOB_KEY = "system/backup-restore.json";
@@ -20,6 +26,14 @@ const MAX_RESTORE_INTERRUPTIONS = 3;
 const RESTORE_STALL_MS = 2 * 60_000;
 /** Without progress for this long, the cron gives the job up so the safety backup can be restored. */
 const RESTORE_ABANDON_MS = 60 * 60_000;
+/**
+ * How long, and how often in a row, a restore that already changed the database waits for a backup file it cannot
+ * read: half an hour. Rolling back needs the same storage, so giving up at once helps nobody. The rollback then has
+ * the same wait of its own, an hour in all: when that one gives up too, the database stays half restored until
+ * somebody restores it by hand, so it must not find its time used up by the restore.
+ */
+export const RESTORE_WAIT_SECONDS = 60;
+export const MAX_RESTORE_WAITS = 30;
 /** Uploaded files older than this are removed by the cron; a restore reads its upload long before. */
 export const RESTORE_UPLOAD_MAX_AGE_MS = 24 * 60 * 60_000;
 /** A finished restore stays on the admin overview this long; one that needs recovery until it is resolved. */
@@ -37,6 +51,56 @@ export function isRestoreJobMessage(payload: unknown): payload is RestoreJobMess
 
 export function isActiveRestore(job: Pick<RestoreJob, "status">): boolean {
 	return ACTIVE_RESTORE_STATUSES.includes(job.status);
+}
+
+/** When the database last became that of a backup, as an ISO date: with this restore, or one before it. */
+export function databaseReplacedAt(job: RestoreJob): string | null {
+	return job.status === "completed" && (!job.recoveryOf || job.recoveryOf.other)
+		? job.finishedAt
+		: (job.replacedAt ?? null);
+}
+
+/**
+ * What the latest restore means for whoever reads the database: the one rule that backups, copies of mail files and
+ * deletes go by.
+ */
+export function databaseStateOf(job: RestoreJob | null): DatabaseState {
+	if (!job) return { state: "whole", restoreId: null, endedAt: null, replacedAt: null, needs: [] };
+	const state = isActiveRestore(job) ? "restoring" : job.needsRecovery ? "half" : "whole";
+	const replacedAt = databaseReplacedAt(job);
+	const needed = state === "whole" ? [] : [job.safety, ...(state === "restoring" ? (job.kept ?? []) : [])];
+	return {
+		state,
+		restoreId: job.id,
+		endedAt: state === "restoring" || !job.finishedAt ? null : Date.parse(job.finishedAt),
+		replacedAt: replacedAt ? Date.parse(replacedAt) : null,
+		needs: needed.flatMap((backup) => backup?.id ?? []),
+	};
+}
+
+/** Whether what was read between two looks at the database came from one that no restore touched meanwhile. */
+export function isSameDatabase(before: DatabaseState, after: DatabaseState): boolean {
+	return after.state !== "restoring" && before.state === after.state && before.restoreId === after.restoreId;
+}
+
+/** The clocks of two machines may differ by this much. */
+const CLOCK_MARGIN_MS = 10_000;
+
+/** The same with one look, afterwards: whether no restore touched the database at any moment since `since` (epoch ms). */
+export function wasWholeSince(after: DatabaseState, since: number): boolean {
+	return after.state === "whole" && (after.endedAt === null || after.endedAt < since - CLOCK_MARGIN_MS);
+}
+
+/**
+ * How long the daily clean-ups leave everything alone after a restore. The rows are those of the backup then, and only
+ * the backups made since it still name the newer mail and files: whoever goes back to one of those finds them there.
+ * Longer than received mail is tried again (`RECEIVE_WAIT_LIMIT_MS`), which waited for the restore and starts afresh.
+ */
+const CLEAN_UP_WAIT_MS = 7 * 24 * 60 * 60_000;
+
+/** Whether the daily clean-ups may go by the rows: no restore is under way, and the last one is a week ago. */
+export function mayCleanUp({ state, endedAt }: DatabaseState, now: number): boolean {
+	return state === "whole" && (endedAt === null || now - endedAt >= CLEAN_UP_WAIT_MS);
 }
 
 /** Steps that read a whole file (validation, snapshot, the rollback's validation) hold the long lease. */

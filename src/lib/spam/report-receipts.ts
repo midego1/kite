@@ -99,6 +99,38 @@ export async function saveReceipt(env: CloudflareEnv, receipt: NewSpamReceipt): 
 	return id;
 }
 
+/**
+ * The statement that adds rows created after the report to its receipt, so an undo removes them as well; none without
+ * a receipt.
+ */
+export async function rowsCreatedLater(
+	env: CloudflareEnv,
+	messageId: string,
+	created: { tokens: string[]; keys: ReputationKey[] },
+): Promise<D1PreparedStatement[]> {
+	if (!created.tokens.length && !created.keys.length) return [];
+	try {
+		const row = await env.DB.prepare(
+			"SELECT id, created_tokens, created_keys FROM spam_report_receipts WHERE message_id = ? AND trained = 1 AND undone_at IS NULL ORDER BY rowid DESC LIMIT 1",
+		)
+			.bind(messageId)
+			.first<{ id: string; created_tokens: string; created_keys: string }>();
+		if (!row) return [];
+		const tokens = [...parseList<string>(row.created_tokens), ...created.tokens];
+		const keys = [...parseList<ReputationKey>(row.created_keys), ...created.keys];
+		return [
+			env.DB.prepare("UPDATE spam_report_receipts SET created_tokens = ?, created_keys = ? WHERE id = ?").bind(
+				JSON.stringify(tokens),
+				JSON.stringify(keys),
+				row.id,
+			),
+		];
+	} catch (error) {
+		if (isNoSuchTableError(error)) return [];
+		throw error;
+	}
+}
+
 /** Adds what a phishing report did beyond training to its receipt. */
 export async function addReceiptExtras(
 	env: CloudflareEnv,

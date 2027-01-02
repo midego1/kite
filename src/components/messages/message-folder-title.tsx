@@ -11,7 +11,7 @@ import { useT } from "@/lib/i18n/use-t";
 export function MessageFolderTitle({ config }: { config: MessageFolderConfig }) {
 	const t = useT();
 	const { selectedMailbox, allMailboxes, mailboxScope, isLoading } = useSelectedMailbox();
-	const { counts } = useMessageCounts(mailboxScope, !isLoading);
+	const { ownCounts: counts } = useMessageCounts(mailboxScope, !isLoading);
 	const count = config.folderId ? counts.customFolders[config.folderId] : counts.folders[config.folder];
 	useEmailPageTitle(
 		{

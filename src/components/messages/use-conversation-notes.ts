@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useKeyChanged } from "@/hooks/use-synced-state";
+import { getAuthHeaders } from "@/lib/auth/client";
 import type { ConversationNote, ConversationNotesAnswer } from "@/lib/notes/notes-types";
 import { t } from "@/lib/i18n/translator";
 import type { ConversationNotesController } from "./conversation-notes-types";
@@ -57,7 +58,7 @@ export function useConversationNotes(messageId: string): ConversationNotesContro
 		shown.current = messageId;
 		let live = true;
 		const writesAtStart = writes.current;
-		void fetch(notesUrl(messageId), { cache: "no-store" })
+		void fetch(notesUrl(messageId), { cache: "no-store", headers: getAuthHeaders() })
 			.then((response) => (response.ok ? (response.json() as Promise<ConversationNotesAnswer>) : null))
 			.then((answer) => {
 				if (!live) return;
@@ -87,7 +88,7 @@ export function useConversationNotes(messageId: string): ConversationNotesContro
 		async (url: string, init: RequestInit, failed: string, apply: (body: { note?: ConversationNote }) => void) => {
 			const key = messageId;
 			try {
-				const response = await fetch(url, init);
+				const response = await fetch(url, { ...init, headers: getAuthHeaders(init.headers) });
 				if (!response.ok) return shown.current === key ? failed : null;
 				const body = (await response.json().catch(() => ({}))) as { note?: ConversationNote };
 				// Checked after the body arrived: the reader may have moved to another conversation in the meantime.

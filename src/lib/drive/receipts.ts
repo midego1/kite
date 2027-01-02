@@ -7,11 +7,12 @@ import { buildReceiptHtmlDocument } from "@/lib/email/receipt-html-export-utils"
 import { buildReceiptPdfDocument } from "@/lib/email/receipt-pdf-utils";
 import { getContactNameFromAddress } from "@/lib/contacts/utils";
 import { getAttachmentForUser } from "@/lib/email/attachments";
-import { assessStoredAttachment } from "@/lib/email/attachment-risk-store";
+import { assessOpenedAttachment } from "@/lib/email/attachment-risk-store";
 import { loadMessageBody } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { newId } from "@/lib/ids";
 import { buildTextPdf } from "@/lib/pdf/text-pdf-utils";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { sizedBody } from "./attachments";
 import { getQuotaLimit, reserveDriveFile } from "./quota";
 import { driveObjectKey, normalizeDriveName } from "./name-utils";
@@ -264,7 +265,7 @@ async function copyAttachmentIntoFolder(
 ): Promise<AttachmentCopyOutcome> {
 	const source = await getAttachmentForUser(env, user, messageId, attachmentId);
 	if (!source) return { skipped: true };
-	const risk = await assessStoredAttachment(env, source.attachment);
+	const risk = await assessOpenedAttachment(env, source.attachment, source.file);
 	if (risk.level !== "ok") {
 		await source.file.body.cancel().catch(() => undefined);
 		return { skipped: true };
@@ -330,7 +331,10 @@ function senderAddress(from: string): string {
 type ReceiptHeader = { fromName: string | null; fromAddress: string; subject: string | null; dateText: string };
 type ReceiptBody = { htmlBody: string | null; textBody?: string | null } | null;
 
-/** The raw mail as `.eml`, when one was ever stored for this message; `null` otherwise, or when it is gone. */
+/**
+ * The raw mail as `.eml`, when one was ever stored for this message; `null` otherwise, or when it is gone. One that is
+ * out of reach throws, like the body below, so the row stays pending.
+ */
 async function writeEmlCopy(
 	env: CloudflareEnv,
 	message: { rawR2Key: string | null },
@@ -339,7 +343,8 @@ async function writeEmlCopy(
 	baseName: string,
 ): Promise<string | null> {
 	if (!message.rawR2Key) return null;
-	const object = await env.BUCKET.get(message.rawR2Key);
+	const rawKey = message.rawR2Key;
+	const object = await foundOrGone(env, rawKey, () => env.BUCKET.get(rawKey));
 	if (!object) return null;
 	const raw = await object.arrayBuffer();
 	return writeGeneratedDriveFile(env, {

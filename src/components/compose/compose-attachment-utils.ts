@@ -2,6 +2,7 @@ import type { MessageAttachment } from "@/app/(dashboard)/inbox/[messageId]/type
 import { getAttachmentFileUrl, getAttachmentPreviewKind } from "@/components/message-attachment-viewer-utils";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import type { ComposeAttachmentEntry, ComposeAttachmentNotice } from "./compose-attachment-types";
+import type { ComposeStoredAttachment } from "./types";
 import { t } from "@/lib/i18n/translator";
 
 /** Cloudflare's limit for a general email message, and the room kept for headers and the body (cloud-attachment-utils.ts). */
@@ -81,14 +82,28 @@ export function attachmentNotice(sizes: number[], cloudThresholdBytes: number): 
 	return total >= (MESSAGE_LIMIT_BYTES - MESSAGE_SAFETY_MARGIN_BYTES) * NEAR_BUDGET_SHARE ? "near-budget" : null;
 }
 
-/** What is wrong with adding files of `next` bytes to attachments of `current` bytes; null when they fit. */
-export function refusedAttachments(policy: ComposeAttachmentPolicy, current: number[], next: number[]): string | null {
+/**
+ * What is wrong with adding files of `next` bytes to attachments of `current` bytes; null when they fit. `withPictures`
+ * says that some of `current` show in the text rather than in the list, which the message then has to mention.
+ */
+export function refusedAttachments(
+	policy: ComposeAttachmentPolicy,
+	current: number[],
+	next: number[],
+	withPictures = false,
+): string | null {
 	const limit = policy.maxMb * 1_000_000;
 	const total = [...current, ...next].reduce((sum, size) => sum + size, 0);
-	if (current.length + next.length > 10) return t("A message can include at most 10 attachments");
+	if (current.length + next.length > 10)
+		return withPictures
+			? t("A message can include at most 10 files, pictures in the text included")
+			: t("A message can include at most 10 attachments");
 	if (next.some((size) => size > limit))
 		return t("Each attachment must be {maxMb} MB or smaller", { maxMb: policy.maxMb });
-	return total > limit ? t("Attachments must total {maxMb} MB or less", { maxMb: policy.maxMb }) : null;
+	if (total <= limit) return null;
+	return withPictures
+		? t("Attachments and pictures in the text must total {maxMb} MB or less", { maxMb: policy.maxMb })
+		: t("Attachments must total {maxMb} MB or less", { maxMb: policy.maxMb });
 }
 
 export function attachFilesLabel(policy: ComposeAttachmentPolicy): string {
@@ -109,4 +124,15 @@ export function attachmentNoticeText(notice: ComposeAttachmentNotice, cloudThres
 		: t(
 				"Cloudflare limits general email messages to 5 MiB including encoding. Together these files are close to that, so some may be sent as 30-day R2 download links.",
 			);
+}
+
+/**
+ * The stored files the composer lists: every attachment, and every inline file the text does not show (`shown`, from
+ * `picturesInText`). Only what is listed can be removed, so no file goes out that is neither.
+ */
+export function listedAttachments(
+	attachments: readonly ComposeStoredAttachment[],
+	shown: ReadonlySet<string>,
+): ComposeStoredAttachment[] {
+	return attachments.filter(({ id, disposition }) => disposition === "attachment" || !shown.has(id));
 }

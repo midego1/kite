@@ -2,13 +2,16 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { backups } from "@/db/schema/backups";
 import { selectRow } from "@/lib/db/pending-columns";
-import { isObjectsRunActive } from "./objects-utils";
+import { stopTryingAgain } from "./objects";
+import { isObjectsRunActive, isTryingAgain } from "./objects-utils";
 import { getMigrationStatus } from "@/lib/migrations/service";
+import { noteReceiving } from "@/lib/email/notice-door";
 import { newId } from "@/lib/ids";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import { writeBackupObject } from "./backup-writer";
 import type { RestoreJob } from "./restore-job-types";
 import { readRestoreJob, RestoreLeaseLostError, writeRestoreJob } from "./restore-job-store";
-import { isActiveRestore, RESTORE_JOB_VERSION, restoreJobMessage } from "./restore-job-utils";
+import { databaseReplacedAt, isActiveRestore, RESTORE_JOB_VERSION, restoreJobMessage } from "./restore-job-utils";
 import type { KeptBackupRecord } from "./safety-types";
 import { BACKUP_UPLOAD_PREFIX } from "./utils";
 
@@ -24,6 +27,15 @@ export class RestoreRecoveryPendingError extends Error {
 	constructor() {
 		super(
 			"A restore could not be rolled back. Restore the previous data from the admin overview before restoring another backup.",
+		);
+	}
+}
+
+/** The safety backup that a recovery needs is not in storage any more. */
+class SafetyBackupLostError extends Error {
+	constructor() {
+		super(
+			"The backup from before the restore is not in storage any more. Restore another backup from the Backups page instead.",
 		);
 	}
 }
@@ -44,8 +56,8 @@ type RestoreRequest = {
 	source: RestoreJob["source"];
 	kept: KeptBackupRecord[];
 	userId: string | null;
-	/** For a recovery: the snapshot it restores, and the restore it recovers from. */
-	recovery?: { safety: KeptBackupRecord; of: NonNullable<RestoreJob["recoveryOf"]> };
+	/** For a recovery: the snapshot it restores, the restore it recovers from, and the state (`etag`) that was decided on. */
+	recovery?: { safety: KeptBackupRecord; of: NonNullable<RestoreJob["recoveryOf"]>; etag: string };
 };
 
 /** Refuses a new restore while one runs, and anything but a recovery while one is needed. */
@@ -61,13 +73,48 @@ async function assertMigrated(env: CloudflareEnv): Promise<void> {
 }
 
 /**
+ * Whether the backup that would put the data back is surely gone, or cut short: then nothing but another backup can end
+ * the recovery. One that is only out of reach throws.
+ */
+async function isSafetyLost(env: CloudflareEnv, { safety }: RestoreJob): Promise<boolean> {
+	if (!safety) return true;
+	const file = await foundOrGone(env, safety.r2Key, () => env.BUCKET.head(safety.r2Key));
+	return file?.size !== safety.size;
+}
+
+/** Whether another backup may take the place of the safety backup. Once one did, the next may too. */
+async function mayChooseOther(env: CloudflareEnv, job: RestoreJob | undefined): Promise<boolean> {
+	if (!job?.needsRecovery || isActiveRestore(job)) return false;
+	return !!job.recoveryOf?.other || (await isSafetyLost(env, job));
+}
+
+/** What a recovery job hands on: a failed one names the original restore, so the next attempt still does. */
+function recoveryOf(job: RestoreJob): NonNullable<RestoreJob["recoveryOf"]> {
+	return (
+		job.recoveryOf ?? {
+			id: job.id,
+			error: job.error,
+			list: job.plan?.preserved?.includes("backups") ? "stays" : "replaced",
+		}
+	);
+}
+
+/** Refuses a restore that cannot start, and answers the last one with its version. */
+async function checkCanStart(env: CloudflareEnv, recovery: boolean) {
+	const current = await readRestoreJob(env.BUCKET);
+	assertCanStart(current?.job, recovery);
+	await assertMigrated(env);
+	return current;
+}
+
+/**
  * Records a restore job and queues it on the outbound queue, so the restore does not depend on the request
  * staying alive (processRestoreMessage in restore-job.ts runs it). Refuses while another restore is running.
  */
 async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = newId("rst")): Promise<RestoreJob> {
-	const current = await readRestoreJob(env.BUCKET);
-	assertCanStart(current?.job, !!request.recovery);
-	await assertMigrated(env);
+	const current = await checkCanStart(env, !!request.recovery);
+	// A recovery saves nothing first, so it may only replace the restore that needed it, not one that ended well since.
+	if (request.recovery && current?.etag !== request.recovery.etag) throw new RestoreBusyError();
 	const now = new Date().toISOString();
 	const job: RestoreJob = {
 		version: RESTORE_JOB_VERSION,
@@ -88,11 +135,14 @@ async function startRestore(env: CloudflareEnv, request: RestoreRequest, id = ne
 		interruptions: 0,
 		rowCount: 0,
 		error: null,
+		replacedAt: current ? databaseReplacedAt(current.job) : null,
 		changed: false,
 		// A recovery leaves the database needing one until it completes.
 		needsRecovery: !!request.recovery,
 		recoveryOf: request.recovery?.of ?? null,
 		schema: null,
+		// After a half done restore the tables no longer say.
+		receiving: request.recovery ? current?.job.receiving : await noteReceiving(env),
 	};
 	// Conditional on the version read above (or on there being none), so two restores started together cannot
 	// both win.
@@ -111,16 +161,27 @@ function toSeconds(date: Date | null): number | null {
 
 /**
  * Restores a completed backup straight from storage, which is how a backup
- * larger than any upload limit comes back. Its own row is written back right
- * after the `backups` table, so it stays listed even when it is newer than the
- * data it restores. Returns null when there is no such completed backup.
+ * larger than any upload limit comes back. Its own row stays listed, also when
+ * it is newer than the data it restores. Returns null when there is no such completed backup.
+ *
+ * After a restore that stopped half way only its safety backup may be restored (`startSafetyRecovery`), unless that is
+ * lost. Then this one is restored in its place: without a backup of the half that is there, and without going back to it.
  */
 export async function startStoredRestore(
 	env: CloudflareEnv,
 	backupId: string,
 	userId: string | null,
 ): Promise<RestoreJob | null> {
-	const backup = await selectRow(getDb(env), backups, eq(backups.id, backupId));
+	const last = await readRestoreJob(env.BUCKET);
+	const other = await mayChooseOther(env, last?.job);
+	const load = () => selectRow(getDb(env), backups, eq(backups.id, backupId));
+	let backup = await load();
+	if (backup && isTryingAgain(backup)) {
+		// A restore that is refused leaves the copy trying again.
+		await checkCanStart(env, other);
+		await stopTryingAgain(env, backupId);
+		backup = await load();
+	}
 	if (!backup?.r2Key || backup.status !== "completed") return null;
 	// Its row is written back as it is now, so a copy or restore of its mail files must not be moving it meanwhile.
 	if (isObjectsRunActive(backup))
@@ -149,10 +210,13 @@ export async function startStoredRestore(
 				}
 			: null,
 	};
+	const recovering = other ? recoveryOf(last!.job) : null;
+	const list = recovering?.list === "stays" ? "stays" : "added";
 	return startRestore(env, {
 		source: { key: backup.r2Key, upload: false, filename: backup.filename },
 		kept: [kept],
 		userId,
+		recovery: recovering ? { safety: kept, of: { ...recovering, list, other: true }, etag: last!.etag } : undefined,
 	});
 }
 
@@ -161,15 +225,16 @@ export async function startStoredRestore(
  * `backups` table, which may not list it. Null when the latest restore needs no recovery.
  */
 export async function startSafetyRecovery(env: CloudflareEnv, userId: string | null): Promise<RestoreJob | null> {
-	const current = (await readRestoreJob(env.BUCKET))?.job;
+	const stored = await readRestoreJob(env.BUCKET);
+	const current = stored?.job;
 	const safety = current?.needsRecovery ? current.safety : null;
-	if (!current || !safety) return null;
+	if (!stored || !current || !safety) return null;
+	if (!isActiveRestore(current) && (await isSafetyLost(env, current))) throw new SafetyBackupLostError();
 	return startRestore(env, {
 		source: { key: safety.r2Key, upload: false, filename: safety.filename },
 		kept: [],
 		userId,
-		// A failed recovery hands the original restore on, so the next attempt still names it.
-		recovery: { safety, of: current.recoveryOf ?? { id: current.id, error: current.error } },
+		recovery: { safety, of: recoveryOf(current), etag: stored.etag },
 	});
 }
 

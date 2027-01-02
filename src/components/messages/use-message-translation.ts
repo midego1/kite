@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useKeyChanged } from "@/hooks/use-synced-state";
+import { getAuthHeaders } from "@/lib/auth/client";
 import type { AiErrorBody } from "@/lib/agent/ai-error-utils";
 import { detectMessageLanguage } from "@/lib/agent/translation/detect-language-utils";
 import type { MessageTranslation, TranslationState } from "@/lib/agent/translation/translation-types";
@@ -28,7 +29,7 @@ function browserLanguages(): string[] {
 
 /** A translation kept for this message, so opening it again costs nothing and counts toward no limit. */
 async function keptTranslation(messageId: string, target: string): Promise<MessageTranslation | null> {
-	const response = await fetch(translationUrl(messageId, target), { cache: "no-store" });
+	const response = await fetch(translationUrl(messageId, target), { cache: "no-store", headers: getAuthHeaders() });
 	return response.ok ? ((await response.json()) as TranslationState).translation : null;
 }
 
@@ -98,7 +99,7 @@ export function useMessageTranslation(input: MessageTranslationInput): MessageTr
 				}
 				const response = await fetch(translationUrl(messageId), {
 					method: "POST",
-					headers: { "Content-Type": "application/json" },
+					headers: getAuthHeaders({ "Content-Type": "application/json" }),
 					body: JSON.stringify(requested),
 				});
 				if (!response.ok) {

@@ -113,7 +113,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/auth/switch`                                           | POST                   | [source](../src/app/api/auth/switch/route.ts)                                           |
 | `/api/backups/[id]/download`                                 | GET                    | [source](../src/app/api/backups/[id]/download/route.ts)                                 |
 | `/api/backups/[id]/objects/retry`                            | POST                   | [source](../src/app/api/backups/[id]/objects/retry/route.ts)                            |
-| `/api/backups/[id]/objects`                                  | POST                   | [source](../src/app/api/backups/[id]/objects/route.ts)                                  |
+| `/api/backups/[id]/objects`                                  | GET, POST              | [source](../src/app/api/backups/[id]/objects/route.ts)                                  |
 | `/api/backups/[id]/restore`                                  | POST                   | [source](../src/app/api/backups/[id]/restore/route.ts)                                  |
 | `/api/backups/[id]`                                          | DELETE                 | [source](../src/app/api/backups/[id]/route.ts)                                          |
 | `/api/backups/health`                                        | GET                    | [source](../src/app/api/backups/health/route.ts)                                        |
@@ -143,6 +143,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/domains/[id]`                                          | DELETE, GET, PATCH     | [source](../src/app/api/domains/[id]/route.ts)                                          |
 | `/api/domains/[id]/sending`                                  | DELETE, GET, PUT       | [source](../src/app/api/domains/[id]/sending/route.ts)                                  |
 | `/api/domains/[id]/ses`                                      | GET, POST              | [source](../src/app/api/domains/[id]/ses/route.ts)                                      |
+| `/api/domains/available`                                     | GET                    | [source](../src/app/api/domains/available/route.ts)                                     |
 | `/api/domains/check`                                         | POST                   | [source](../src/app/api/domains/check/route.ts)                                         |
 | `/api/domains`                                               | GET, POST              | [source](../src/app/api/domains/route.ts)                                               |
 | `/api/drafts/[id]/attachments/[attachmentId]`                | DELETE                 | [source](../src/app/api/drafts/[id]/attachments/[attachmentId]/route.ts)                |
@@ -232,7 +233,7 @@ Implicit framework HEAD/OPTIONS behavior is not listed. The relay has a separate
 | `/api/messages/[messageId]/send-now`                         | POST                   | [source](../src/app/api/messages/[messageId]/send-now/route.ts)                         |
 | `/api/messages/[messageId]/snooze`                           | DELETE, POST           | [source](../src/app/api/messages/[messageId]/snooze/route.ts)                           |
 | `/api/messages/[messageId]/star`                             | POST                   | [source](../src/app/api/messages/[messageId]/star/route.ts)                             |
-| `/api/messages/[messageId]/status`                           | POST                   | [source](../src/app/api/messages/[messageId]/status/route.ts)                           |
+| `/api/messages/[messageId]/status`                           | GET, POST              | [source](../src/app/api/messages/[messageId]/status/route.ts)                           |
 | `/api/messages/[messageId]/summary`                          | GET, POST              | [source](../src/app/api/messages/[messageId]/summary/route.ts)                          |
 | `/api/messages/[messageId]/thread`                           | GET                    | [source](../src/app/api/messages/[messageId]/thread/route.ts)                           |
 | `/api/messages/[messageId]/translation`                      | GET, POST              | [source](../src/app/api/messages/[messageId]/translation/route.ts)                      |

@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/auth/client";
+import type { DomainConfirmation } from "@/lib/domains/catch-all-types";
 import type { DomainCreateResult, DomainListResult, DomainPreflightResponse, MailboxCreateResult } from "./types";
 
 export async function getDomains(): Promise<DomainListResult> {
@@ -19,7 +20,10 @@ export async function checkDomain(hostname: string): Promise<DomainPreflightResp
 /** Adds the domain; with `skipDns` it is recorded without checking or changing any DNS. */
 export async function createDomain(
 	hostname: string,
-	options: { enableSending?: boolean; replaceMxRecords?: boolean; skipDns?: boolean },
+	options: {
+		enableSending?: boolean;
+		skipDns?: boolean;
+	} & DomainConfirmation,
 ): Promise<{ ok: boolean; data: DomainCreateResult }> {
 	const body = options.skipDns
 		? { hostname, skipDns: true }
@@ -27,7 +31,8 @@ export async function createDomain(
 				hostname,
 				enableRouting: true,
 				enableSending: options.enableSending ?? false,
-				replaceMxRecords: options.replaceMxRecords ?? false,
+				confirmedMxRecords: options.confirmedMxRecords,
+				confirmedCatchAll: options.confirmedCatchAll,
 			};
 	const res = await authFetch("/api/domains", {
 		method: "POST",
@@ -48,7 +53,8 @@ export async function createMailbox(
 	const res = await authFetch("/api/mailboxes", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ domainId, localPart, displayName: localPart }),
+		// The owner's first mailbox answers on the domains added later too.
+		body: JSON.stringify({ domainId, localPart, displayName: localPart, useAllDomains: true }),
 	});
 
 	return {

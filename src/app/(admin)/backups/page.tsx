@@ -33,7 +33,6 @@ import {
 	formatBackupDate,
 	formatBackupSize,
 	getBackupTriggerLabel,
-	getStatusClass,
 	isBackupBusy,
 	removeBackup,
 	saveBackupSettings,
@@ -47,8 +46,9 @@ import {
 	RetryObjectsButton,
 	useBackupObjectsActions,
 } from "./backup-objects";
+import { backupBadge } from "./objects-text-utils";
 import { RestoreStoredBackupButton } from "./restore-stored-button";
-import { RestoreRunningNotice } from "./restore-running-notice";
+import { RestoreRunningNotice, StorageUnreachableNotice } from "./restore-running-notice";
 import { BACKUP_HEALTH_QUERY } from "@/components/admin-backup-health-query";
 import { PageHeader } from "@/components/ui/page";
 import { useRestoreJob } from "./use-restore-job";
@@ -136,7 +136,7 @@ export default function BackupsPage() {
 								void requestConfirmation({
 									title: "Restore this backup?",
 									description:
-										"This replaces all current database records and may sign you out. A backup of the current data is saved first, and the restore is rolled back if it fails.",
+										"This replaces all current database records and may sign you out. A backup of the current data is saved first, and the restore is rolled back if it fails. A backup file holds only the database: mail files come back only if they are still in storage.",
 									confirmLabel: "Restore",
 								}).then((confirmed) => {
 									if (confirmed) restore.restoreUpload(file);
@@ -244,6 +244,8 @@ export default function BackupsPage() {
 					{error instanceof Error ? error.message : "Backup operation failed"}
 				</p>
 			)}
+
+			<StorageUnreachableNotice unreachable={backups.data?.storageUnreachable} />
 
 			{configuration && !configuration.configured && (
 				<Card className="ui-notice ui-notice-warning border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a]">
@@ -437,13 +439,6 @@ export default function BackupsPage() {
 					<DatabaseBackup className="h-5 w-5 text-neutral-500" />
 					<h2 className="font-semibold text-neutral-900">Backup history</h2>
 				</div>
-				<div className="ui-table-head grid grid-cols-[1fr_110px_110px_170px_150px] gap-4 border-b border-neutral-200 bg-[#f6f8fc] px-4 py-2 text-xs font-medium text-neutral-500">
-					<span>File</span>
-					<span>Status</span>
-					<span>Size</span>
-					<span>Created</span>
-					<span>Actions</span>
-				</div>
 				{backups.isLoading && <SkeletonRows count={5} />}
 				{!backups.isLoading && (backups.data?.backups ?? []).length === 0 && (
 					<p className="px-4 py-6 text-sm text-neutral-500">No backups yet.</p>
@@ -451,21 +446,21 @@ export default function BackupsPage() {
 				{(backups.data?.backups ?? []).map((backup: BackupItem) => (
 					<div
 						key={backup.id}
-						className="grid grid-cols-[1fr_110px_110px_170px_150px] items-center gap-4 border-b border-neutral-200 px-4 py-3 last:border-b-0"
+						className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-neutral-200 px-4 py-3 last:border-b-0"
 					>
-						<div className="min-w-0">
+						<div className="min-w-0 basis-full">
 							<p className="truncate text-sm font-medium text-neutral-900">{backup.filename ?? backup.id}</p>
 							<p className="truncate text-xs text-neutral-500">{getBackupTriggerLabel(backup.trigger)}</p>
+						</div>
+						<div className="min-w-0 basis-full empty:hidden">
 							<BackupObjectsSummary backup={backup} />
 							{/* A failed copy of the mail files shows its reason in the summary below. */}
 							{backup.error && backup.objectsStatus !== "failed" && (
-								<p className="truncate text-xs text-red-700" title={backup.error}>
-									{backup.error}
-								</p>
+								<p className="break-words text-xs text-red-700">{backup.error}</p>
 							)}
 						</div>
-						<Badge variant="outline" className={getStatusClass(backup.status)}>
-							{backup.status}
+						<Badge variant="outline" className={backupBadge(backup).className}>
+							{backupBadge(backup).label}
 						</Badge>
 						<span className="text-sm text-neutral-600">{formatBackupSize(backup.size)}</span>
 						<span className="text-sm text-neutral-600">{formatBackupDate(backup.createdAt)}</span>
@@ -489,7 +484,12 @@ export default function BackupsPage() {
 								disabled={retryObjects.isPending}
 								onRetry={(id) => retryObjects.mutate(id)}
 							/>
-							<RestoreStoredBackupButton backup={backup} disabled={restore.running} onRestore={restore.restoreStored} />
+							<RestoreStoredBackupButton
+								backup={backup}
+								disabled={restore.running || !restore.known}
+								half={restore.half}
+								onRestore={restore.restoreStored}
+							/>
 							<Button
 								size="sm"
 								variant="ghost"
@@ -499,7 +499,7 @@ export default function BackupsPage() {
 									if (
 										!(await requestConfirmation({
 											title: "Delete this backup?",
-											description: "It cannot be restored afterwards.",
+											description: `${backup.kept === "complete" ? "This is the last complete backup. " : ""}It cannot be restored afterwards.`,
 											confirmLabel: "Delete backup",
 										}))
 									)

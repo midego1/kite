@@ -65,6 +65,15 @@ export type CfSendingSubdomain = {
 
 export type CfEmailRoutingRuleChange = {
 	zoneId: string;
-	ruleId: string;
+	address: string;
+	/** Left out when Cloudflare gave no clear answer to creating the rule, so it may or may not be there. */
+	ruleId?: string;
 	previous?: CfEmailRoutingRule;
+};
+
+export type CfZone = {
+	id: string;
+	name: string;
+	/** `active` once the domain's nameservers point at Cloudflare; `pending`, `initializing` or `moved` otherwise. */
+	status: string;
 };

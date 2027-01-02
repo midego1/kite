@@ -402,11 +402,11 @@ test("both runtimes hand agent queue bodies to the shared dispatcher before modu
 	assert.match(
 		node,
 		// A connected account's sync (core, never a module message) may sit between the two.
-		/agentQueue\.setConsumer\(async \(body\) => \{\s*if \(await processAgentQueueMessage\(env, body\)\) return;\s*(?:if \(await processExternalAccountMessage\(env, body\)\) return;\s*)?await dispatchModuleQueueMessage\(env, "agent", body\)/,
+		/agentQueue\.setConsumer\(async \(body, delivery\) => \{\s*if \(await processAgentQueueMessage\(env, body, delivery\)\) return;\s*(?:if \(await processExternalAccountMessage\(env, body\)\) return;\s*)?await dispatchModuleQueueMessage\(env, "agent", body\)/,
 	);
 	const worker = readFileSync(join(root, "worker.ts"), "utf8");
-	assert.match(worker, /else if \(await processAgentQueueMessage\(env, msg\.body\)\)/);
-	assert.ok(worker.indexOf("processAgentQueueMessage(env, msg.body)") < worker.indexOf("dispatchModuleQueueMessage("));
+	assert.match(worker, /else if \(await processAgentQueueMessage\(env, msg\.body, \{ final \}\)\)/);
+	assert.ok(worker.indexOf("processAgentQueueMessage(env, msg.body") < worker.indexOf("dispatchModuleQueueMessage("));
 	const dispatcher = readFileSync(join(root, "src/lib/agent/queue.ts"), "utf8");
 	assert.match(dispatcher, /triage: \(jobId\) => processAgentTriageJob\(env, jobId\)/);
 });

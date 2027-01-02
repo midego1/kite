@@ -12,7 +12,8 @@ import { useT } from "@/lib/i18n/use-t";
 type QuickReplyProps = {
 	/** The sender as the reader's header names them; mail you sent shows a plain "Reply…". */
 	name: string;
-	message: ReplyableMessage & Pick<Message, "id" | "mailboxId" | "subject" | "status" | "createdAt">;
+	message: ReplyableMessage &
+		Pick<Message, "id" | "mailboxId" | "subject" | "status" | "createdAt" | "htmlBodyMissing">;
 	body?: { textBody?: string | null; htmlBody?: string | null } | null;
 	ownAddress?: string | null;
 	ownAddresses: string[];
@@ -55,7 +56,7 @@ export function QuickReply({ name, message, body, ownAddress, ownAddresses }: Qu
 			</p>
 		);
 	}
-	// The glass reader has its reply row under the message instead (message-reply-buttons.tsx).
+	// The glass reader has one Reply, in its toolbar.
 	if (glass) return null;
 	return (
 		<div className="shrink-0 border-t border-neutral-200 bg-white px-3 py-3 sm:px-6">

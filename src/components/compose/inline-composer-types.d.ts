@@ -1,5 +1,7 @@
 /** How a composer docked in the reader leaves it, each with the draft it holds then. */
 export type InlineComposerActions = {
+	/** A reader shows it. Without one nobody sees what it says, so the page's own notices look after its message. */
+	shown: boolean;
 	/** Esc or Close: collapse and keep the draft for the reply box to resume. */
 	collapse: (draftId: string | null) => void;
 	/** Sent (after its undo window) or deleted: close, with nothing left to resume. */

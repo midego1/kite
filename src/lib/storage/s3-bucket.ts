@@ -6,6 +6,7 @@ import { getContentDisposition } from "@/lib/http/content-disposition-utils";
 import { getNodeEnv } from "@/lib/runtime";
 import { outboundFetch } from "@/lib/security/outbound-fetch";
 import { storageEndpointPolicy, storageFetchPolicy } from "./endpoint-utils";
+import { currentProgress, piecesOf } from "./progress";
 import {
 	abortIncompleteLifecycleXml,
 	bucketHost,
@@ -27,7 +28,7 @@ import {
 	type HttpMetadata,
 	type RangeRequest,
 } from "./s3-utils";
-import type { PresignGetOptions, S3Credentials, S3Location, StoreSigner } from "./types";
+import type { KiteBucket, PresignGetOptions, S3Credentials, S3Location, StoreSigner } from "./types";
 
 /**
  * An S3-compatible bucket behind the R2 bucket API the app already uses (get with a range, head, put, delete,
@@ -110,6 +111,18 @@ async function prepareBody(
 const isMissing = (error: unknown) =>
 	error instanceof AwsError && (error.status === 404 || error.code === "NoSuchKey" || error.code === "NotFound");
 
+const ENCRYPTION_HEADERS = ["x-amz-server-side-encryption", "x-amz-server-side-encryption-customer-algorithm"] as const;
+
+/**
+ * An ETag is the MD5 of the content, except that of an upload in parts (`<hash>-<parts>`) and of an object encrypted
+ * with a KMS key or a key of the client, which looks the same and is not.
+ */
+function contentMd5Of(headers: Headers, etag: string): string | null {
+	const [encryption, customerKey] = ENCRYPTION_HEADERS.map((name) => headers.get(name));
+	if (customerKey || /kms/i.test(encryption ?? "")) return null;
+	return /^[0-9a-f]{32}$/i.test(etag) ? etag.toLowerCase() : null;
+}
+
 /** Shaped like R2ObjectBody, so callers cannot tell which store served it. */
 export class S3Object {
 	readonly size: number;
@@ -119,7 +132,8 @@ export class S3Object {
 	readonly customMetadata: Record<string, string>;
 	readonly range?: { offset: number; length: number };
 	readonly storageClass: string;
-	readonly checksums = { toJSON: () => ({}) };
+	/** The MD5 of the content where the store tells it, as R2 does (`contentMd5Of`). */
+	readonly checksums: { md5?: ArrayBuffer; toJSON: () => { md5?: string } };
 
 	constructor(
 		readonly key: string,
@@ -135,6 +149,11 @@ export class S3Object {
 		this.customMetadata = meta.customMetadata;
 		this.range = servedRange(headers);
 		this.storageClass = headers.get("x-amz-storage-class") ?? "STANDARD";
+		const md5 = contentMd5Of(headers, this.etag);
+		this.checksums = {
+			...(md5 ? { md5: Uint8Array.from(md5.match(/../g)!, (byte) => parseInt(byte, 16)).buffer } : {}),
+			toJSON: () => (md5 ? { md5 } : {}),
+		};
 	}
 
 	get httpEtag() {
@@ -172,6 +191,10 @@ export class S3Object {
 }
 
 type RequestInit = Omit<AwsRequest, "config" | "service" | "host" | "scheme" | "path" | "fetch">;
+/** `deadline` is on the clock of `performance.now()`. */
+type StoreRequestInit = RequestInit & { deadline?: number };
+
+const outOfTime = () => new DOMException("The file storage did not answer in time", "TimeoutError");
 
 /**
  * fetch for a store's endpoint: on the Node server it connects only to an address checked under the storage flags,
@@ -189,6 +212,18 @@ export type S3BucketOptions = {
 	timeoutMs?: number | (() => number);
 };
 
+type DeleteOptions = {
+	timeoutMs?: number;
+	onDeleted?: (key: string) => void;
+	/** On the clock of `performance.now()`: no request starts after it or lasts past it. */
+	deadline?: number;
+};
+
+/** Deletes from a store with the options above; the binding, which has none, gets the keys alone. */
+export function deleteFromBucket(bucket: KiteBucket, keys: string[], options: DeleteOptions): Promise<void> {
+	return bucket instanceof S3Bucket ? bucket.delete(keys, options) : bucket.delete(keys);
+}
+
 export class S3Bucket {
 	constructor(
 		readonly config: S3Location & Partial<S3Credentials>,
@@ -205,15 +240,21 @@ export class S3Bucket {
 		return { accessKeyId, secretAccessKey, region: this.config.region };
 	}
 
-	private async request(key: string | null, init: RequestInit = {}): Promise<Response> {
+	private async request(key: string | null, { deadline, ...init }: StoreRequestInit = {}): Promise<Response> {
+		const config = await this.credentials();
+		// After the credentials, which take time of their own: no request starts past the deadline.
+		const timeLeft = (deadline ?? Infinity) - performance.now();
+		if (timeLeft <= 0) throw outOfTime();
+		if (timeLeft < Infinity) init.timeoutMs = Math.ceil(Math.min(init.timeoutMs ?? Infinity, timeLeft));
 		return awsRequest({
-			config: await this.credentials(),
+			config,
 			service: "s3",
 			host: bucketHost(this.config),
 			scheme: this.config.scheme,
 			path: key === null ? bucketPath(this.config) : objectPath(this.config, key),
 			fetch: this.options.fetch ?? storeFetch(),
 			timeoutMs: typeof this.options.timeoutMs === "function" ? this.options.timeoutMs() : this.options.timeoutMs,
+			signal: currentProgress()?.signal,
 			...init,
 		});
 	}
@@ -240,32 +281,45 @@ export class S3Bucket {
 		if (options?.storageClass) headers["x-amz-storage-class"] = options.storageClass;
 		const response = await this.request(key, {
 			method: "PUT",
-			body,
+			body: (body instanceof Uint8Array && piecesOf(body)) || body,
 			contentLength: length,
 			unsignedPayload: true,
 			headers,
 		});
-		const http = { ...headers, etag: response.headers.get("etag") ?? "", "content-length": String(length) };
+		const http: Record<string, string> = {
+			...headers,
+			etag: response.headers.get("etag") ?? "",
+			"content-length": String(length),
+		};
+		for (const name of ENCRYPTION_HEADERS) {
+			const value = response.headers.get(name);
+			if (value) http[name] = value;
+		}
 		return new S3Object(key, new Response(null, { headers: http }), length);
 	}
 
 	/** Deletes up to 10 keys at a time in parallel, as upstream does; a key that is already gone is fine. A
-	 * `timeoutMs` bounds each request, for a caller whose right to delete only lasts so long. */
-	async delete(keys: string | string[], options?: { timeoutMs?: number }): Promise<void> {
+	 * `timeoutMs` bounds each request, for a caller whose right to delete only lasts so long; `onDeleted` hears of each
+	 * key the store confirmed, so a delete that fails halfway still tells which ones are gone. A `deadline` ends the whole delete. */
+	async delete(keys: string | string[], options?: DeleteOptions): Promise<void> {
 		const list = Array.isArray(keys) ? keys : [keys];
 		for (let index = 0; index < list.length; index += 10) {
-			await Promise.all(
+			const outcomes = await Promise.allSettled(
 				list.slice(index, index + 10).map(async (key) => {
 					try {
 						await this.request(key, {
 							method: "DELETE",
+							deadline: options?.deadline,
 							...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
 						});
 					} catch (error) {
 						if (!isMissing(error)) throw error;
 					}
+					options?.onDeleted?.(key);
 				}),
 			);
+			const failed = outcomes.find((outcome) => outcome.status === "rejected");
+			if (failed) throw failed.reason;
 		}
 	}
 

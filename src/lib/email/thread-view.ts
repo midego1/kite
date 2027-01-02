@@ -7,11 +7,12 @@ import { messageAttachments, messages } from "@/db/schema";
 import { getContactAvatarMap, getContactDisplayNameMap } from "@/lib/contacts/service";
 import { getPartyDisplayName } from "@/lib/contacts/utils";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
-import { loadMessageBodies, offloadedMessageIds } from "@/lib/email/bodies";
+import { loadBodiesForReader, offloadedMessageIds } from "@/lib/email/bodies";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isHiddenDraft } from "@/lib/messages/draft-privacy-utils";
 import type { SessionUser } from "@/lib/auth/types";
 import { SCREENING_STATUS } from "@/lib/screener/screener-utils";
+import { screenerPendingRows } from "@/lib/screener/views";
 import { loadMessageVia } from "@/lib/external-accounts/via";
 import { findSpoofedSenderContact } from "@/lib/contacts/spoofed-sender";
 import { SPOOFED_SENDER_LOOKUP_TIMEOUT_MS, settleWithin } from "@/lib/contacts/spoofed-sender-utils";
@@ -55,6 +56,7 @@ function startOpenedDetail(
 		status: string;
 		direction: string;
 		fromAddr: string;
+		createdAt: Date;
 	},
 ) {
 	const db = getDb(env);
@@ -135,6 +137,7 @@ export async function getMessageThreadForUser(
 			fromAddr: messages.fromAddr,
 			rawR2Key: messages.rawR2Key,
 			spamSignals: messages.spamSignals,
+			createdAt: messages.createdAt,
 		})
 		.from(messages)
 		.where(eq(messages.id, messageId))
@@ -206,25 +209,36 @@ export async function getMessageThreadForUser(
 		listed.map((row) => row.fromAddr),
 	);
 	const viaLoad = loadMessageVia(env, listed);
+	// Whose sender waits for a decision, as the lists say it: such mail is never kept in the browser.
+	const screenerLoad = screenerPendingRows(db, listed);
 	const openedLoad = detail ? startOpenedDetail(env, user, { ...message, id: messageId }) : null;
-	const rest: Promise<unknown>[] = [storedLoad, offloadedLoad, attachmentLoad, contactLoad, avatarLoad, viaLoad];
-	if (openedLoad) rest.push(openedLoad);
-	const access = await accessLoad.catch((error) => {
-		notFound(rest);
-		throw error;
-	});
-	if (!access?.canRead) return notFound(rest);
-	const [stored, offloaded, attachmentRows, contactMap, contactAvatarMap, via] = await Promise.all([
+	const rest: Promise<unknown>[] = [
 		storedLoad,
 		offloadedLoad,
 		attachmentLoad,
 		contactLoad,
 		avatarLoad,
 		viaLoad,
+		screenerLoad,
+	];
+	if (openedLoad) rest.push(openedLoad);
+	const access = await accessLoad.catch((error) => {
+		notFound(rest);
+		throw error;
+	});
+	if (!access?.canRead) return notFound(rest);
+	const [stored, offloaded, attachmentRows, contactMap, contactAvatarMap, via, screenerPending] = await Promise.all([
+		storedLoad,
+		offloadedLoad,
+		attachmentLoad,
+		contactLoad,
+		avatarLoad,
+		viaLoad,
+		screenerLoad,
 	]);
 	// Objects are read only now, once the check has passed: the bodies, and the opened message's list headers.
 	const [rows, listHeaders] = await Promise.all([
-		loadMessageBodies(env, stored, { offloaded }),
+		loadBodiesForReader(env, stored, { offloaded }),
 		detail ? getMailingListHeadersFromRawR2Key(env, message.rawR2Key) : null,
 	]);
 	const [sendStates, spoofedMatch] = (await openedLoad) ?? [null, null];
@@ -245,6 +259,7 @@ export async function getMessageThreadForUser(
 			toContactName: getPartyDisplayName(firstTo, contactMap.get(normalizeEmailAddress(firstTo))),
 			attachments: attachmentsByMessage.get(row.id) ?? [],
 			...(via.has(row.id) ? { via: via.get(row.id) } : {}),
+			...(screenerPending.has(row.id) ? { screenerPending: true } : {}),
 		};
 	});
 	if (!detail) return { threadId: message.threadId, messages: shown };

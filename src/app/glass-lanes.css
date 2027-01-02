@@ -1,11 +1,14 @@
-/* The side-by-side view of the glass inbox (`side-by-side-layout.tsx`, `mailbox-lanes.tsx`): a strip over one lane per
-   mailbox, with the reader as a narrower right column from 1200px. The tokens are in glass.css; only components of the
-   glass design carry these classes. Unlayered, so these rules win over utility classes on the same element.
+/* The side-by-side view of the glass inbox (`side-by-side-layout.tsx`, `mailbox-lanes.tsx`): one lane per mailbox, each
+   with its tab on top, and what they share on a small dark sheet in the sky beside the last tab. From 1200px an open
+   message is a column beside them. The tokens are in glass.css; only components of the glass design carry these classes.
+   Unlayered, so these rules win over utility classes on the same element.
    Imported by side-by-side-layout.tsx, so it arrives with the lanes' chunk and never with the other pages; the frame
    it fills (`.glass-lanes-layout`) is in glass-list.css, since it is drawn while the chunk is on its way. */
 
-/* Strip and lanes take 2.2 parts, the reader one, and never less than 21rem. */
+/* The lanes take 2.2 parts, an open message one, and never less than 21rem. */
 .glass-lanes-area {
+	container: lanes / inline-size;
+	position: relative;
 	display: flex;
 	flex: 2.2 1 0;
 	flex-direction: column;
@@ -28,43 +31,149 @@
 	min-width: 21rem;
 }
 
-/* The strip: title and counts at the start, then search, refresh and the switch. */
-.glass-lanes-strip {
+/* ---------- what the lanes share ---------- */
+
+/* A strip over the lanes, or beside the last tab (`--beside` below). The kit's controls take the rail's light inks on
+   its dark glass, which is as solid as the drawer's because it can lie over the brightest part of the sky. */
+:root[data-design="glass"] .glass-lanes-strip[data-glass-sheet] {
+	--sheet-fill: var(--glass-drawer);
+	--ink: var(--on-dark);
+	--ink-2: var(--on-dark-2);
+	--indigo: var(--on-dark);
+	--hair-strong: var(--rail-edge);
+	--row-hover: var(--rail-fill);
+	--chip: var(--rail-fill);
+	--chip-hover: var(--rail-chosen);
+	--field: var(--rail-fill);
+	--field-focus: var(--rail-chosen);
+	--field-shade: transparent;
+	--segment-track: var(--rail-fill);
+	--segment-on: var(--rail-pill);
+	position: var(--beside, relative);
+	inset-block-start: 0;
+	inset-inline-end: 0;
+	z-index: 1;
 	display: flex;
 	flex: none;
 	align-items: center;
-	gap: 0.5rem;
-	min-height: 4rem;
-	padding-inline: 1rem 0.375rem;
+	gap: 0.125rem;
+	min-height: 2.75rem;
+	padding-inline: var(--beside-pad, 0.875rem) 0.25rem;
+	border-radius: var(--r-float);
+	color: var(--on-dark);
+	color-scheme: dark;
+}
+
+/* While searching, and with the drawer's menu button in it, it keeps its own line. */
+:root[data-design="glass"] .glass-lanes-strip[data-strip] {
+	--beside: relative;
+	--beside-titles: flex;
+	--beside-pad: 0.25rem;
+}
+
+.glass-lanes-strip .glass-segment {
+	min-width: 1.875rem;
+	height: 1.75rem;
+	padding-inline: 0;
+}
+
+.glass-lanes-strip .glass-segment[aria-pressed="true"] {
+	color: var(--rail-pill-ink);
+}
+
+.glass-lanes-strip .glass-search {
+	flex: 0 1 26rem;
 }
 
 .glass-lanes-titles {
+	display: var(--beside-titles, flex);
 	flex: 1;
+	align-items: baseline;
+	gap: 0.75rem;
 	min-width: 0;
+	margin-inline-end: 0.5rem;
 }
 
-.glass-lanes-titles .glass-head-title {
-	font-size: 1.375rem;
-	-webkit-line-clamp: 1;
+.glass-lanes-strip:has(.glass-search) .glass-lanes-titles {
+	margin-inline-start: 0.75rem;
 }
 
-.glass-lanes-titles .glass-head-meta {
+.glass-lanes-title {
+	flex: none;
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.2;
+}
+
+.glass-lanes-meta {
+	min-width: 0;
 	overflow: hidden;
-	margin: 0;
+	color: var(--on-dark-2);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.glass-lanes-tools {
-	flex: none;
-	padding-inline: 0;
+/* With every lane on screen and the last one wide enough for its tab and the tools, they lie in the open sky there and
+   take no line of their own. That is 19.5rem a lane and the gaps between them. */
+@container lanes (min-width: 19.5rem) {
+	.glass-lanes-area[data-lanes="1"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
 }
 
-.glass-lanes-tools > .glass-search {
-	flex: 0 1 11.5rem;
+@container lanes (min-width: 39.75rem) {
+	.glass-lanes-area[data-lanes="2"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
 }
 
-/* Lanes: columns at least 15rem wide that scroll sideways, snapping to a lane, when they do not all fit. */
+@container lanes (min-width: 60rem) {
+	.glass-lanes-area[data-lanes="3"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
+}
+
+@container lanes (min-width: 80.25rem) {
+	.glass-lanes-area[data-lanes="4"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
+}
+
+@container lanes (min-width: 100.5rem) {
+	.glass-lanes-area[data-lanes="5"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
+}
+
+@container lanes (min-width: 120.75rem) {
+	.glass-lanes-area[data-lanes="6"] > * {
+		--beside: absolute;
+		--beside-titles: none;
+		--beside-pad: 0.25rem;
+		--beside-room: 10.5rem;
+	}
+}
+
+/* ---------- the lanes ---------- */
+
+/* Columns at least 15rem wide that scroll sideways, snapping to a lane, when they do not all fit. */
 .glass-lanes {
 	display: grid;
 	flex: 1;
@@ -85,7 +194,16 @@
 	outline-offset: 2px;
 }
 
+/* One sheet of glass in the shape of a column with its tab on top: a mask cuts the sky out beside the tab, so there is
+   one blur and the tab runs on into the lane. The pieces overlap by a pixel, or a hairline would show between them. */
 .glass-lane {
+	--start: left;
+	--end: right;
+	--at-start: 0%;
+	--at-end: 100%;
+	--tab-height: 3.5rem;
+	--curve: var(--r-pane);
+	--tab-width: min(var(--lane-tab), 100cqi - 3rem);
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
@@ -93,30 +211,94 @@
 	scroll-snap-align: start;
 }
 
+.glass-lane:last-child {
+	--tab-width: min(var(--lane-tab), 100cqi - var(--beside-room, 3rem));
+}
+
+:root[data-design="glass"] .glass-lane[data-glass-sheet] {
+	border-color: transparent;
+	box-shadow: none;
+}
+
+[dir="rtl"] .glass-lane {
+	--start: right;
+	--end: left;
+	--at-start: 100%;
+	--at-end: 0%;
+}
+
+:root[data-design="glass"] .glass-lane[data-glass-sheet]::before {
+	--lane-shape:
+		/* the lane, up to where its corners start */
+		linear-gradient(#000 0 0) 0 100% / 100% calc(100% - var(--tab-height) - var(--curve) + 1px),
+		/* its first few pixels, up to the corner beside the tab */ linear-gradient(#000 0 0) var(--start) 0 top
+			var(--tab-height) / calc(100% - var(--curve) + 1px) calc(var(--curve) + 1px),
+		radial-gradient(
+				circle at var(--at-start) 100%,
+				#000 calc(var(--curve) - 0.5px),
+				transparent calc(var(--curve) + 0.5px)
+			)
+			var(--end) 0 top var(--tab-height) / var(--curve) var(--curve),
+		/* the tab with its rounded shoulder */ linear-gradient(#000 0 0) var(--start) 0 top 0 /
+			calc(var(--tab-width) - var(--curve) + 1px) calc(var(--tab-height) + 1px),
+		linear-gradient(#000 0 0) var(--start) calc(var(--tab-width) - var(--curve)) top calc(var(--curve) - 1px) /
+			var(--curve) calc(var(--tab-height) - var(--curve) + 2px),
+		radial-gradient(
+				circle at var(--at-start) 100%,
+				#000 calc(var(--curve) - 0.5px),
+				transparent calc(var(--curve) + 0.5px)
+			)
+			var(--start) calc(var(--tab-width) - var(--curve)) top 0 / var(--curve) var(--curve),
+		/* and the curve from the tab into the lane */
+		radial-gradient(circle at var(--at-end) 0%, transparent calc(var(--curve) - 0.5px), #000 calc(var(--curve) + 0.5px))
+			var(--start) calc(var(--tab-width) - 0.5px) top calc(var(--tab-height) - var(--curve) + 0.5px) / var(--curve)
+			var(--curve);
+	-webkit-mask: var(--lane-shape);
+	mask: var(--lane-shape);
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	box-shadow: none;
+}
+
+/* At night a lane is a shade lighter than the sky, as the list is than its dark tabs. */
+:root[data-design="glass"].dark .glass-lane[data-glass-sheet] {
+	--sheet-fill: oklch(0.27 0.05 275 / 0.8);
+}
+
 .glass-lane-head {
-	display: flex;
+	display: grid;
 	flex: none;
+	align-content: center;
+	row-gap: 0.0625rem;
+	box-sizing: border-box;
+	width: var(--tab-width);
+	height: var(--tab-height);
+	padding-inline: 0.875rem 0.75rem;
+}
+
+.glass-lane-name {
+	display: flex;
 	align-items: center;
-	gap: 0.5rem;
-	height: 3rem;
-	padding-inline: 0.875rem;
-	box-shadow: 0 1px 0 var(--hair);
+	gap: 0.4375rem;
+	min-width: 0;
 }
 
 .glass-lane-title {
-	flex: 1;
 	min-width: 0;
 	overflow: hidden;
-	font: 700 0.875rem/1.2 var(--cond);
+	font-size: 0.875rem;
+	font-weight: 700;
+	line-height: 1.35;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.glass-lane-count {
-	flex: none;
+.glass-lane-counts {
+	min-height: 1lh;
 	color: var(--ink-2);
-	font: 500 0.8125rem/1 var(--cond);
+	font: 500 0.75rem/1.2 var(--cond);
 	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 /* The lane is a sheet, which must not scroll itself: its rows scroll inside it. */
@@ -125,7 +307,9 @@
 	min-height: 0;
 	overflow-y: auto;
 	overscroll-behavior-y: contain;
-	padding-block: 0.25rem 0.5rem;
+	padding-block: 0.5rem;
+	/* Mail scrolled up leaves along the lane's rounded corner. */
+	border-start-end-radius: var(--curve);
 }
 
 .glass-lane-empty {
@@ -140,58 +324,16 @@
 	padding: 0.5rem;
 }
 
+/* As tall as the three lines of a row. */
 .glass-lane-bones {
 	grid-template-columns: 0.875rem minmax(0, 1fr);
-	grid-template-rows: auto auto;
+	grid-template-rows: auto auto auto;
+	align-content: center;
 	row-gap: 0.5rem;
-	min-height: 5.5rem;
 }
 
-.glass-lane-bones > :nth-child(3) {
+.glass-lane-bones > :nth-child(n + 3) {
 	grid-column: 2;
-}
-
-/* A stacked row: sender and time, the subject on up to two lines, the preview on up to two lines, the star at the
-   lower end. No tag: the lane's head names the mailbox. */
-.glass-row[data-lane-row] .glass-row-link {
-	grid-template-columns: 0.875rem minmax(0, 1fr) auto auto;
-	grid-template-areas:
-		"mark from flags when"
-		". text text text";
-	align-items: start;
-}
-
-.glass-row[data-lane-row] .glass-read-mark {
-	margin-block-start: 0.1875rem;
-}
-
-.glass-row[data-lane-row] .glass-row-text {
-	display: flex;
-	flex-direction: column;
-	flex-wrap: nowrap;
-	gap: 0.125rem;
-	height: auto;
-	white-space: normal;
-}
-
-.glass-row[data-lane-row] :is(.glass-row-subject, .glass-row-preview) {
-	display: -webkit-box;
-	overflow: hidden;
-	overflow-wrap: anywhere;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
-}
-
-.glass-row[data-lane-row] .glass-row-preview {
-	flex: none;
-	font-size: 0.8125rem;
-	line-height: 1.4;
-}
-
-.glass-row[data-lane-row] .glass-row-star-slot,
-.glass-row[data-lane-row] > .glass-row-star {
-	align-self: end;
-	height: 2.5rem;
 }
 
 /* Under 900px a lane is at least 17.5rem, so two show and the next peeks in. */
@@ -209,16 +351,23 @@
 	}
 
 	.glass-lanes-strip {
-		flex-wrap: wrap;
-		padding-block: 0.375rem;
+		min-height: 3rem;
 	}
 
-	.glass-lanes-tools {
-		flex: 1 1 100%;
-	}
-
-	.glass-lanes-tools > .glass-search {
+	.glass-lanes-strip .glass-search {
 		flex: 1;
+	}
+
+	.glass-lanes-strip:has(.glass-search) .glass-lanes-titles {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+
+	.glass-lanes-strip .glass-view-switch {
+		display: none;
 	}
 }
 

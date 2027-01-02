@@ -67,7 +67,15 @@ test("every option list matches its type guard", () => {
 		["none", "right", "below"],
 	);
 	assert.ok(helpers.readingPaneOptions(false).every((option) => helpers.isReadingPaneMode(option.value)));
-	assert.ok(helpers.MESSAGE_DENSITY_OPTIONS.every((option) => helpers.isMessageListDensity(option.value)));
+	for (const glass of [false, true]) {
+		const values = helpers.densitySetting(glass).options.map((option) => option.value);
+		// Both designs name the same three stored values, so a choice made in one still counts in the other.
+		assert.deepEqual([...values].sort(), ["comfortable", "compact", "default"]);
+	}
+	assert.deepEqual(
+		helpers.densitySetting(true).options.map((option) => option.label),
+		["lines|Automatic", "Two lines", "Three lines"],
+	);
 });
 
 test("rows show compact labels unless the stored choice says otherwise", () => {

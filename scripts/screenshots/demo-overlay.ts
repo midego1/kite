@@ -17,6 +17,8 @@ export const OVERLAY_SCRIPT = `(() => {
 			opacity: 0; transform: translate(-50%, 14px) scale(.98); transition: opacity .38s ease, transform .45s cubic-bezier(.2,.8,.2,1); }
 		#hero-caption.shown { opacity: 1; transform: translate(-50%, 0) scale(1); }
 		#hero-caption.instant { transition: none; }
+		#hero-caption kbd { display: inline-block; min-width: 26px; margin: 0 2px; padding: 3px 7px; border-radius: 6px; background: #fff; color: #16161d; font: inherit; font-size: 16px; text-align: center; box-shadow: 0 2px 0 rgba(255,255,255,.45); }
+		#hero-caption.start { left: 26%; }
 		#hero-caption.top { top: 14px; bottom: auto; }
 	\`;
 	let pointer, caption;
@@ -37,8 +39,14 @@ export const OVERLAY_SCRIPT = `(() => {
 	};
 	const show = (text, instant, place) => {
 		caption.classList.toggle("top", place === "top");
+		caption.classList.toggle("start", place === "start");
 		caption.innerHTML = ${JSON.stringify(KITE_ICON)} + "<span></span>";
-		caption.lastChild.textContent = text;
+		// Words between backticks are drawn as key caps.
+		for (const [index, part] of text.split("\`").entries()) {
+			const piece = document.createElement(index % 2 ? "kbd" : "span");
+			piece.textContent = part;
+			caption.lastChild.append(piece);
+		}
 		const font = document.body && getComputedStyle(document.body).fontFamily;
 		if (font) caption.style.setProperty("--hero-font", font);
 		caption.classList.toggle("instant", !!instant);

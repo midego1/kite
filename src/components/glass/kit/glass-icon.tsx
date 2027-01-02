@@ -22,6 +22,7 @@ const PATHS: Record<GlassIconName, string> = {
 	alert: "M12 4l9 16H3z M12 10v5M12 17.5v.4",
 	close: "M6 6l12 12M18 6L6 18",
 	back: "M14.5 5.5L8 12l6.5 6.5",
+	next: "M9.5 5.5L16 12l-6.5 6.5",
 	up: "M5.5 14.5L12 8l6.5 6.5",
 	down: "M5.5 9.5L12 16l6.5-6.5",
 	refresh: "M19.5 12a7.5 7.5 0 1 1-2.2-5.3 M19.5 4.5V9H15",
@@ -32,7 +33,7 @@ const PATHS: Record<GlassIconName, string> = {
 };
 
 /** Arrows that point along the line of text turn round when the interface mirrors. */
-const DIRECTIONAL: ReadonlySet<GlassIconName> = new Set(["reply", "forward", "back"]);
+const DIRECTIONAL: ReadonlySet<GlassIconName> = new Set(["reply", "forward", "back", "next"]);
 
 /**
  * One line icon of the glass design. Decorative: the control around it carries the name. `size` is the box in rem

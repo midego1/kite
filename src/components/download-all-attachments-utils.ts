@@ -32,6 +32,8 @@ type ArchiveCheckOutcome =
 	| { kind: "confirm"; flagged: FlaggedArchiveFile[] }
 	| { kind: "missing"; filenames: string[] }
 	| { kind: "too-large" }
+	/** The file storage does not answer now; asking again later works. */
+	| { kind: "out-of-reach" }
 	| { kind: "failed" };
 
 /** Reads the archive route's `check=1` answer. Anything unexpected counts as failed, never as a clean download. */
@@ -46,10 +48,16 @@ export function archiveCheckOutcome(status: number, body: unknown): ArchiveCheck
 	if (status === 404 && Array.isArray(data.missing))
 		return { kind: "missing", filenames: data.missing.map((file) => stripHiddenCharacters(String(file.filename))) };
 	if (status === 413) return { kind: "too-large" };
+	if (status === 503) return { kind: "out-of-reach" };
 	return { kind: "failed" };
 }
 
-const REFUSAL_STATUS: Record<string, number> = { ATTACHMENT_MISSING: 404, ATTACHMENT_RISK: 409, TOO_LARGE: 413 };
+const REFUSAL_STATUS: Record<string, number> = {
+	ATTACHMENT_MISSING: 404,
+	ATTACHMENT_RISK: 409,
+	TOO_LARGE: 413,
+	STORAGE_OUT_OF_REACH: 503,
+};
 
 /**
  * What a refused download says, read from the error the hidden download frame loaded instead of starting a download

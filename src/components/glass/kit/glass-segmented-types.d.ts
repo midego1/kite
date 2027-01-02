@@ -17,5 +17,7 @@ export type GlassSegmentedProps<T extends string> = {
 	value: T;
 	options: readonly GlassSegmentedOption<T>[];
 	onChange?: (value: T) => void;
+	/** Shows the icons alone at every width; give each option a tooltip with `wrap`. */
+	iconOnly?: boolean;
 	className?: string;
 };

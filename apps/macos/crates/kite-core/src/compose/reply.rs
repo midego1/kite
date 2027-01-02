@@ -29,6 +29,9 @@ pub struct Parent {
 	pub text: String,
 	/// The sync engine has not fetched the body yet: an answer waits for it rather than quote nothing.
 	pub pending: bool,
+	/// Kite could not hand the body over yet and it is asked for again: a reply goes without its quote, but a forward
+	/// waits, since it would carry nothing of the mail.
+	pub later: bool,
 }
 
 /// The headers the cache does not keep, read from Kite before the first save.
@@ -299,7 +302,8 @@ pub fn load_parent(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Op
 	use rusqlite::OptionalExtension as _;
 	conn.query_row(
 		"SELECT m.id, m.direction, m.from_name, m.from_addr, m.to_addr, m.subject, m.received_at, b.html,
-		        CASE WHEN m.body_state = 2 THEN '' ELSE coalesce(b.text, '') END, x.id, x.address, m.body_state = 0
+		        CASE WHEN m.body_state IN (2, 3) THEN '' ELSE coalesce(b.text, '') END, x.id, x.address, m.body_state = 0,
+		        m.body_state = 3
 		 FROM message m JOIN mailbox x ON x.key = m.mailbox_key LEFT JOIN body b ON b.message_key = m.key
 		 WHERE m.id = ?1",
 		[id],
@@ -317,6 +321,7 @@ pub fn load_parent(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Op
 				html: row.get(7)?,
 				text: row.get(8)?,
 				pending: row.get(11)?,
+				later: row.get(12)?,
 			};
 			Ok((parent, row.get(9)?, row.get(10)?))
 		},
@@ -348,6 +353,7 @@ mod tests {
 			html: Some("<p>Shall we <b>meet</b>?</p>".into()),
 			text: "Shall we meet?".into(),
 			pending: false,
+			later: false,
 		}
 	}
 

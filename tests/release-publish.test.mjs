@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runReleasePublish } from "../scripts/deploy/release-publish.mjs";
 import {
+	planManualRelease,
 	planRelease,
 	publishRelease,
 	releaseTag,
@@ -69,8 +71,8 @@ test("a version without a changelog section still gets notes", () => {
 	assert.match(notes, /No new commits in this comparison\./);
 });
 
-/** A tiny in-memory GitHub: tag refs, annotated tag objects and releases. */
-function fakeGitHub({ refs = {}, tagObjects = {}, releases = [] } = {}) {
+/** A tiny in-memory GitHub: tag refs, annotated tag objects, releases and check runs. */
+function fakeGitHub({ refs = {}, tagObjects = {}, releases = [], checkRuns = [] } = {}) {
 	const calls = [];
 	const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 	const fn = async (url, init = {}) => {
@@ -79,6 +81,14 @@ function fakeGitHub({ refs = {}, tagObjects = {}, releases = [] } = {}) {
 		const path = pathname.replace(/^\/repos\/example\/kite/, "");
 		const body = init.body ? JSON.parse(init.body) : undefined;
 		calls.push({ method, path, body, headers: init.headers, page: searchParams.get("page") });
+		const checkRunsMatch = /^\/commits\/[0-9a-f]{40}\/check-runs$/.exec(path);
+		if (method === "GET" && checkRunsMatch) {
+			const page = Number(searchParams.get("page"));
+			return json({
+				total_count: checkRuns.length,
+				check_runs: checkRuns.slice((page - 1) * 100, page * 100),
+			});
+		}
 		const refMatch = /^\/git\/ref\/tags\/(.+)$/.exec(path);
 		if (method === "GET" && refMatch) {
 			const ref = refs[refMatch[1]];
@@ -274,4 +284,201 @@ test("an invalid release list fails closed without publishing", async () => {
 		new URL(String(url)).pathname.endsWith("/releases") ? new Response("{}") : fn(url, init);
 	await assert.rejects(publishRelease(release(), options(malformed)), /invalid release list/);
 	assert.ok(calls.every((call) => call.method === "GET"));
+});
+
+const successCheckRun = fixture("check-run-success").check_run;
+
+test("manual publishing finds a successful production deploy of the exact commit", async () => {
+	const { fn, calls } = fakeGitHub({ checkRuns: [successCheckRun] });
+	const plan = await planManualRelease(SHA, options(fn));
+	assert.deepEqual(plan, { sha: SHA, buildId: successCheckRun.external_id });
+	assert.ok(calls.some((call) => call.method === "GET" && call.path === `/commits/${SHA}/check-runs`));
+});
+
+test("manual publishing rejects a SHA that is not a full 40-character commit SHA", async () => {
+	let called = false;
+	const fn = async () => {
+		called = true;
+		return new Response("{}");
+	};
+	for (const sha of ["", "abc123", "main", "A".repeat(40), `${SHA}0`]) {
+		await assert.rejects(planManualRelease(sha, options(fn)), /not a full 40-character commit SHA/);
+	}
+	assert.equal(called, false);
+});
+
+test("manual publishing ignores check runs that are not a successful production deploy of kite", async () => {
+	const otherSha = withCheck("check-run-success", { head_sha: OTHER_SHA }).check_run;
+	const checkRuns = [
+		fixture("check-run-preview").check_run,
+		fixture("check-run-failure").check_run,
+		fixture("check-run-other-app").check_run,
+		fixture("check-run-relay-production").check_run,
+		otherSha,
+	];
+	const { fn } = fakeGitHub({ checkRuns });
+	await assert.rejects(planManualRelease(SHA, options(fn)), /No successful production deploy of kite found/);
+});
+
+test("manual publishing checks later pages of check runs", async () => {
+	const filler = Array.from({ length: 100 }, (_, index) => ({
+		...fixture("check-run-failure").check_run,
+		id: index + 1,
+	}));
+	const { fn, calls } = fakeGitHub({ checkRuns: [...filler, successCheckRun] });
+	const plan = await planManualRelease(SHA, options(fn));
+	assert.equal(plan.sha, SHA);
+	assert.ok(calls.some((call) => call.page === "2"));
+});
+
+test("manual publishing fails closed past the check run page cap", async () => {
+	const filler = Array.from({ length: 1000 }, (_, index) => ({
+		...fixture("check-run-failure").check_run,
+		id: index + 1,
+	}));
+	const { fn, calls } = fakeGitHub({ checkRuns: filler });
+	await assert.rejects(planManualRelease(SHA, options(fn)), /Check run history exceeds/);
+	assert.equal(calls.filter((call) => call.method === "GET").length, 10);
+});
+
+test("manual publishing fails closed on an invalid check run list", async () => {
+	const fn = async () => new Response("{}");
+	await assert.rejects(planManualRelease(SHA, options(fn)), /invalid check run list/);
+});
+
+test("manual publishing reports a failed check run lookup without leaking the token", async () => {
+	const denied = async () => new Response("nope", { status: 403 });
+	await assert.rejects(
+		planManualRelease(SHA, { fetch: denied, token: "secret-tok", repo: "example/kite" }),
+		(error) => /failed with 403/.test(error.message) && !error.message.includes("secret-tok"),
+	);
+});
+
+function fakeGit({ onMain = true, version = "2026.10.22.1\n", changelog = CHANGELOG, base = "v2026.10.22.0" } = {}) {
+	return (...args) => {
+		if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+			if (onMain) return "";
+			throw new Error("not an ancestor");
+		}
+		if (args[0] === "show" && args[1].endsWith(":VERSION")) return version;
+		if (args[0] === "show" && args[1].endsWith(":CHANGELOG.md")) return changelog;
+		if (args[0] === "describe") return base;
+		if (args[0] === "rev-list") return "root";
+		throw new Error(`unexpected git ${args.join(" ")}`);
+	};
+}
+
+const manualEnv = { GITHUB_TOKEN: "tok", GITHUB_REPOSITORY: "example/kite" };
+
+async function runManual(fn, { git = fakeGit(), args = ["--sha", SHA], env = manualEnv, ...rest } = {}) {
+	const logs = [];
+	const errors = [];
+	const code = await runReleasePublish({
+		args,
+		env,
+		fetch: fn,
+		git,
+		subjects: () => ["feat(release): publish"],
+		log: (line) => logs.push(line),
+		error: (line) => errors.push(line),
+		...rest,
+	});
+	return { code, logs, errors };
+}
+
+test("manual publishing tags and publishes the requested commit", async () => {
+	const { fn, calls } = fakeGitHub({ checkRuns: [successCheckRun] });
+	const { code, logs, errors } = await runManual(fn);
+	assert.equal(code, 0);
+	assert.deepEqual(errors, []);
+	assert.match(logs.join("\n"), /Published v2026\.10\.22\.1/);
+	const tag = calls.find((call) => call.method === "POST" && call.path === "/git/refs");
+	assert.deepEqual(tag.body, { ref: "refs/tags/v2026.10.22.1", sha: SHA });
+	const releaseCall = calls.find((call) => call.method === "POST" && call.path === "/releases");
+	assert.equal(releaseCall.body.target_commitish, SHA);
+});
+
+test("manual publishing refuses a commit that is not on main", async () => {
+	const { fn, calls } = fakeGitHub({ checkRuns: [successCheckRun] });
+	const { code, errors } = await runManual(fn, { git: fakeGit({ onMain: false }) });
+	assert.equal(code, 1);
+	assert.match(errors.join("\n"), /not on the default branch/);
+	assert.ok(calls.every((call) => call.method === "GET"));
+});
+
+test("manual publishing refuses a commit without a successful production deploy", async () => {
+	const { fn, calls } = fakeGitHub({ checkRuns: [fixture("check-run-failure").check_run] });
+	const { code, errors } = await runManual(fn);
+	assert.equal(code, 1);
+	assert.match(errors.join("\n"), /No successful production deploy of kite found/);
+	assert.ok(calls.every((call) => call.method === "GET"));
+});
+
+test("manual publishing refuses a commit whose VERSION is already tagged elsewhere", async () => {
+	const { fn, calls } = fakeGitHub({
+		checkRuns: [successCheckRun],
+		refs: { "v2026.10.22.1": { type: "commit", sha: OTHER_SHA } },
+	});
+	const { code, errors } = await runManual(fn);
+	assert.equal(code, 1);
+	assert.match(errors.join("\n"), /refusing to publish/);
+	assert.ok(calls.every((call) => call.method === "GET"));
+});
+
+test("manual publishing leaves an already published release untouched", async () => {
+	const { fn, calls } = fakeGitHub({
+		checkRuns: [successCheckRun],
+		refs: { "v2026.10.22.1": { type: "commit", sha: SHA } },
+		releases: [{ id: 9, tag_name: "v2026.10.22.1", draft: false, html_url: "https://example/r/9" }],
+	});
+	const { code, logs } = await runManual(fn);
+	assert.equal(code, 0);
+	assert.match(logs.join("\n"), /already published/);
+	assert.ok(calls.every((call) => call.method === "GET"));
+});
+
+test("manual publishing rejects a short SHA before calling GitHub", async () => {
+	let called = false;
+	const fn = async () => {
+		called = true;
+		return new Response("{}");
+	};
+	const { code, errors } = await runManual(fn, { args: ["--sha", "abc123"] });
+	assert.equal(code, 2);
+	assert.match(errors.join("\n"), /not a full 40-character commit SHA/);
+	assert.equal(called, false);
+});
+
+test("manual publishing requires a token and repository", async () => {
+	const { fn, calls } = fakeGitHub({ checkRuns: [successCheckRun] });
+	const { code, errors } = await runManual(fn, { env: {} });
+	assert.equal(code, 2);
+	assert.match(errors.join("\n"), /GITHUB_TOKEN and GITHUB_REPOSITORY are required/);
+	assert.equal(calls.length, 0);
+});
+
+test("release-publish requires exactly one of --event and --sha", async () => {
+	const { code, errors } = await runManual(fakeGitHub().fn, { args: ["--event", "e.json", "--sha", SHA] });
+	assert.equal(code, 2);
+	assert.match(errors.join("\n"), /Usage:/);
+});
+
+test("event mode still publishes a successful production deploy", async () => {
+	const { fn, calls } = fakeGitHub();
+	const logs = [];
+	const errors = [];
+	const code = await runReleasePublish({
+		args: ["--event", "event.json"],
+		env: manualEnv,
+		fetch: fn,
+		git: fakeGit(),
+		readFile: () => JSON.stringify(fixture("check-run-success")),
+		subjects: () => ["feat(release): publish"],
+		log: (line) => logs.push(line),
+		error: (line) => errors.push(line),
+	});
+	assert.equal(code, 0);
+	assert.deepEqual(errors, []);
+	assert.match(logs.join("\n"), /Published v2026\.10\.22\.1/);
+	assert.ok(calls.some((call) => call.method === "POST" && call.path === "/releases"));
 });

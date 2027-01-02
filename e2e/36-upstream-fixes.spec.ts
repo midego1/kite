@@ -1,6 +1,6 @@
 import { errors, expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, uniqueToken, waitForStartupScreen } from "./support/helpers";
 import { openPalette } from "./support/module-flows";
 import type { StoredMessage } from "./support/helpers-types";
 
@@ -157,11 +157,12 @@ test("a failed list action tells the user instead of failing silently", async ({
 	await expect(messageRow(page, subject)).toBeVisible();
 });
 
-/** Opens a message in the reader once its keys are bound (the search hint shows once the preference loaded). */
+/** Opens a message in the reader once its keys work: the search hint shows the preference loaded, the screen is gone. */
 async function openMessage(page: Page, id: string, subject: string) {
 	await page.goto(`/inbox/${id}`);
 	await expect(page.getByRole("heading", { name: subject })).toBeVisible();
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 }
 
 /** No reply or forward draft was saved for this subject, given the time a composer takes to save one. */
@@ -175,8 +176,10 @@ async function expectNoDraftAbout(subject: string) {
 
 test("g then i goes to the inbox, after a stray key and with Shift for g !", async ({ page }) => {
 	await page.goto("/starred");
-	// The hint appears once the shortcuts preference has loaded, which is when the key bindings attach.
+	// The hint appears once the shortcuts preference has loaded, which is when the key bindings attach; they act
+	// once the startup screen has gone.
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 
 	await page.keyboard.press("g");
 	await page.keyboard.press("i");
@@ -195,6 +198,7 @@ test("g then i goes to the inbox, after a stray key and with Shift for g !", asy
 test("g then c opens Calendar and g then f opens Drive, listed in the overview and the palette", async ({ page }) => {
 	await page.goto("/inbox");
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 
 	await page.keyboard.press("Shift+Slash");
 	const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
@@ -243,6 +247,7 @@ test("g then a goes to Archived from an open message without replying to all", a
 test("unmodified c opens Compose but copy chords outside inputs do not", async ({ page }) => {
 	await page.goto("/inbox");
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 	for (const modifier of ["Control", "Meta"]) {
 		const prevented = await page.evaluate((modifier) => {
 			const event = new KeyboardEvent("keydown", {
@@ -265,6 +270,7 @@ test("unmodified c opens Compose but copy chords outside inputs do not", async (
 test("a Cmd or Ctrl chord neither starts a sequence nor opens the shortcuts help", async ({ page }) => {
 	await page.goto("/starred");
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 
 	// Observe the whole window, failing as soon as an unintended navigation commits.
 	const staysOnStarred = expect(
@@ -299,6 +305,7 @@ test("a Cmd or Ctrl chord neither starts a sequence nor opens the shortcuts help
 test("a browser chord cancels a pending navigation sequence", async ({ page }) => {
 	await page.goto("/starred");
 	await expect(page.getByPlaceholder("Search mail (press / to focus)")).toBeVisible();
+	await waitForStartupScreen(page);
 
 	for (const modifier of ["Meta", "Control", "Alt"]) {
 		await page.keyboard.press("g");

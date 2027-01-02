@@ -10,7 +10,20 @@ import { getEmailAddress, normalizeEmailAddress, splitEmailAddressList } from "@
 import { getLatestEmailContent } from "@/lib/email/reply-content-utils";
 import { formatUserDateText } from "@/lib/time/utils";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
-import { escapeHtml, htmlToPlainText, textToHtml, wrapQuotedHtml } from "@/components/compose/rich-text-utils";
+import {
+	escapeHtml,
+	htmlToPlainText,
+	splitStoredDraftHtml,
+	textToHtml,
+	wrapQuotedHtml,
+} from "@/components/compose/rich-text-utils";
+import {
+	noteTextOnlyQuoteAsMade,
+	textOnlyQuoteMark,
+	type TextOnlyQuote,
+} from "@/components/compose/text-only-quote-utils";
+import { draftSeen } from "@/components/compose/draft-versions";
+import { bodiesToQuote } from "./original-message";
 import type {
 	BlockMessageContactInput,
 	ForwardDraftInput,
@@ -22,6 +35,7 @@ import type {
 	TrashSenderRuleInput,
 } from "./types";
 import { ArchiveIcon, InboxIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import toast from "react-hot-toast";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
 import { t } from "@/lib/i18n/translator";
 
@@ -54,8 +68,11 @@ export async function runSingleMessageAction(
 	}
 
 	const data = (await response.json().catch(() => null)) as BulkMessageResponse | null;
-	if (action === "read" || action === "unread") markMessagesReadInCaches(messageIds, action === "read");
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	const marksRead = action === "read" || action === "unread";
+	if (marksRead) markMessagesReadInCaches(messageIds, action === "read");
+	window.dispatchEvent(
+		new CustomEvent("kite:messages-changed", { detail: { changedIds: marksRead ? [] : messageIds } }),
+	);
 	offerUndoForMove(action, data);
 	if (action === "phishing") announcePhishingReports(data);
 	assertNothingSkipped(action, data);
@@ -158,9 +175,11 @@ export function buildReplyQuoteHtml(
 	sentAt: string | null | undefined,
 	bodyText: string | null | undefined,
 	bodyHtml: string | null | undefined,
+	textOnly: TextOnlyQuote | null = null,
 ) {
 	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml) : textToHtml(bodyText);
-	if (!original) return null;
+	// A message of pictures alone has no text either: the quote still says who wrote, and that something is missing.
+	if (!original && !textOnly) return null;
 	const when = sentAt
 		? formatUserDateText(sentAt, {
 				weekday: "short",
@@ -172,7 +191,7 @@ export function buildReplyQuoteHtml(
 			})
 		: "an earlier date";
 	return wrapQuotedHtml(
-		`<div style="margin-top:1.4em">On ${escapeHtml(when)}, ${escapeHtml(senderAddress)} wrote:</div><blockquote style="${QUOTE_STYLE}">${original}</blockquote>`,
+		`<div${textOnlyQuoteMark(textOnly)} style="margin-top:1.4em">On ${escapeHtml(when)}, ${escapeHtml(senderAddress)} wrote:</div><blockquote style="${QUOTE_STYLE}">${original ?? ""}</blockquote>`,
 	);
 }
 
@@ -244,6 +263,7 @@ export function buildForwardHtml(
 	message: ForwardDraftInput["message"],
 	bodyText: string | null | undefined,
 	bodyHtml: string | null | undefined,
+	textOnly: TextOnlyQuote | null = null,
 ) {
 	const lines = [
 		`From: ${message.fromAddr}`,
@@ -252,9 +272,15 @@ export function buildForwardHtml(
 		`To: ${message.toAddr}`,
 	];
 	if (message.ccAddr) lines.push(`Cc: ${message.ccAddr}`);
-	const header = `<div>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
-	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml) : textToHtml(bodyText);
+	const header = `<div${textOnlyQuoteMark(textOnly)}>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
+	// The forward takes the original's files along, so its pictures keep naming them.
+	const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { keepCid: true }) : textToHtml(bodyText);
 	return wrapQuotedHtml(`${header}${original ?? ""}`);
+}
+
+/** A marked quote also notes how it looks, as the composer will read it, so that a later change to it is seen. */
+function asMade(html: string, mark: TextOnlyQuote | null): string {
+	return mark ? noteTextOnlyQuoteAsMade(html, splitStoredDraftHtml(html, null).quoted ?? "") : html;
 }
 
 /**
@@ -262,7 +288,9 @@ export function buildForwardHtml(
  * and references its Message-ID so recipients who already have it see the link.
  */
 export async function createForwardDraft({ mailboxId, ownAddress, message, bodyText, bodyHtml }: ForwardDraftInput) {
-	const html = buildForwardHtml(message, bodyText, bodyHtml);
+	const { textOnly, ...bodies } = await bodiesToQuote(message, { bodyText, bodyHtml });
+	const mark: TextOnlyQuote | null = textOnly ? { kind: "forward", messageId: message.id } : null;
+	const html = asMade(buildForwardHtml(message, bodies.bodyText, bodies.bodyHtml, mark), mark);
 	const response = await authFetch("/api/drafts", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -278,12 +306,20 @@ export async function createForwardDraft({ mailboxId, ownAddress, message, bodyT
 			forwardOfMessageId: message.id,
 		}),
 	});
-	const data = (await response.json()) as { draft?: { id: string }; error?: string };
+	const data = (await response.json()) as {
+		draft?: { id: string; version?: string; missingAttachments?: string[] };
+		error?: string;
+	};
 	if (!response.ok || !data.draft) throw new Error(data.error ?? t("Unable to start forward"));
+	const missing = data.draft.missingAttachments ?? [];
+	if (missing.length)
+		toast.error(t("Not in this forward, because they are no longer stored: {names}", { names: missing.join(", ") }));
+	draftSeen(data.draft.id, data.draft.version);
 	return data.draft.id;
 }
 
 export async function createReplyDraft({
+	original,
 	mailboxId,
 	senderAddress,
 	ownAddress,
@@ -295,7 +331,9 @@ export async function createReplyDraft({
 	threading,
 }: ReplyDraftInput) {
 	if (recipients.to.length === 0) throw new Error("Sender address is required");
-	const html = buildReplyQuoteHtml(senderAddress, sentAt, bodyText, bodyHtml) ?? "";
+	const { textOnly, ...bodies } = await bodiesToQuote(original, { bodyText, bodyHtml });
+	const mark: TextOnlyQuote | null = original && textOnly ? { kind: "reply", messageId: original.id } : null;
+	const html = asMade(buildReplyQuoteHtml(senderAddress, sentAt, bodies.bodyText, bodies.bodyHtml, mark) ?? "", mark);
 
 	const response = await authFetch("/api/drafts", {
 		method: "POST",
@@ -313,9 +351,10 @@ export async function createReplyDraft({
 		}),
 	});
 	const data = (await response.json()) as {
-		draft?: { id: string };
+		draft?: { id: string; version?: string };
 		error?: string;
 	};
 	if (!response.ok || !data.draft) throw new Error(data.error ?? t("Unable to create reply draft"));
+	draftSeen(data.draft.id, data.draft.version);
 	return data.draft.id;
 }

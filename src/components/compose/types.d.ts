@@ -13,6 +13,8 @@ export type ComposeDraft = {
 	threadId?: string | null;
 	/** Files already stored on the draft, e.g. carried over by Forward. */
 	attachments?: ComposeStoredAttachment[];
+	/** Which version of the draft this is (`draftVersion`), for the saves made on it. */
+	version?: string;
 	agent?: { revision: number; origin: "chat" | "auto" | "mcp"; scheduledAt: string | null } | null;
 };
 
@@ -22,6 +24,8 @@ export type ComposeStoredAttachment = {
 	size: number;
 	type: string;
 	disposition: "attachment" | "inline";
+	/** What the text names a picture by (`cid:`); null for an upload. */
+	contentId?: string | null;
 };
 
 /** Headers a reply draft carries so the sent message joins its conversation. */

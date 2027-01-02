@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, signIn, uniqueToken } from "./support/helpers";
+import { apiContext, signIn, uniqueToken, waitForStartupScreen } from "./support/helpers";
 
 const PASSWORD = "section-nav-password-123";
 
@@ -199,6 +199,8 @@ test("the menu search finds admin pages from Settings and can be cleared", async
 
 test("the menu search results work from the keyboard", async ({ page }) => {
 	await page.goto("/settings/account");
+	// Under the startup screen Escape and a link's Enter do nothing.
+	await waitForStartupScreen(page);
 	const field = pageSearch(page);
 	await search(page, "a");
 	const options = pageResults(page).getByRole("option");
@@ -221,6 +223,7 @@ test("the menu search results work from the keyboard", async ({ page }) => {
 	await expect(pageSearch(page)).toHaveValue("");
 
 	await page.goto("/settings/account");
+	await waitForStartupScreen(page);
 	await search(page, "domains");
 	await expect(pageResults(page)).toBeVisible();
 	await field.press("Escape");
@@ -230,6 +233,7 @@ test("the menu search results work from the keyboard", async ({ page }) => {
 	await expect(page).toHaveURL(/\/settings\/account$/);
 
 	await page.goto("/admin");
+	await waitForStartupScreen(page);
 	await search(page, "appearance", "admin");
 	await pageSearch(page, "admin").press("Enter");
 	await expect(page).toHaveURL(/\/settings\/appearance$/);
@@ -264,6 +268,8 @@ test("the / shortcut focuses the menu search on Settings and Admin pages", async
 
 test("the switch, search and links work from the keyboard with visible focus", async ({ page }) => {
 	await page.goto("/settings/account");
+	// Under the startup screen Escape and a link's Enter do nothing.
+	await waitForStartupScreen(page);
 	const menu = settingsMenu(page);
 	const modeSwitch = menu.getByRole("group", { name: "Settings or admin" });
 	const ringed = (locator: Locator) =>

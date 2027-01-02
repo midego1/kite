@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
 import { createSignedInAccount } from "./support/auto-read";
 import { STORAGE_STATE } from "./support/constants";
-import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken } from "./support/helpers";
+import { apiContext, deliverInbound, suppressMailboxTour, uniqueToken, waitForStartupScreen } from "./support/helpers";
+import { openMailSearch } from "./support/list-header";
 import { turnScreenerOff } from "./support/screener";
 
 // The glass shell in Arabic: rail, list, lanes, reader, composer, toasts and the shortcuts sheet mirrored, English mail
@@ -20,6 +21,7 @@ function ar(key: string): string {
 let user: Awaited<ReturnType<typeof createSignedInAccount>>;
 let storageState: Awaited<ReturnType<APIRequestContext["storageState"]>>;
 let addresses: string[];
+let names: string[];
 let token: string;
 /** Far longer than a row, so it is always cut off. */
 const LONG = "Opening words of a very long English subject that goes on well past the width of any list row on screen";
@@ -38,8 +40,9 @@ test.beforeAll(async () => {
 	expect(created.ok(), await created.text()).toBe(true);
 	await admin.dispose();
 	const { mailboxes } = (await (await user.api.get("/api/mailboxes")).json()) as {
-		mailboxes: { id: string; localPart: string; hostname: string }[];
+		mailboxes: { id: string; localPart: string; hostname: string; displayName: string | null }[];
 	};
+	names = mailboxes.map((mailbox) => mailbox.displayName ?? mailbox.localPart);
 	addresses = mailboxes.map((mailbox) => `${mailbox.localPart}@${mailbox.hostname}`);
 	for (const mailbox of mailboxes) await turnScreenerOff(user.api, mailbox.id);
 	for (const [index, subject] of [
@@ -83,6 +86,8 @@ async function open(page: Page, view: "list" | "lanes" = "list") {
 	await page.goto(`/inbox?inbox=glass&view=${view}`);
 	await expect(page.locator("html")).toHaveAttribute("dir", "rtl", { timeout: 60_000 });
 	await expect(row(page, long)).toBeVisible({ timeout: 60_000 });
+	// A row under the startup screen already counts as visible, and keys do nothing there.
+	await waitForStartupScreen(page);
 }
 
 async function box(target: Locator) {
@@ -125,7 +130,8 @@ test("the rail, the list and the reader mirror, and English mail keeps its own o
 	expect(shown).toEqual({ cut: true, firstInside: true });
 
 	// The magnifier sits before the placeholder, not on it.
-	const field = page.getByRole("textbox", { name: ar("Search mail") });
+	const field = await openMailSearch(page);
+	await expect(field).toHaveAccessibleName(ar("Search mail"));
 	const typingArea = await field.evaluate((element) => {
 		const own = element.getBoundingClientRect();
 		const style = getComputedStyle(element);
@@ -143,8 +149,8 @@ test("the lanes run from right to left, and the arrow keys with them", async ({ 
 	const { page, errors } = await openPage(browser);
 	await open(page, "lanes");
 	const lanes = page.getByRole("group", { name: ar("Mailboxes side by side") });
-	const first = lanes.getByRole("region", { name: addresses[0], exact: true });
-	const second = lanes.getByRole("region", { name: addresses[1], exact: true });
+	const first = lanes.getByRole("region", { name: names[0], exact: true });
+	const second = lanes.getByRole("region", { name: names[1], exact: true });
 	await expect(row(page, `${token} second mailbox`)).toBeVisible();
 	expect((await box(first)).x).toBeGreaterThan((await box(second)).x);
 
@@ -184,8 +190,11 @@ test("the reader, the composer and a toast mirror too", async ({ browser }) => {
 	await expect(page.getByRole("heading", { level: 1, name: `${token} snooze me` })).toBeVisible();
 	// The tools start at the reader's right edge.
 	const reader = await box(page.getByRole("region", { name: ar("Reading pane") }));
-	const snooze = page.locator(".glass-reader-bar").getByRole("button", { name: new RegExp(`^${ar("Snooze")}`) });
-	expect((await box(snooze)).x + (await box(snooze)).width / 2).toBeGreaterThan(reader.x + reader.width / 2);
+	const tools = page.locator(".glass-reader-bar .reader-toolbar");
+	const reply = await box(tools.getByRole("button", { name: new RegExp(`^${ar("Reply")}`) }));
+	expect(reply.x + reply.width).toBeGreaterThan(reader.x + reader.width - 100);
+	const snooze = tools.getByRole("button", { name: new RegExp(`^${ar("Snooze")}`) });
+	expect((await box(snooze)).x).toBeLessThan(reply.x);
 	await snooze.click();
 	await page
 		.getByRole("group", { name: ar("Snooze until") })

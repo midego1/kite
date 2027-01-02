@@ -5,6 +5,7 @@ import { storeMessageAttachments } from "@/lib/email/attachments";
 import { canOffloadHtmlBodies, putOffloadedHtmlBody, recordOffloadedHtmlBody } from "@/lib/email/bodies";
 import { planHtmlBodyOffload } from "@/lib/email/bodies-utils";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
+import { deleteObjectsOrLater } from "@/lib/email/object-deletes";
 import { buildSnippet, parseRawMime } from "@/lib/email/parse";
 import type { ParsedEmail } from "@/lib/email/parse";
 import { resolveThreadId } from "@/lib/email/threading";
@@ -173,7 +174,7 @@ async function importParsedMessage(
 	try {
 		await (offload ? db.batch([insert, recordOffloadedHtmlBody(db, messageId, offload)]) : insert);
 	} catch (error) {
-		if (offload) await env.BUCKET.delete(offload.key).catch(() => undefined);
+		if (offload) await deleteObjectsOrLater(env, [offload.key]);
 		throw error;
 	}
 

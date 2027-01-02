@@ -1,10 +1,11 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { agentDraftMetadata, agentSendApprovals, contacts, messageAttachments, messages } from "@/db/schema";
+import { agentDraftMetadata, agentSendApprovals, contacts, messages } from "@/db/schema";
 import { getEmailAddressList } from "@/lib/email/address";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
 import { loadMessageAttachmentContents } from "@/lib/email/attachments";
-import { ATTACHMENT_ROW_COLUMNS, readAttachmentBytes } from "@/lib/email/attachment-storage";
+import { MissingAttachmentError } from "@/lib/email/missing-attachment";
+import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { sendEmail } from "@/lib/email/send";
 import { listedAddresses } from "@/lib/email/suppression";
 import { SuppressedRecipientError } from "@/lib/email/suppression-utils";
@@ -36,27 +37,21 @@ async function currentDraft(env: CloudflareEnv, user: SessionUser, draftId: stri
 	return { draft, metadata };
 }
 
+/** What a draft would send now and its digest, with the bytes of its files; throws when one of them cannot be read. */
 async function snapshot(
 	env: CloudflareEnv,
 	draft: typeof messages.$inferSelect,
 	scheduledAt: Date | null,
-): Promise<{ payload: AgentSendSnapshot; hash: string }> {
-	const db = getDb(env);
-	const rows = await db
-		.select(ATTACHMENT_ROW_COLUMNS)
-		.from(messageAttachments)
-		.where(eq(messageAttachments.messageId, draft.id));
+): Promise<{ payload: AgentSendSnapshot; hash: string; files: AttachmentContent[] }> {
+	const files = await loadMessageAttachmentContents(env, draft.id);
 	const attachments: AgentSendSnapshot["attachments"] = [];
-	for (const row of rows) {
-		const content = await readAttachmentBytes(env, row);
-		if (!content) throw new Error("Draft attachment missing");
+	for (const file of files)
 		attachments.push({
-			id: row.id,
-			filename: row.filename,
-			size: row.size,
-			digest: await sha256(content),
+			id: file.storageId!,
+			filename: file.filename,
+			size: file.content.byteLength,
+			digest: await sha256(file.content),
 		});
-	}
 	const payload: AgentSendSnapshot = {
 		from: draft.fromAddr,
 		to: draft.toAddr,
@@ -74,7 +69,7 @@ async function snapshot(
 	};
 	if (!payload.to.trim() || !payload.subject.trim() || !(payload.text?.trim() || payload.html?.trim()))
 		throw new Error("Draft is incomplete");
-	return { payload, hash: await sha256(canonicalSnapshotJson(payload)) };
+	return { payload, hash: await sha256(canonicalSnapshotJson(payload)), files };
 }
 
 /** Contact sources that mean the user chose the address: saved by hand, or written to before. */
@@ -171,6 +166,7 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 	if (!approval) throw new Error("Approval not found");
 	let current: AgentSendSnapshot | null = null;
 	let stale = false;
+	let problem: string | null = null;
 	if (approval.status === "pending") {
 		try {
 			const { draft, metadata } = await currentDraft(env, user, approval.draftId);
@@ -180,8 +176,10 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 				read.hash !== approval.payloadHash ||
 				!!(metadata.scheduledAt && metadata.scheduledAt.getTime() <= Date.now());
 			if (!stale) current = read.payload;
-		} catch {
+		} catch (error) {
 			stale = true;
+			// A lost file is named; the page shows it with the way out.
+			if (error instanceof MissingAttachmentError) problem = error.message;
 		}
 	}
 	return {
@@ -192,6 +190,7 @@ export async function getAgentSendRequest(env: CloudflareEnv, user: SessionUser,
 		expiresAt: approval.expiresAt,
 		snapshot: current,
 		stale,
+		problem,
 		unfamiliarRecipients: current ? await unfamiliarRecipients(env, user.id, current) : [],
 		suppressedRecipients: current ? await suppressedRecipients(env, user.id, current) : [],
 	};
@@ -243,7 +242,8 @@ export async function confirmAgentSend(
 			inReplyTo: draft.inReplyTo,
 			references: draft.references,
 			threadId: draft.threadId,
-			attachments: await loadMessageAttachmentContents(env, draft.id),
+			// The very bytes the approval was just checked against.
+			attachments: current.files,
 			scheduledAt: metadata.scheduledAt ?? undefined,
 			publicOrigin,
 			confirmedSuppressed,

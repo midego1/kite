@@ -117,7 +117,8 @@ export function AppliedNotice({ summary, onDismiss, className, compact = false }
 				data-applied-notice={exit ? "leaving" : "shown"}
 				style={exit ? appliedNoticeExitStyle(exit.plan) : undefined}
 				className={`flex items-start ${noticeClass("success", compact)} ${className ?? ""} ${leaving}`}
-				onPointerEnter={() => timer.current?.hold("hover")}
+				// Not `onPointerEnter`: React leaves that out when the notice takes the place of a card under a resting pointer.
+				onPointerOver={() => timer.current?.hold("hover")}
 				onPointerLeave={() => timer.current?.release("hover")}
 				onFocus={() => timer.current?.hold("focus")}
 				onBlur={onBlur}

@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import toast from "react-hot-toast";
 import type { ModuleNoticeEvent } from "@/hooks/message-realtime-types";
 import { MODULE_NOTICE_EVENT } from "@/hooks/message-realtime-utils";
+import { hasAccountMoved } from "@/lib/auth/tab-account";
 
 const MODULE_NOTICE_DURATION_MS = 10_000;
 
@@ -35,12 +36,15 @@ function showModuleNoticeToast(notice: ModuleNoticeEvent) {
 	);
 }
 
-/** Shows every module notice that reaches this tab as a toast with an Open link. */
+/**
+ * Shows every module notice that reaches this tab as a toast with an Open link. The realtime connection follows the
+ * session cookie, so while another account is signed in the notices are not this tab's.
+ */
 export function ModuleNoticeHost() {
 	useEffect(() => {
 		function onNotice(event: Event) {
 			const notice = (event as CustomEvent<ModuleNoticeEvent>).detail;
-			if (notice?.title) showModuleNoticeToast(notice);
+			if (notice?.title && !hasAccountMoved()) showModuleNoticeToast(notice);
 		}
 		window.addEventListener(MODULE_NOTICE_EVENT, onNotice);
 		return () => window.removeEventListener(MODULE_NOTICE_EVENT, onNotice);

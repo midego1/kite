@@ -7,6 +7,10 @@ export const RAIL_ICON_SIZE = 18;
  */
 export const RAIL_ITEM_CLASS = "relative mx-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-xl p-0";
 
+/** An item of the glass design's strip, the rail with a word under each icon: laid out in `glass-shell.css`. */
+export const RAIL_STRIP_ITEM_CLASS = "rail-strip-item";
+export const RAIL_STRIP_ICON_SIZE = 20;
+
 /** The rail's tooltip wrapper: a block that centres its item, whatever block or flex parent holds it. */
 export const RAIL_TOOLTIP_CLASS = "flex w-full justify-center";
 

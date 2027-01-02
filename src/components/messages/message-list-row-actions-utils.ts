@@ -1,7 +1,6 @@
 import { showActionToast } from "@/components/ui/undo-toast";
 import { authFetch } from "@/lib/auth/client";
 import { announceMessagesLeftView } from "./left-view-utils";
-import type { MessageCountsDelta } from "@/hooks/types";
 import {
 	dateFromZonedFields,
 	formatUserDate,
@@ -12,6 +11,7 @@ import {
 } from "@/lib/time/utils";
 import { t } from "@/lib/i18n/translator";
 import { setCachedMessageSnooze } from "@/lib/messages/detail-cache";
+import { patchKeptMessages } from "@/lib/local-copy/local-copy";
 
 export type SnoozePreset = {
 	label: string;
@@ -68,7 +68,7 @@ async function setSnooze(messageId: string, until: string): Promise<string | nul
 	if (!response.ok) throw new Error("Unable to snooze message");
 	const result = (await response.json().catch(() => null)) as { previousSnoozedUntil?: string | null } | null;
 	setCachedMessageSnooze(messageId, until);
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	// Snoozed mail leaves the Inbox until it wakes up; Snoozed, Starred and folders keep listing it.
 	announceMessagesLeftView({ kind: "snooze", ids: [messageId] });
 	return result?.previousSnoozedUntil ?? null;
@@ -95,7 +95,7 @@ export async function unsnoozeMessage(messageId: string) {
 	const response = await authFetch(`/api/messages/${messageId}/snooze`, { method: "DELETE" });
 	if (!response.ok) throw new Error("Unable to unsnooze message");
 	setCachedMessageSnooze(messageId, null);
-	window.dispatchEvent(new Event("kite:messages-changed"));
+	window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	announceMessagesLeftView({ kind: "unsnooze", ids: [messageId] });
 }
 
@@ -103,10 +103,7 @@ export async function toggleMessageStar(messageId: string) {
 	const response = await authFetch(`/api/messages/${messageId}/star`, { method: "POST" });
 	if (!response.ok) throw new Error("Unable to update message star");
 	const result = (await response.json()) as { starred: boolean };
+	patchKeptMessages([messageId], { starred: result.starred });
 	window.dispatchEvent(new Event("kite:message-counts-changed"));
 	return result;
-}
-
-export function dispatchMessageCountsDelta(detail: MessageCountsDelta) {
-	window.dispatchEvent(new CustomEvent<MessageCountsDelta>("kite:message-counts-delta", { detail }));
 }

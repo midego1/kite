@@ -2,25 +2,41 @@ name: Release publish
 
 # A merge to main deploys production through Cloudflare Workers Builds. Once that deploy succeeds,
 # tag the deployed commit as v<VERSION> and publish its GitHub release (scripts/deploy/release-publish.mjs).
+# Run it by hand from the Actions tab with a commit SHA on main to publish a release whose automatic
+# run did not happen; it only publishes a commit with a successful production deploy.
 on:
   check_run:
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit SHA on main with a successful production deploy
+        required: true
+        type: string
 
 permissions:
   contents: write
+  checks: read
 
+# A finished check of any app starts a run, also when the job is then skipped. Keep pending runs
+# in the queue so a newer run cannot cancel a real publish that is waiting (GitHub docs: queue: max).
 concurrency:
   group: release-publish
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
     name: Publish release
     if: >-
-      github.event.check_run.app.slug == 'cloudflare-workers-and-pages' &&
-      startsWith(github.event.check_run.name, 'Workers Builds: ') &&
-      github.event.check_run.conclusion == 'success' &&
-      contains(github.event.check_run.details_url, '/production/builds/')
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'check_run' &&
+          github.event.check_run.app.slug == 'cloudflare-workers-and-pages' &&
+          startsWith(github.event.check_run.name, 'Workers Builds: ') &&
+          github.event.check_run.conclusion == 'success' &&
+          contains(github.event.check_run.details_url, '/production/builds/'))
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,13 +44,21 @@ jobs:
       # runs with a write token; the script reads VERSION and CHANGELOG.md at the deployed commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Tag the deployed commit and publish its release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node scripts/deploy/release-publish.mjs --event "$GITHUB_EVENT_PATH"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            node scripts/deploy/release-publish.mjs --sha "$INPUT_SHA"
+          else
+            node scripts/deploy/release-publish.mjs --event "$GITHUB_EVENT_PATH"
+          fi

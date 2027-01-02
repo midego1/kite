@@ -2,6 +2,7 @@ import { readerFontStyles } from "@/components/font-assets-utils";
 import { wrappedRootDirection } from "@/lib/email/root-direction-utils";
 import { CELL_WRAP_STYLES } from "@/lib/email/word-wrap-utils";
 import type { EmailColourFacts, EmailFrameDocumentOptions } from "./email-html-frame-types";
+import { UNCAPPED_ATTRIBUTE } from "./picture-width-utils";
 
 /**
  * Received mail renders in an iframe with `sandbox` but without `allow-scripts`,
@@ -11,15 +12,12 @@ import type { EmailColourFacts, EmailFrameDocumentOptions } from "./email-html-f
  */
 export const EMAIL_FRAME_SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
 
-const JAPANESE_FACE =
-	'@font-face{font-family:"Kite Japanese";src:local("Hiragino Kaku Gothic ProN"),local("Hiragino Sans"),' +
-	'local("Yu Gothic UI"),local("Yu Gothic"),local("Noto Sans JP");' +
-	"font-weight:100 900;unicode-range:U+3000-30FF,U+31F0-31FF,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF,U+1F200-1F2FF,U+20000-2FA1F}";
-
 const BASE_STYLES = [
 	"html{overflow-y:hidden;overflow-x:auto}",
-	'body{margin:0;padding:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,"Kite Japanese",sans-serif}',
-	"img{max-width:100%;height:auto}",
+	'body{margin:0;padding:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}',
+	"img{height:auto}",
+	// Off for the moment in which `holdPictureWidths` measures what the sender meant; as weak as a bare `img` rule.
+	`:where(:root:not([${UNCAPPED_ATTRIBUTE}])) img{max-width:100%}`,
 	"table{max-width:100%}",
 	CELL_WRAP_STYLES,
 	"ul{list-style:disc;padding-inline-start:1.5rem;margin:.25rem 0}",
@@ -69,7 +67,7 @@ const GLASS_FACES = [400, 700]
 	)
 	.join("");
 const GLASS_STYLES = [
-	'body{font-family:"Fira Sans","Kite Japanese",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.62}',
+	'body{font-family:"Fira Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.62}',
 	"p,ul,ol{margin-block:0 .875rem}",
 	"body>:last-child{margin-block-end:0}",
 	"body>p,body>ul,body>ol{max-width:68ch}",
@@ -141,7 +139,7 @@ export function buildEmailFrameDocument(html: string, options: EmailFrameDocumen
 		'<!doctype html><html><head><meta charset="utf-8">',
 		'<meta name="referrer" content="no-referrer">',
 		'<base target="_blank">',
-		`<style>${JAPANESE_FACE}${BASE_STYLES}${colorStyles}${glass}${muted}${neutral}</style>`,
+		`<style>${BASE_STYLES}${colorStyles}${glass}${muted}${neutral}</style>`,
 		font,
 		// The direction follows the first strong character of the mail, so Arabic, Hebrew, Persian and Urdu mail reads
 		// right to left in an English interface; a `dir` the sender put on an element still wins for that element.

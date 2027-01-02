@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
@@ -222,3 +222,19 @@ test("list pages a large tree in order and matches a flat sort of the keys", asy
 		assert.deepEqual(await pageOf(bucket, { cursor, limit: 500 }), expectedPage(all, { cursor, limit: 500 }));
 	}
 });
+
+test(
+	"a folder that cannot be read is an error, one that is not there is empty",
+	{ skip: process.getuid?.() === 0 },
+	async () => {
+		const { bucket, directory } = bucketWith(["a/one", "b/two"]);
+		chmodSync(join(directory, "a"), 0);
+		try {
+			await assert.rejects(bucket.list(), { code: "EACCES" });
+			assert.deepEqual((await pageOf(bucket, { prefix: "b/" })).keys, ["b/two"]);
+		} finally {
+			chmodSync(join(directory, "a"), 0o755);
+		}
+		assert.deepEqual((await pageOf(new FileBucket(join(directory, "none")), {})).keys, []);
+	},
+);

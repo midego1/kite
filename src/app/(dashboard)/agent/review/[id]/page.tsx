@@ -31,6 +31,7 @@ export default function AgentReviewPage() {
 			{!error && !request && <p className="mt-4">Loading review…</p>}
 			{request && (request.status !== "pending" || request.stale || !request.snapshot) && (
 				<p className="mt-4">
+					{request.problem && <>{request.problem} </>}
 					This review is {request.stale ? "out of date" : request.status}. Open the draft and request a new review if
 					needed.
 				</p>

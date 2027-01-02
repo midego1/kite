@@ -215,7 +215,9 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
 
 - **Backups.** The daily 02:00 UTC backup and the admin Backups page work
   unchanged; files land under `/data/blobs/backups`. Back up the whole volume
-  for a full copy.
+  for a full copy. What an interrupted export left in `/data/blobs/.multipart`
+  is removed after 7 days, and so is a half written `*.partial` file
+  ([Unfinished uploads](operations.md#unfinished-uploads)).
 - **Drive files.** Drive stores file contents under `/data/blobs/drive`.
   Backups made from the admin Backups page hold only their names, folders,
   shares and links, so back up the volume to keep the files. Uploads pass
@@ -223,12 +225,107 @@ The store appears read-only under Admin → Storage. A route saved in the UI win
   accept request bodies of that size (for nginx, `client_max_body_size 33m`).
   When Drive is routed to an S3 store, browsers send the parts to the store
   directly and the server never sees them.
-- **Updates.** Pull the new image and recreate the container; migrations run
-  at start.
+- **Updates.** See [Updating](#updating).
 - **Logs.** `docker compose logs -f kite`.
-- **Queues.** Jobs are held in memory. Inbound mail is written to the volume
-  before it is queued, so a restart never loses a message; at worst one
-  stays unparsed until it is re-imported.
+- **Queues.** Jobs are kept in the database on the volume until they are done,
+  so a restart loses none: one that was running starts again.
+- **Restarts.** A backup whose export a restart cut off starts again as soon as
+  Kite is up, the nightly one too; after three interruptions it is marked
+  failed. Kite is made to run as one process per data directory. To be sure
+  that no other one is still making that backup, it holds a lock on
+  `/data/process.lock` for as long as it runs. If a second one does start, or
+  the old one is not gone yet during an update, a backup you started yourself
+  waits 15 minutes and then starts again. A nightly one does not: it is marked
+  failed after 30 minutes. A nightly backup that was interrupted three times is
+  not made again that night; the next one comes at its next time. One that was
+  marked failed after 30 minutes is made again if Kite starts once more before
+  03:00 UTC, else at its next time.
+  The lock file holds nothing and can stay out of your own copies of the volume.
+
+## Updating
+
+There is no ready-made image to pull: you fetch the new source and build it on
+your own server. Run the commands below in the folder you cloned Kite into.
+
+With Docker:
+
+1. Stop the `kite` service
+   ([`docker compose stop`](https://docs.docker.com/reference/cli/docker/compose/stop/)).
+   A copy made while Kite is writing may not be usable.
+2. Copy everything in the `mailflare-data` volume to a place outside the source
+   folder, or the copy is sent along into the image build. Docker describes how to
+   [back up a volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
+   Compose puts its project name in front of the volume's name. Give every copy a
+   name of its own, for example with the date.
+3. Fetch the new source, build the image and replace the container. The data stays
+   in its volume:
+
+   ```bash
+   git pull
+   KITE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
+   ```
+
+Without Docker:
+
+1. Stop Kite. The update replaces the packages it runs on, and a copy made while
+   it is writing may not be usable.
+2. Copy the data folder (`DATA_DIR`, here `data`) to a place outside the source
+   folder. The date and time give every copy a name of its own; a folder with that
+   name must not exist yet, or the new copy ends up inside the old one:
+
+   ```bash
+   cp -a data ../kite-data-$(date +%Y-%m-%d-%H%M)
+   ```
+
+3. Fetch the new source and build it:
+
+   ```bash
+   git pull
+   npm ci
+   npm run build:node
+   ```
+
+4. Start Kite again the way you did before
+   ([Running without Docker](#running-without-docker)).
+
+Database updates are applied when Kite starts. Before it applies any, Kite saves a
+copy of the database in `backups/pre-migration` in the data folder. That copy holds
+no attachments or other files, so it does not replace your own.
+
+If mail reaches you through the Cloudflare relay, deploy the relay again after the
+server ([Receiving mail](#receiving-mail)).
+
+### Going back
+
+Read [Backup and deployment recovery](runbooks/recovery.md) first: some older
+releases need preparation before they can read newer data. Then stop Kite and check
+out the release you had, for example:
+
+```bash
+git checkout v2027.01.01.0
+```
+
+Build and start it with the same commands as above, without `git pull`. If the older
+release cannot use the data as it is now, put your copy back before you start it;
+what came in after the copy is then missing.
+
+Without Docker, first move the current data folder away, so that no newer file stays
+beside the older database. Then put the copy you made before the update in its place;
+fill in the date and time in its name:
+
+```bash
+mv data ../kite-data-newer-$(date +%Y-%m-%d-%H%M)
+cp -a ../kite-data-2027-01-01-0930 data
+```
+
+With Docker, restore the copy into an empty or a new volume, as on Docker's page
+above. A newer `kite.sqlite-wal` left beside the older database would bring newer data
+back into it or damage it. The files must keep their owner, because Kite does not run
+as root in the container.
+
+Run `git switch main` before you update again with `git pull`.
+
+**Settings → Help & about** shows the version and commit that are running.
 
 ## Email assistant and MCP
 

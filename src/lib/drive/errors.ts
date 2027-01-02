@@ -1,4 +1,5 @@
 import { isNoSuchTableError } from "@/lib/modules/state-utils";
+import { unreadableFileAnswer } from "@/lib/storage/out-of-reach";
 import type { DriveAnswer } from "./types";
 import { databaseKey } from "@/lib/d1-session-utils";
 
@@ -54,7 +55,8 @@ const readyDatabases = new WeakSet<object>();
 
 /**
  * Runs a Drive operation and turns refusals into answers. Before migration 0064 a mutation answers
- * 409 `MIGRATION_PENDING` and a read answers `whenPending` instead of failing on a missing table.
+ * 409 `MIGRATION_PENDING` and a read answers `whenPending` instead of failing on a missing table. A store that is out of
+ * reach answers 503, to be tried again.
  */
 export async function answerDrive(
 	env: CloudflareEnv,
@@ -67,6 +69,8 @@ export async function answerDrive(
 		return await run();
 	} catch (error) {
 		if (error instanceof DriveRefusal) return fail(error.status, error.message, error.code);
+		const unreadable = unreadableFileAnswer(error);
+		if (unreadable) return fail(unreadable.status, unreadable.error);
 		if (isNoSuchTableError(error)) return pendingAnswer();
 		throw error;
 	}

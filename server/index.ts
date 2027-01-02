@@ -1,7 +1,7 @@
 import { createLogger } from "../src/lib/logger.mjs";
 import { createTraceContext, logRequestCompleted } from "../src/lib/trace.mjs";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { parse } from "node:url";
 import next from "next";
@@ -17,29 +17,33 @@ import {
 	isDocumentPath,
 } from "@/lib/security/headers";
 import { storageConnectOrigins } from "@/lib/storage";
-import { processInboundMessage } from "@/lib/email/inbound";
+import { runInboundQueueMessage } from "@/lib/email/inbound-queue";
 import { processAgentQueueMessage } from "@/lib/agent/queue";
 import { dispatchModuleQueueMessage } from "@/lib/modules/background";
 import { processExternalAccountMessage } from "@/lib/external-accounts/sync";
-import { processOutboundQueue, type OutboundQueueMessage } from "@/lib/email/send";
+import { processMailStorageMessage } from "@/lib/email/storage-queue";
+import { runOutboundQueueMessage } from "@/lib/email/outbound-queue";
+import type { OutboundQueueMessage } from "@/lib/email/send";
 import { processWebhookRetry, type WebhookRetryMessage } from "@/lib/email/webhooks";
 import { processMailboxPurge } from "@/lib/mailboxes/delete";
 import { isMailboxPurgeMessage } from "@/lib/mailboxes/delete-utils";
-import { runDatabaseBackup } from "@/lib/backups/runner";
+import { processBackupRunMessage } from "@/lib/backups/runner";
 import { isBackupRunMessage } from "@/lib/backups/queue-utils";
 import { processBackupObjectsMessage } from "@/lib/backups/objects";
 import { isBackupObjectsMessage } from "@/lib/backups/objects-utils";
 import { processRestoreMessage } from "@/lib/backups/restore-job";
 import { isRestoreJobMessage } from "@/lib/backups/restore-job-utils";
 import { processStorageQueueMessage } from "@/lib/storage/cold";
-import { processAttachmentJob } from "@/lib/email/attachment-storage-jobs";
-import { isAttachmentStorageJobMessage } from "@/lib/email/attachment-storage-jobs-utils";
 import { processAppendSent } from "@/lib/external-accounts/submit";
 import { isAppendSentMessage } from "@/lib/external-accounts/submit-utils";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
+import { whenAlone } from "./runtime/data-lock";
 import { createNodeRuntime } from "./runtime/env";
 import { resolveMaxHeaderSize } from "./runtime/http-limits-utils";
+import { resumeInterruptedBackups } from "./runtime/interrupted-backups";
+import { createOccasionalWarning, LIVE_CONNECTION_OPTIONS } from "./runtime/live-connections";
 import { applyMigrations } from "./runtime/migrate";
+import { answerPlainly, readAddress, traceOf } from "./runtime/plain-answer";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
 
@@ -49,6 +53,8 @@ import { startSmtpListener } from "./runtime/smtp";
  * schedule, the same jobs worker.ts spreads across Cloudflare products.
  */
 const logger = createLogger("node-http");
+const warnAboutLiveConnection = createOccasionalWarning();
+const warnAboutRequest = createOccasionalWarning(logger);
 
 async function main() {
 	const port = Number(process.env.PORT ?? 3000);
@@ -74,26 +80,31 @@ async function main() {
 	}
 	const trustProxy = isTrustProxyEnabled(process.env.TRUST_PROXY);
 
+	// Before the queue is read and the schedule runs, so nothing in this process can be making a backup yet.
+	// Also while the database is restored: the message then waits until that is over (`processBackupRunMessage`).
+	whenAlone(runtime.dataDir, () => resumeInterruptedBackups(runtime.database.db, runtime.outboundQueue.name));
+
 	runtime.inboundQueue.setConsumer(async (body, delivery) => {
-		if (isInboundQueueMessage(body)) await processInboundMessage(env, body, { finalAttempt: delivery.final });
+		if (isInboundQueueMessage(body)) await runInboundQueueMessage(env, body, delivery);
 		else await dispatchModuleQueueMessage(env, "inbound", body);
 	});
-	runtime.outboundQueue.setConsumer(async (body) => {
+	runtime.outboundQueue.setConsumer(async (body, delivery) => {
 		if (isWebhookRetryMessage(body)) await processWebhookRetry(env, body as WebhookRetryMessage);
 		else if (isMailboxPurgeMessage(body)) await processMailboxPurge(env, body);
-		else if (isBackupRunMessage(body)) await runDatabaseBackup(env, body.backupId);
-		else if (isBackupObjectsMessage(body)) await processBackupObjectsMessage(env, body);
+		else if (isBackupRunMessage(body)) await processBackupRunMessage(env, body);
+		else if (isBackupObjectsMessage(body)) await processBackupObjectsMessage(env, body, delivery);
 		else if (isRestoreJobMessage(body)) await processRestoreMessage(env, body);
 		else if (await processStorageQueueMessage(env, body)) {
 			// A storage migration or cold storage sweep batch.
-		} else if (isAttachmentStorageJobMessage(body)) await processAttachmentJob(env, body);
-		else if (isAppendSentMessage(body)) await processAppendSent(env, body);
+		} else if (await processMailStorageMessage(env, body, delivery)) {
+			// An attachment storage batch, or what a storage outage left to do.
+		} else if (isAppendSentMessage(body)) await processAppendSent(env, body);
 		else if ((await dispatchModuleQueueMessage(env, "outbound", body)).handled) {
 			// A module's own message kind, routed through the registry.
-		} else await processOutboundQueue(env, body as OutboundQueueMessage);
+		} else await runOutboundQueueMessage(env, body as OutboundQueueMessage, delivery);
 	});
-	runtime.agentQueue.setConsumer(async (body) => {
-		if (await processAgentQueueMessage(env, body)) return;
+	runtime.agentQueue.setConsumer(async (body, delivery) => {
+		if (await processAgentQueueMessage(env, body, delivery)) return;
 		if (await processExternalAccountMessage(env, body)) return;
 		await dispatchModuleQueueMessage(env, "agent", body);
 	});
@@ -102,71 +113,84 @@ async function main() {
 	const handle = app.getRequestHandler();
 	await app.prepare();
 
+	const answer = async (request: IncomingMessage, response: ServerResponse) => {
+		const { url, error } = readAddress(request.url);
+		if (!url) {
+			warnAboutRequest("http.address_unreadable", error);
+			answerPlainly(response, 400, "This address cannot be read.");
+			return;
+		}
+		if ((request.url ?? "").startsWith("/api/")) {
+			const trace = createTraceContext(headerValue(request, "traceparent"));
+			request.headers.traceparent = trace.traceparent;
+			response.setHeader("traceparent", trace.traceparent);
+			const started = performance.now();
+			response.once("finish", () =>
+				logRequestCompleted(logger, {
+					traceId: trace.traceId,
+					spanId: trace.spanId,
+					status: response.statusCode,
+					durationMs: Math.round(performance.now() - started),
+				}),
+			);
+		}
+		const clientIp = resolveClientIp({
+			trustProxy,
+			socketAddress: request.socket.remoteAddress,
+			cfConnectingIp: headerValue(request, "cf-connecting-ip"),
+			forwardedFor: headerValue(request, "x-forwarded-for"),
+		});
+		// Application code reads these headers for rate limits and audit logs.
+		request.headers["cf-connecting-ip"] = clientIp;
+		request.headers["x-forwarded-for"] = clientIp;
+		delete request.headers["x-real-ip"];
+
+		if (
+			requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
+			!isBrowserRequestAllowed(request, env.APP_URL)
+		) {
+			response.writeHead(403, { "Content-Type": "application/json" });
+			response.end(JSON.stringify({ error: "Cross-site request blocked" }));
+			return;
+		}
+		if (!isDocumentPath(url.pathname ?? "/")) {
+			await handle(request, response, url);
+			return;
+		}
+		const connectSources = await storageConnectOrigins(env);
+		// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
+		const nonce = dev ? undefined : createCspNonce();
+		const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
+		request.headers["content-security-policy"] = policy;
+		if (nonce) request.headers["x-nonce"] = nonce;
+		else delete request.headers["x-nonce"];
+		response.setHeader("Content-Security-Policy", policy);
+		response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
+		await handle(request, response, url);
+	};
 	const server = createServer(
 		{ maxHeaderSize: resolveMaxHeaderSize(process.env.MAX_HTTP_HEADER_SIZE) },
 		(request, response) => {
-			if ((request.url ?? "").startsWith("/api/")) {
-				const trace = createTraceContext(headerValue(request, "traceparent"));
-				request.headers.traceparent = trace.traceparent;
-				response.setHeader("traceparent", trace.traceparent);
-				const started = performance.now();
-				response.once("finish", () =>
-					logRequestCompleted(logger, {
-						traceId: trace.traceId,
-						spanId: trace.spanId,
-						status: response.statusCode,
-						durationMs: Math.round(performance.now() - started),
-					}),
-				);
-			}
-			const clientIp = resolveClientIp({
-				trustProxy,
-				socketAddress: request.socket.remoteAddress,
-				cfConnectingIp: headerValue(request, "cf-connecting-ip"),
-				forwardedFor: headerValue(request, "x-forwarded-for"),
-			});
-			// Application code reads these headers for rate limits and audit logs.
-			request.headers["cf-connecting-ip"] = clientIp;
-			request.headers["x-forwarded-for"] = clientIp;
-			delete request.headers["x-real-ip"];
-
-			const url = parse(request.url ?? "/", true);
-			if (
-				requiresCsrfCheck(request.method ?? "GET", url.pathname ?? "/") &&
-				!isBrowserRequestAllowed(request, env.APP_URL)
-			) {
-				response.writeHead(403, { "Content-Type": "application/json" });
-				response.end(JSON.stringify({ error: "Cross-site request blocked" }));
-				return;
-			}
-			if (!isDocumentPath(url.pathname ?? "/")) {
-				void handle(request, response, url);
-				return;
-			}
-			void storageConnectOrigins(env).then((connectSources) => {
-				// Next reads the nonce from the request's CSP header; the root layout reads x-nonce.
-				const nonce = dev ? undefined : createCspNonce();
-				const policy = buildContentSecurityPolicy({ nonce, dev, connectSources });
-				request.headers["content-security-policy"] = policy;
-				if (nonce) request.headers["x-nonce"] = nonce;
-				else delete request.headers["x-nonce"];
-				response.setHeader("Content-Security-Policy", policy);
-				response.setHeader("Cross-Origin-Opener-Policy", DOCUMENT_OPENER_POLICY);
-				return handle(request, response, url);
+			// A request that fails ends only itself.
+			answer(request, response).catch((error) => {
+				warnAboutRequest("http.request_failed", error, traceOf(response));
+				answerPlainly(response, 500, "Something went wrong. Try again.");
 			});
 		},
 	);
 
-	const wss = new WebSocketServer({ noServer: true });
+	const wss = new WebSocketServer(LIVE_CONNECTION_OPTIONS);
 	server.on("upgrade", (request, socket, head) => {
-		const { pathname } = parse(request.url ?? "/");
-		if (pathname !== "/api/realtime") {
-			// Next's own dev-mode HMR socket, or anything else, is not ours.
-			if (dev) app.getUpgradeHandler()(request, socket, head);
-			else socket.destroy();
-			return;
-		}
+		// For as long as the connection lasts: one that breaks off only ends itself.
+		socket.on("error", () => socket.destroy());
 		void (async () => {
+			const { pathname } = parse(request.url ?? "/");
+			if (pathname !== "/api/realtime") {
+				// Next's own dev-mode HMR socket, or anything else, is not ours.
+				if (dev) await app.getUpgradeHandler()(request, socket, head);
+				else socket.destroy();
+				return;
+			}
 			// A browser's session cookie from this site, or a native app's access token (`authorizeRealtimeConnect`).
 			const caller = await authorizeRealtimeConnect(env, upgradeRequest(request));
 			if (!caller.ok) {
@@ -179,7 +203,7 @@ async function main() {
 			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(caller.userId, ws, caller.credential));
 		})().catch((error) => {
 			// A failed lookup must not leave the socket hanging.
-			console.error("Realtime session lookup failed", error);
+			warnAboutLiveConnection("realtime.connect_failed", error);
 			socket.destroy();
 		});
 	});

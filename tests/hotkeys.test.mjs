@@ -5,7 +5,7 @@ import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
 
@@ -43,7 +43,7 @@ await build({
 });
 const { messageShortcuts, glassListShortcuts } = await import(pathToFileURL(join(bundleDirectory, "mail.mjs")).href);
 
-async function mount(t, shortcuts) {
+async function mount(t, shortcuts, onCommit = () => {}) {
 	const dom = new JSDOM("<div id='root'></div>");
 	const previousGlobals = new Map();
 	for (const [key, value] of Object.entries({
@@ -57,6 +57,8 @@ async function mount(t, shortcuts) {
 	}
 	function Shortcuts() {
 		useHotkeys(shortcuts);
+		// Runs in the commit that puts the page on screen, before any passive effect.
+		useLayoutEffect(() => void onCommit(dom.window), []);
 		return null;
 	}
 	const mounted = createRoot(dom.window.document.getElementById("root"));
@@ -89,6 +91,14 @@ test("a plain single-key shortcut still runs", async (t) => {
 	let calls = 0;
 	const press = await mount(t, [{ key: "c", action: () => calls++ }]);
 	assert.equal(press("c"), true);
+	assert.equal(calls, 1);
+});
+
+test("a key pressed as soon as the page is on screen runs its shortcut", async (t) => {
+	let calls = 0;
+	await mount(t, [{ key: "j", action: () => calls++ }], (window) =>
+		window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "j", cancelable: true })),
+	);
 	assert.equal(calls, 1);
 });
 

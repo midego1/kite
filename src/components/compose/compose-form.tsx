@@ -9,11 +9,12 @@ import { useGlass } from "@/components/glass/use-glass-inbox";
 import { Label } from "@/components/ui/label";
 import { useKeyChanged } from "@/hooks/use-synced-state";
 import { authFetch } from "@/lib/auth/client";
+import { hasLeftAccount, tabAccount } from "@/lib/auth/tab-account";
 import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
 import { cn } from "@/lib/utils";
 import { SendReview } from "@/components/agent/send-review";
-import type { OpenedSendReview, ReviewSnapshot } from "@/components/agent/send-review-types";
-import { buildSendFormData, fetchDraft } from "./utils";
+import type { OpenedSendReview } from "@/components/agent/send-review-types";
+import { buildSendFormData, fetchDraft, postSend } from "./utils";
 import { ComposeAttachmentList } from "./compose-attachment-list";
 import { useComposerFiles } from "./use-composer-files";
 import { SendPreview } from "./send-preview";
@@ -25,21 +26,23 @@ import {
 	useDraftBodyFocus,
 } from "./compose-frame";
 import { useComposerZone } from "@/components/ui/toast-zone";
-import { beginUndoSend, useUndoHandoff } from "./undo-send-host";
+import { useDockedSend } from "./use-docked-send";
+import { offerUndoSend, undoHeldSend } from "./undo-send-store";
 import { useCompose } from "./compose-context";
 import { ComposeFromRow } from "./compose-from-row";
 import { ComposeRecipients } from "./compose-recipients";
 import { ComposeAttachButton, ComposeSendButtons, ComposeToolbarEnd, ComposeUndoHint } from "./compose-toolbar";
 import { useComposerRecall } from "./use-composer-recall";
+import { lookAfterMessage } from "./outgoing-message";
 import { releasingHold } from "./use-send-holds-utils";
 import type { SendHold } from "./use-send-holds-types";
 import { composeProblem } from "./compose-validation-utils";
 import type { ComposeProblem } from "./compose-validation-types";
-import { ComposeToast, type ComposeToastState } from "./compose-toast";
-import { SendingBar, UndoSendBar } from "./undo-send-bar";
+import { ComposeLastingNotices, ComposeToast, useComposeToast, type ComposeToastState } from "./compose-toast";
+import { SendingBar } from "./undo-send-bar";
 import { useSendingSettings } from "./use-sending-settings";
 import { heldSend } from "./undo-send-utils";
-import type { PendingUndoSend, PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
+import type { PendingUndoSnapshot, SentAnswer } from "./undo-send-types";
 import { SubjectField } from "./subject-field";
 import { linkifyOutgoingHtml } from "@/lib/email/linkify-dom-utils";
 import { RichTextEditor } from "./rich-text-editor";
@@ -53,12 +56,18 @@ import {
 } from "./rich-text-utils";
 import { headerToRecipients, recipientsToHeader } from "./recipient-utils";
 import { withoutAttachmentIds } from "./draft-autosave-utils";
-import { buildDraftSnapshot } from "./draft-snapshot-utils";
-import { useDraftAutosave } from "./use-draft-autosave";
+import { backInComposer, buildDraftSnapshot, threadingFields } from "./draft-snapshot-utils";
+import { useDraftAutosave, type UnsavedDraft } from "./use-draft-autosave";
+import { useDraftLoad } from "./use-draft-load";
+import { useTextOnlyQuote } from "./use-text-only-quote";
+import type { ClosedMessage } from "./closed-message-types";
+import { closedMessageOf } from "./closed-message-utils";
 import { pickFromAddress, useComposeMailbox } from "./use-compose-mailbox";
 import { mailboxSendableAddresses, senderOptionsFor, sentToastMessage } from "./sender-options-utils";
 import type {
 	ComposeAttachment,
+	ComposeDraft,
+	ComposeDraftPayload,
 	ComposeDraftSnapshot,
 	ComposeSendOptions,
 	ComposeStoredAttachment,
@@ -66,13 +75,20 @@ import type {
 } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { refusedAttachments } from "./compose-attachment-utils";
+import { displayedPictureHtml } from "./composer-picture-utils";
+import { useComposePictures } from "./use-compose-pictures";
+import { requestAgentReview } from "./agent-review-request";
+import { deleteSentDraft } from "./delete-sent-draft";
+import { sayGone } from "./draft-save";
+import { draftSeen } from "./draft-versions";
+import { useSendingMessage, type SendingMessage } from "./use-sending-message";
+import { useUnsavedNotice } from "./use-unsaved-notice";
+import { REMOVAL_LIMIT_MS, usePendingRemovals, type StripPictures } from "./use-pending-removals";
 import { announceDraftRemoved } from "./draft-removed";
 import type { InlineComposerActions } from "./inline-composer-types";
-import { responseError } from "./response-error-utils";
 import { useInlineSendLifecycle } from "./use-inline-send-lifecycle";
 import { suppressedAddresses, suppressedSendConfirmation, withConfirmed } from "./suppressed-recipients-utils";
 import { requestConfirmation } from "@/components/ui/confirm-dialog-utils";
-import { t as translate } from "@/lib/i18n/translator";
 import { useT } from "@/lib/i18n/use-t";
 
 export function ComposeForm({
@@ -80,6 +96,7 @@ export function ComposeForm({
 	draftIdToLoad,
 	onClose,
 	inline,
+	closedMessage,
 }: {
 	/** `inline` docks the composer under the open message in the reader (a reply), `popup` floats it. */
 	mode?: "page" | "popup" | "inline";
@@ -87,6 +104,8 @@ export function ComposeForm({
 	onClose?: () => void;
 	/** The docked reply's ways out, by draft id (inline-reply-composer.tsx). */
 	inline?: InlineComposerActions;
+	/** A message closed before its draft held it, which this composer takes in place of the stored draft. */
+	closedMessage?: ClosedMessage | null;
 }) {
 	const t = useT();
 	const router = useRouter();
@@ -111,7 +130,7 @@ export function ComposeForm({
 	// Set once Write with Kite inserts text; the draft save records it, so a reopened draft still counts at send.
 	const [aiAssisted, setAiAssisted] = useState(false);
 	const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
-	// Attachments the draft holds server-side: a forwarded message's files and those the autosave stored.
+	// Attachments the draft holds server-side, pictures in the text included: a forward's and the autosave's.
 	const [storedAttachments, setStoredAttachments] = useState<ComposeStoredAttachment[]>([]);
 	const [attachmentPolicy, setAttachmentPolicy] = useState<ComposeAttachmentPolicy>({
 		maxMb: 25,
@@ -121,9 +140,30 @@ export function ComposeForm({
 	const [modalMode, setModalMode] = useState(false);
 	const [minimized, setMinimized] = useState(false);
 	const besideAssistant = useComposerBesideAssistant({ mode, minimized, modalMode }, setMinimized);
-	const [toast, setToast] = useState<ComposeToastState>(null);
+	const [toast, setToast] = useComposeToast();
+	const [unsaved, setUnsaved] = useState<UnsavedDraft | null>(null);
 	const [loading, setLoading] = useState(false);
-	const [loadedDraftId, setLoadedDraftId] = useState<string | null>(null);
+	// What was kept when a composer for this message closed: it is newer than the stored draft, which it replaces.
+	const takenIn = useRef<ClosedMessage | null>(null);
+	const draftLoad = useDraftLoad(closedMessage?.key ?? draftIdToLoad, {
+		// Looked up only now: the composer that closes as this one opens has handed its message over by then.
+		load: async () => {
+			takenIn.current = takeIn(draftIdToLoad, closedMessage);
+			return takenIn.current?.draft ?? (await fetchDraft(draftIdToLoad as string));
+		},
+		apply: (draft) => {
+			applyDraft(draft);
+			const kept = takenIn.current;
+			if (!kept) {
+				draftSeen(draft.id, draft.version);
+				return markOpened();
+			}
+			setAttachments(kept.files);
+			setAiAssisted(kept.aiAssisted);
+			setScheduledAt(kept.scheduledAt);
+		},
+		gone: (message) => setToast({ type: "error", message }),
+	});
 	// The mailbox a loaded draft was written in, until it has been selected: once, not whenever the user switches From.
 	const [loadedDraftMailboxId, setLoadedDraftMailboxId] = useState<string | null>(null);
 	// The draft counts as loading until its mailbox is selected, so the signature swap never sees the mailbox
@@ -132,10 +172,10 @@ export function ComposeForm({
 		!!loadedDraftMailboxId &&
 		selectedMailbox?.id !== loadedDraftMailboxId &&
 		mailboxes.some((mailbox) => mailbox.id === loadedDraftMailboxId);
-	const loadingDraft = (!!draftIdToLoad && loadedDraftId !== draftIdToLoad) || draftMailboxPending;
+	const loadingDraft = draftLoad.waiting || draftMailboxPending;
 	// Pinned once per loaded draft: let go as soon as its mailbox is selected, so a different From sticks.
 	if (loadedDraftMailboxId && selectedMailbox?.id === loadedDraftMailboxId) setLoadedDraftMailboxId(null);
-	const formRef = useDraftBodyFocus(draftIdToLoad, loadingDraft);
+	const formRef = useDraftBodyFocus(draftIdToLoad ?? closedMessage?.key, loadingDraft);
 	const [deletingDraft, setDeletingDraft] = useState(false);
 	const [scheduledAt, setScheduledAt] = useState<Date | null>(null);
 	const [scheduleInvalid, setScheduleInvalid] = useState(false);
@@ -143,13 +183,18 @@ export function ComposeForm({
 	const [chosenFrom, setSelectedFrom] = useState("");
 	const { settings: sendingSettings } = useSendingSettings();
 	const [previewOpen, setPreviewOpen] = useState(false);
-	const [pendingUndo, setPendingUndo] = useState<PendingUndoSend | null>(null);
-	const [sending, setSending] = useState<{ undoable: boolean } | null>(null);
+	// The message sent from here is in its undo window, and this composer waits behind its bar.
+	const [undoOffered, setUndoOffered] = useState(false);
+	const [sending, setSending] = useState<{ scheduled: boolean } | null>(null);
 	const [undoRequestedWhileSending, setUndoRequestedWhileSending] = useState(false);
 	const undoRequested = useRef(false);
+	const removals = usePendingRemovals();
+	const { beginSending, doubt } = useSendingMessage(inline?.shown);
 	const attachmentInput = useRef<HTMLInputElement | null>(null);
 	const attachButton = useRef<HTMLButtonElement | null>(null);
 	const previousSignature = useRef("");
+	// The mailbox whose signature the body has, or had before the person changed it.
+	const [signedFor, setSignedFor] = useState<string | null>(null);
 
 	const senderAddresses = useMemo(
 		() => (selectedMailbox ? mailboxSendableAddresses(selectedMailbox) : []),
@@ -228,78 +273,106 @@ export function ComposeForm({
 			to,
 		],
 	);
-	const { draftSaves, storedUploads, cancelPendingSave, flush } = useDraftAutosave(
+	const autosave = useDraftAutosave(
 		draftSnapshot,
-		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast },
-		// Preparing or showing an assistant draft's send review: a save now would void the review.
-		{ paused: agentRevision !== null && (loading || agentReview !== null) },
+		{ setDraftId, setAttachments, setStoredAttachments, reportError: setToast, setUnsaved },
+		{
+			// Preparing or showing an assistant draft's send review: a save now would void the review.
+			paused: agentRevision !== null && (loading || agentReview !== null),
+			ready: !!selectedMailbox && signedFor === selectedMailbox.id,
+			describe: (snapshot, id, stored) =>
+				closedMessageOf(snapshot, id, {
+					account: tabAccount(),
+					attachments: [...storedAttachments, ...stored],
+					agent: agentRevision === null ? null : { revision: agentRevision, scheduledAt },
+					scheduledAt,
+				}),
+		},
 	);
+	const { draftSaves, storedUploads, cancelPendingSave, saveAll, save, takeIn, leaveEarlier, markOpened, takeUp } =
+		autosave;
+	const pictures = useComposePictures({ draftId: draftSaves.draftId ?? draftId, files: storedAttachments, html });
 
-	const { sentInline, setSentInline, setUndoing, sentDraftId } = useInlineSendLifecycle(inline, {
+	const textOnlyQuote = useTextOnlyQuote({
+		quotedHtml,
+		setQuotedHtml,
+		withoutRemovedFiles: pictures.withoutRemoved,
+	});
+
+	const unsavedNotices = useUnsavedNotice({
+		unsaved,
+		setUnsaved,
+		draftId: draftSaves.draftId ?? draftId,
+		storedAttachments,
+		lost: closedMessage?.lost,
+		autosave,
+		formRef,
+		showDraft(draft) {
+			setAttachments([]);
+			setAiAssisted(false);
+			applyDraft(draft);
+		},
+		listFiles: setStoredAttachments,
+		leaveDraft(recovered, gone) {
+			for (const strip of gone.map(pictures.forget)) {
+				setHtml(strip);
+				setQuotedHtml((current) => current && strip(current));
+			}
+			setAttachments((current) => [...recovered, ...current]);
+			setStoredAttachments([]);
+			setDraftId(null);
+			setAgentRevision(null);
+		},
+		reportError: setToast,
+	});
+
+	const { sentInline, setSentInline, sentDraftIdRef } = useInlineSendLifecycle(inline, formRef, {
 		sending: !!sending,
-		pendingUndo: !!pendingUndo,
+		pendingUndo: undoOffered,
 		toast: !!toast,
 	});
 	useComposerZone(sentInline ? null : composerZone({ mode, minimized, modalMode }, besideAssistant));
 
-	useUndoHandoff(pendingUndo);
+	const docked = useDockedSend({ inline: mode === "inline", undone: takeBack, over: endUndoWindow });
 	useComposerRecall({ recall, mode, formRef, hasContent: !!draftSnapshot || !!draftId, setMinimized });
 
-	useEffect(() => {
-		if (!toast) return;
-		const timer = setTimeout(() => setToast(null), 3200);
-		return () => clearTimeout(timer);
-	}, [toast]);
+	/** The new window opens the stored draft, so what could not be saved would be lost in it: then this one stays. */
+	async function popOutSaved() {
+		if (await saveAll()) inline?.popOut(draftSaves.draftId ?? draftId);
+		else setToast({ type: "error", message: t("Could not save the draft") });
+	}
 
-	useEffect(() => {
-		if (!draftIdToLoad) return;
-
-		let cancelled = false;
-		fetchDraft(draftIdToLoad)
-			.then((draft) => {
-				if (cancelled) return;
-
-				draftSaves.reset(draft.id);
-				setDraftId(draft.id);
-				setAgentRevision(draft.agent?.revision ?? null);
-				setScheduledAt(draft.agent?.scheduledAt ? new Date(draft.agent.scheduledAt) : null);
-				setTo(headerToRecipients(draft.toAddr));
-				const draftCc = headerToRecipients(draft.ccAddr);
-				const draftBcc = headerToRecipients(draft.bccAddr);
-				setCc(draftCc);
-				setBcc(draftBcc);
-				setShowCc(draftCc.length > 0);
-				setShowBcc(draftBcc.length > 0);
-				setThreading(
-					draft.inReplyTo || draft.threadId
-						? {
-								inReplyTo: draft.inReplyTo ?? null,
-								references: draft.references ?? null,
-								threadId: draft.threadId ?? null,
-							}
-						: null,
-				);
-				setSubject(draft.subject ?? "");
-				const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
-				setHtml(stored.body);
-				setQuotedHtml(stored.quoted);
-				setStoredAttachments(draft.attachments?.filter((item) => item.disposition === "attachment") ?? []);
-				setLoadedDraftMailboxId(draft.mailboxId);
-				setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				const message = err instanceof Error ? err.message : translate("Failed to load draft");
-				setToast({ type: "error", message });
-			})
-			.finally(() => {
-				if (!cancelled) setLoadedDraftId(draftIdToLoad);
-			});
-
-		return () => {
-			cancelled = true;
-		};
-	}, [draftIdToLoad, draftSaves]);
+	/** Puts the draft this composer was opened for into its fields. */
+	function applyDraft(draft: ComposeDraft) {
+		// A message that was never saved has no draft yet.
+		draftSaves.reset(draft.id || null);
+		setDraftId(draft.id || null);
+		setAgentRevision(draft.agent?.revision ?? null);
+		setScheduledAt(draft.agent?.scheduledAt ? new Date(draft.agent.scheduledAt) : null);
+		setTo(headerToRecipients(draft.toAddr));
+		const draftCc = headerToRecipients(draft.ccAddr);
+		const draftBcc = headerToRecipients(draft.bccAddr);
+		setCc(draftCc);
+		setBcc(draftBcc);
+		setShowCc(draftCc.length > 0);
+		setShowBcc(draftBcc.length > 0);
+		setThreading(
+			draft.inReplyTo || draft.threadId
+				? {
+						inReplyTo: draft.inReplyTo ?? null,
+						references: draft.references ?? null,
+						threadId: draft.threadId ?? null,
+					}
+				: null,
+		);
+		setSubject(draft.subject ?? "");
+		const stored = splitStoredDraftHtml(draft.htmlBody, draft.textBody);
+		setHtml(stored.body);
+		setQuotedHtml(stored.quoted);
+		setStoredAttachments(draft.attachments ?? []);
+		setLoadedDraftMailboxId(draft.mailboxId);
+		setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
+	}
 
 	useEffect(() => {
 		if (!loadedDraftMailboxId) return;
@@ -316,6 +389,7 @@ export function ComposeForm({
 		const previous = previousSignature.current;
 		setHtml((current) => applyMailboxSignatureHtml(current, previous, nextSignature));
 		previousSignature.current = nextSignature;
+		setSignedFor(selectedMailbox?.id ?? null);
 	}, [loadingDraft, selectedMailbox?.id, selectedMailbox?.signature]);
 
 	function onSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -345,79 +419,43 @@ export function ComposeForm({
 		// An assistant draft goes to its review instead; anything else keeps the composer slot until the server answers.
 		const hold = isAgentDraft ? null : takeHold();
 		hold?.draft(draftSaves.draftId ?? draftId);
+		const sender = tabAccount();
+		const outgoing = isAgentDraft ? null : lookAfterMessage(draftSaves, save, draftSnapshot);
+		// From here until the answer the message is kept there: no wait below may end with it nowhere.
+		const message = beginSending(draftSnapshot, autosave.describer(), draftSaves.draftId ?? draftId);
+		autosave.handOver(message.goneOn);
 		setLoading(true);
-		// A save still running may be the POST that creates the draft, or may be storing its files.
+		// A file being removed is gone before the send, or it would still go out. A failed removal has said so.
+		const strip = await removals.settle();
+		if (!strip) {
+			outgoing?.forget();
+			if (message.refused(t("Could not remove attachment"), draftSaves.draftId ?? draftId)) takeUp();
+			return setLoading(false);
+		}
+		message.strip(strip);
+		// A composer closed on this message may still be saving it: its files are waited for, its text is in this request.
+		const earlierDraftId = await leaveEarlier(attachments);
 		cancelPendingSave();
-		draftSaves.skip();
-		await draftSaves.idle();
-		const currentDraftId = draftSaves.draftId;
+		// A review is of the draft as it is stored, so there every save counts.
+		if (isAgentDraft) await draftSaves.idle();
+		else await autosave.settleForSend();
+		// Signed out meanwhile: the draft was saved, and this must not go out as anyone else.
+		if (hasLeftAccount(sender)) return message.over();
+		const currentDraftId = draftSaves.draftId ?? earlierDraftId;
 		hold?.draft(currentDraftId);
 		const unsent = withoutAttachmentIds(attachments, storedUploads);
+		// Read before the wait: a file removed during it takes its pictures with it here too.
+		const authored = strip(html);
+		const quoted = quotedHtml && strip(quotedHtml);
 		// Only what the author wrote is linked, never the quoted or forwarded original.
 		// `auto` becomes the direction it resolves to, for mail clients that do not read it; the draft and the preview keep `auto`.
-		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(html), quotedHtml));
-		if (draftId && agentRevision !== null) {
-			try {
-				if (attachments.length > 0) {
-					const form = new FormData();
-					for (const attachment of attachments) form.append("attachments", attachment.file);
-					const uploaded = await authFetch(`/api/drafts/${draftId}/attachments`, { method: "POST", body: form });
-					const result = (await uploaded.json()) as { attachments?: ComposeStoredAttachment[]; error?: string };
-					if (!uploaded.ok) throw new Error(result.error || t("Could not add attachments to the draft"));
-					setStoredAttachments((current) => [...current, ...(result.attachments ?? [])]);
-					setAttachments([]);
-				}
-				const updated = await authFetch(`/api/drafts/${draftId}`, {
-					method: "PATCH",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						mailboxId: selectedMailbox?.id,
-						from: fromAddr,
-						to: recipientsToHeader(to),
-						cc: recipientsToHeader(cc),
-						bcc: recipientsToHeader(bcc),
-						subject,
-						html: fullHtml,
-						text: htmlToPlainText(fullHtml),
-						inReplyTo: threading?.inReplyTo ?? null,
-						references: threading?.references ?? null,
-						threadId: threading?.threadId ?? null,
-						scheduledAt: scheduledAt?.toISOString() ?? null,
-					}),
-				});
-				if (!updated.ok) throw new Error(await responseError(updated, "Could not save the draft for review"));
-				const current = await fetchDraft(draftId);
-				if (!current.agent) throw new Error("AI draft metadata is missing");
-				setAgentRevision(current.agent.revision);
-				const response = await authFetch("/api/agent/approvals", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ draftId, expectedRevision: current.agent.revision }),
-				});
-				const result = (await response.json()) as {
-					approvalId?: string;
-					snapshot?: ReviewSnapshot;
-					unfamiliarRecipients?: string[];
-					error?: string;
-				};
-				if (!response.ok || !result.approvalId || !result.snapshot)
-					throw new Error(result.error || t("Could not create review"));
-				setAgentReview({
-					approvalId: result.approvalId,
-					snapshot: result.snapshot,
-					unfamiliarRecipients: result.unfamiliarRecipients ?? [],
-				});
-			} catch (cause) {
-				setToast({ type: "error", message: cause instanceof Error ? cause.message : t("Could not review draft") });
-			} finally {
-				setLoading(false);
-			}
-			return;
-		}
+		const fullHtml = resolveAutoDirections(joinQuotedHtml(linkifyOutgoingHtml(authored), quoted));
+		if (draftId && agentRevision !== null) return openAgentReview(draftId, fullHtml, message);
 		// The composer clears and the preview closes straight away; the request
 		// finishes behind the sending bar, and a failure puts everything back.
-		const snapshot: PendingUndoSnapshot = { to, cc, bcc, showCc, showBcc, threading, subject, html, quotedHtml };
-		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt };
+		const recipients = { to, cc, bcc, showCc, showBcc };
+		const snapshot: PendingUndoSnapshot = { ...recipients, threading, subject, html: authored, quotedHtml: quoted };
+		const sent = { draftId: currentDraftId, attachments: unsent, scheduledAt, sender };
 		const body = buildSendFormData({
 			attachments: unsent,
 			from: fromAddr,
@@ -437,56 +475,91 @@ export function ComposeForm({
 		undoRequested.current = false;
 		setUndoRequestedWhileSending(false);
 		setPreviewOpen(false);
-		setSending({ undoable: !scheduledAt && sendingSettings.undoSeconds > 0 });
+		setSending({ scheduled: !!scheduledAt });
 		setSentInline(mode !== "page");
-		sentDraftId.current = currentDraftId;
+		sentDraftIdRef.current = currentDraftId;
+		autosave.requestLeaves();
 		resetComposer();
+		outgoing?.leaves(currentDraftId);
 
-		let data: SentAnswer & { error?: string; code?: string; addresses?: unknown };
-		let ok = false;
-		let status = 0;
-		try {
-			const res = await authFetch("/api/send", { method: "POST", body });
-			data = (await res.json()) as typeof data;
-			ok = res.ok;
-			status = res.status;
-		} catch (cause) {
-			data = { error: cause instanceof Error ? cause.message : t("Send failed") };
-		}
+		const { ok, status, data, reason } = await postSend(body);
 		setSending(null);
 		setLoading(false);
 
 		if (!ok) {
 			setSentInline(false);
-			restoreComposer(snapshot, sent.draftId);
-			setAttachments(sent.attachments);
-			void loadStoredAttachments(sent.draftId);
+			const left = outgoing?.refused() ?? { draftId: sent.draftId, kept: false };
+			const files = message.storedFiles(left.draftId);
+			// Out of sight meanwhile: its notice says it, and gives the message back.
+			if (!message.refused(reason, left.draftId)) return hold?.done(false);
+			restoreComposer(backInComposer(snapshot, message.later()), left.draftId, left.kept);
+			setAttachments(withoutAttachmentIds(message.later()?.attachments ?? sent.attachments, storedUploads));
+			// The draft is not there any more, which the notice in the composer is about.
+			if (status === 404 && left.draftId) sayGone({ setUnsaved });
+			void loadStoredAttachments(left.draftId, files, data.missing);
 			setScheduledAt(sent.scheduledAt);
+			hold?.done(false);
 			// An address that bounced or complained before: asked once, then sent again with it confirmed.
 			const listed = suppressedAddresses(status, data);
 			if (listed) {
-				hold?.done(false);
 				if (await requestConfirmation(suppressedSendConfirmation(listed)))
 					void startSend({ skipPreview: true, confirmedSuppressed: withConfirmed(confirmedSuppressed, listed) });
 				return;
 			}
-			setToast({ type: "error", message: data.error ?? t("Send failed") });
-			hold?.done(false);
+			if (reason) setToast({ type: "error", message: reason });
 			return;
 		}
+		message.over();
+		// Of the draft that was sent; an undone message gets another one.
+		autosave.setOtherVersion(null);
 		rememberFrom(selectedMailbox, selectedFrom);
-		if (sent.draftId) {
-			announceDraftRemoved(sent.draftId);
-			void authFetch(`/api/drafts/${sent.draftId}`, { method: "DELETE" }).finally(() => {
-				window.dispatchEvent(new Event("kite:messages-changed"));
-			});
+		const sentDraftId = outgoing?.accepted() ?? null;
+		if (sentDraftId) {
+			announceDraftRemoved(sentDraftId);
+			void deleteSentDraft(sentDraftId);
 		}
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 
 		// Undo pressed before the answer: this composer takes the message back, so nothing else may replace it.
 		const takingBack = undoRequested.current;
-		finishSend(data, snapshot);
-		hold?.done(!takingBack);
+		finishSend(data, snapshot, sent.sender, message.attended());
+		hold?.done(!takingBack, true);
+	}
+
+	/** An assistant draft is not sent from here: it is saved as it stands and its send review opens. */
+	async function openAgentReview(draftId: string, fullHtml: string, message: SendingMessage) {
+		try {
+			const payload: ComposeDraftPayload = {
+				mailboxId: selectedMailbox?.id,
+				from: fromAddr,
+				to: recipientsToHeader(to),
+				cc: recipientsToHeader(cc),
+				bcc: recipientsToHeader(bcc),
+				subject,
+				html: fullHtml,
+				text: htmlToPlainText(fullHtml),
+				...threadingFields(threading),
+			};
+			const review = await requestAgentReview(draftId, payload, attachments, scheduledAt, {
+				stored(rows) {
+					setStoredAttachments((current) => [...current, ...rows]);
+					setAttachments([]);
+				},
+				autosave,
+				saved: setAgentRevision,
+				missing: (ids) => loadStoredAttachments(draftId, storedAttachments, ids),
+			});
+			if (!message.attended()) hotToast(t("The message was not sent. It is saved in Drafts."));
+			message.over(draftId);
+			setAgentReview(review);
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : t("Could not review draft");
+			if (!message.refused(reason, draftId)) return;
+			takeUp();
+			setToast({ type: "error", message: reason });
+		} finally {
+			setLoading(false);
+		}
 	}
 
 	function showProblem(found: ComposeProblem) {
@@ -500,26 +573,33 @@ export function ComposeForm({
 		formRef.current?.querySelector<HTMLElement>(`#${mode}-${field}`)?.focus();
 	}
 
-	/** A docked reply keeps its own undo bar and toast; any other composer closes, and the bar or toast outlives it. */
-	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot) {
+	/**
+	 * The undo bar is the page's (undo-send-store.ts). A docked reply, and a composer whose Undo came before the answer,
+	 * wait behind it to take the message back; any other composer closes.
+	 */
+	function finishSend(data: SentAnswer, snapshot: PendingUndoSnapshot, sender: string | null, attended: boolean) {
 		const pending = heldSend(data, snapshot);
-		if (pending && undoRequested.current) {
-			void undoSend(pending);
+		if (pending && (undoRequested.current || mode === "inline")) {
+			setUndoOffered(true);
+			offerUndoSend(pending, sender, docked);
+			if (undoRequested.current) void undoHeldSend(pending.messageId);
 			return;
 		}
-		if (mode === "inline") {
-			if (pending) setPendingUndo(pending);
-			else setToast({ type: "success", message: sentToastMessage(data) });
+		if (mode === "inline" && attended) {
+			setToast({ type: "success", message: sentToastMessage(data) });
 			return;
 		}
-		if (pending) beginUndoSend(pending);
+		if (pending) offerUndoSend(pending, sender);
 		else hotToast.success(sentToastMessage(data));
+		// Out of sight meanwhile: what is on screen now is not this composer's to leave.
+		if (!attended) return;
 		if (onClose) onClose();
 		else router.push("/sent");
 	}
 
 	function resetComposer() {
 		setProblem(null);
+		setUnsaved(null);
 		cancelPendingSave();
 		draftSaves.reset(null);
 		setDraftId(null);
@@ -539,9 +619,11 @@ export function ComposeForm({
 		setScheduleInvalid(false);
 	}
 
-	function restoreComposer(snapshot: PendingUndoSnapshot, nextDraftId: string | null) {
+	/** `kept`: the draft queue is already saving this message, to a draft whose id may still be on its way. */
+	function restoreComposer(snapshot: PendingUndoSnapshot, nextDraftId: string | null, kept = false) {
 		cancelPendingSave();
-		draftSaves.reset(nextDraftId);
+		takeUp();
+		if (!kept) draftSaves.reset(nextDraftId);
 		setDraftId(nextDraftId);
 		setTo(snapshot.to);
 		setCc(snapshot.cc);
@@ -554,57 +636,52 @@ export function ComposeForm({
 		setQuotedHtml(snapshot.quotedHtml);
 	}
 
-	async function undoSend(pending: PendingUndoSend) {
-		setUndoing(true);
-		setPendingUndo(null);
-		try {
-			await undoHeldSend(pending);
-		} finally {
-			setUndoing(false);
-		}
-	}
-
-	async function undoHeldSend(pending: PendingUndoSend) {
-		const res = await authFetch("/api/send/undo", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ messageId: pending.messageId }),
-		});
-		const data = (await res.json()) as { draftId?: string; error?: string };
-		if (!res.ok || !data.draftId) {
-			setToast({ type: "error", message: data.error ?? t("Could not undo send") });
-			return;
-		}
-
-		// The held message is a draft again; restore the composer onto it so
-		// further edits and a later send use its stored attachments.
-		restoreComposer(pending.snapshot, data.draftId);
+	/** The held message is a draft again; this composer goes on with it, so edits and a later send use its attachments. */
+	async function takeBack(draftId: string, snapshot: PendingUndoSnapshot) {
+		setUndoOffered(false);
+		restoreComposer(snapshot, draftId);
 		setSentInline(false);
-		inline?.undone(data.draftId);
+		inline?.undone(draftId);
 		setAttachments([]);
-		await loadStoredAttachments(data.draftId);
+		await loadStoredAttachments(draftId, []);
 		setToast({ type: "success", message: t("Sending undone") });
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 	}
 
-	async function loadStoredAttachments(id: string | null) {
-		if (!id) {
-			setStoredAttachments([]);
+	/** The message this composer waited for went out or is gone. A docked reply finishes once its notice was read. */
+	function endUndoWindow(message: ComposeToastState) {
+		setUndoOffered(false);
+		if (mode === "popup") {
+			// Hidden since Send: left open it would be an invisible composer.
+			if (message) (message.type === "error" ? hotToast.error : hotToast.success)(message.message);
+			onClose?.();
 			return;
 		}
+		setToast(message);
+	}
+
+	/**
+	 * `known`: what the draft held before, for when it cannot be read. `lost`: files a refused send named, which are
+	 * listed even when the text names them, so they can be removed.
+	 */
+	async function loadStoredAttachments(id: string | null, known: ComposeStoredAttachment[], lost?: string[]) {
+		setStoredAttachments(id ? known : []);
+		if (!id) return;
 		try {
 			const draft = await fetchDraft(id);
-			setStoredAttachments(draft.attachments?.filter((item) => item.disposition === "attachment") ?? []);
+			setStoredAttachments(autosave.withoutRemoved(draft.attachments ?? []));
+			if (lost) pictures.markLost(lost);
 		} catch {
-			setStoredAttachments([]);
+			// The files known are listed: none may go out, or stay behind, unseen.
 		}
 	}
 
 	async function deleteDraftAndClose() {
+		const earlierDraftId = await leaveEarlier();
 		cancelPendingSave();
 		setDeletingDraft(true);
 		// Waits for a save in flight, so a draft it is still creating is not left behind.
-		const id = await draftSaves.cancel();
+		const id = (await draftSaves.cancel()) ?? earlierDraftId;
 
 		if (id) {
 			let deleted = false;
@@ -613,9 +690,13 @@ export function ComposeForm({
 				// Already gone (deleted in another tab, or sent) is what the user asked for.
 				deleted = res.ok || res.status === 404;
 			} catch {
-				deleted = false;
+				// Not deleted, as far as is known.
 			}
 			if (!deleted) {
+				// The message stays, so its words are saved, or said to be unsaved, like any other's.
+				if (!draftSaves.draftId) draftSaves.reset(id);
+				takeUp();
+				if (draftSnapshot && agentRevision === null) void save(draftSnapshot);
 				setDeletingDraft(false);
 				setToast({ type: "error", message: t("Could not delete draft") });
 				return;
@@ -623,7 +704,7 @@ export function ComposeForm({
 		}
 
 		resetComposer();
-		window.dispatchEvent(new Event("kite:messages-changed"));
+		window.dispatchEvent(new CustomEvent("kite:messages-changed", { detail: { changedIds: [] } }));
 		announceDraftRemoved(id);
 
 		// A deleted reply is gone; nothing may offer to resume it.
@@ -636,25 +717,41 @@ export function ComposeForm({
 		router.push("/inbox");
 	}
 
-	async function removeStoredAttachment(attachmentId: string) {
+	function removeStoredAttachment(attachmentId: string) {
+		removals.track(deleteStoredAttachment(attachmentId));
+	}
+
+	/** False when the server did not remove the file, which stays on the message. */
+	async function deleteStoredAttachment(attachmentId: string): Promise<StripPictures | false> {
 		const id = draftSaves.draftId;
-		if (!id) return;
-		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" });
-		if (!res.ok) {
+		const file = storedAttachments.find((item) => item.id === attachmentId);
+		if (!id || !file) return (value) => value;
+		const res = await authFetch(`/api/drafts/${id}/attachments/${attachmentId}`, {
+			method: "DELETE",
+			signal: AbortSignal.timeout(REMOVAL_LIMIT_MS),
+		}).catch(() => null);
+		// Not found: the file is already gone (removed in another tab, or an earlier answer got lost).
+		if (!res?.ok && res?.status !== 404) {
 			setToast({ type: "error", message: t("Could not remove attachment") });
-			return;
+			return false;
 		}
+		autosave.fileRemoved(attachmentId);
+		// Its picture goes with it, also from the quote and also when undo brings it back.
+		const strip = pictures.forget(file);
+		setHtml(strip);
+		setQuotedHtml((current) => (current ? strip(current) : current));
 		setStoredAttachments((current) => current.filter((item) => item.id !== attachmentId));
+		return strip;
 	}
 
 	function addAttachments(files: FileList | File[] | null) {
-		if (!files) return;
+		if (!files?.length) return;
 		const nextFiles = Array.from(files);
-		if (nextFiles.length === 0) return;
 		const refused = refusedAttachments(
 			attachmentPolicy,
 			[...storedAttachments.map((item) => item.size), ...attachments.map((attachment) => attachment.file.size)],
 			nextFiles.map((file) => file.size),
+			storedAttachments.length > pictures.listed.length,
 		);
 		if (refused) {
 			setToast({ type: "error", message: refused });
@@ -676,12 +773,13 @@ export function ComposeForm({
 		<ComposeAttachmentList
 			draftId={draftSaves.draftId ?? draftId}
 			localAttachments={attachments}
-			storedAttachments={storedAttachments}
+			storedAttachments={pictures.listed}
+			pictureSizes={storedAttachments.filter((file) => !pictures.listed.includes(file)).map((file) => file.size)}
 			cloudThresholdBytes={attachmentPolicy.cloudThresholdBytes}
 			cloudLinks={attachmentPolicy.cloudLinks}
 			onFocusFallback={() => attachButton.current?.focus()}
 			onRemoveLocal={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
-			onRemoveStored={(id) => void removeStoredAttachment(id)}
+			onRemoveStored={removeStoredAttachment}
 		/>
 	);
 
@@ -725,9 +823,9 @@ export function ComposeForm({
 					cc={recipientsToHeader(cc) || undefined}
 					bcc={recipientsToHeader(bcc) || undefined}
 					subject={subject}
-					html={joinQuotedHtml(html, quotedHtml)}
+					html={displayedPictureHtml(joinQuotedHtml(html, quotedHtml), pictures.editor.files)}
 					attachmentNames={[
-						...storedAttachments.map((item) => item.filename),
+						...pictures.listed.map((item) => item.filename),
 						...attachments.map((item) => item.file.name),
 					]}
 					scheduledAt={scheduledAt}
@@ -742,25 +840,13 @@ export function ComposeForm({
 				<SendingBar
 					undoRequested={undoRequestedWhileSending}
 					onUndo={
-						sending.undoable
+						!sending.scheduled && sendingSettings.undoSeconds > 0
 							? () => {
 									undoRequested.current = true;
 									setUndoRequestedWhileSending(true);
 								}
 							: undefined
 					}
-				/>
-			)}
-			{pendingUndo && (
-				<UndoSendBar
-					pending={pendingUndo}
-					onUndo={() => {
-						void undoSend(pendingUndo);
-					}}
-					onExpire={(toast) => {
-						setPendingUndo(null);
-						setToast(toast);
-					}}
 				/>
 			)}
 			{mode === "popup" && modalMode && !minimized && !sentInline && (
@@ -775,6 +861,7 @@ export function ComposeForm({
 				data-compose-sheet={mode}
 				data-compose-state={minimized ? "minimized" : modalMode ? "modal" : "docked"}
 				tabIndex={-1}
+				inert={removals.waiting}
 				className={cn(frameClass, "focus:outline-none", sentInline && "hidden")}
 				{...composeFrameAria({ mode, minimized, modalMode })}
 				onKeyDown={(event) => {
@@ -801,7 +888,15 @@ export function ComposeForm({
 				)}
 				<ComposeHeader
 					mode={mode}
-					title={composeTitle({ loadingDraft, threading, subject, draftId })}
+					title={composeTitle({
+						minimized,
+						loadingDraft,
+						loadFailed: !!draftLoad.failure,
+						unsaved: !!unsaved,
+						threading,
+						subject,
+						draftId,
+					})}
 					icon={threading?.inReplyTo ? "reply" : /^fwd?:/i.test(subject) ? "forward" : null}
 					minimized={minimized}
 					modalMode={modalMode}
@@ -813,10 +908,20 @@ export function ComposeForm({
 						if (minimized) setMinimized(false);
 						setModalMode((current) => !current);
 					}}
-					onPopOut={() => void flush().then(() => inline?.popOut(draftSaves.draftId ?? draftId))}
+					onPopOut={() => void popOutSaved()}
 					onClose={inline ? () => inline.collapse(draftSaves.draftId ?? draftId) : onClose}
 				/>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>
+					<ComposeLastingNotices
+						// The focus stays in the composer, where no key is a mail shortcut.
+						onAction={() => formRef.current?.focus()}
+						notices={[
+							draftLoad.failure ? { message: draftLoad.failure, retry: draftLoad.retry } : null,
+							doubt,
+							...unsavedNotices,
+							textOnlyQuote.notice,
+						]}
+					/>
 					{/* Scrolls on its own in a short window, so the editor and Send stay on screen (glass-compose.css). */}
 					<div data-compose-fields="" className="contents">
 						{/* An inline reply shows only its recipients and body, as Zero's; From and Subject stay in the form. */}
@@ -835,7 +940,7 @@ export function ComposeForm({
 							cc={{ value: cc, onChange: setCc, shown: showCc, show: () => setShowCc(true) }}
 							bcc={{ value: bcc, onChange: setBcc, shown: showBcc, show: () => setShowBcc(true) }}
 							disabled={loadingDraft}
-							autoFocusTo={!draftIdToLoad}
+							autoFocusTo={!draftIdToLoad && !closedMessage}
 							problem={problem}
 							onEdited={() => setProblem(null)}
 						/>
@@ -857,6 +962,7 @@ export function ComposeForm({
 						disabled={loadingDraft}
 						placeholder={t("Write your message")}
 						footerContent={attachmentContent}
+						pictures={pictures.editor}
 						toolbarStart={
 							<>
 								<ComposeSendButtons
@@ -886,7 +992,12 @@ export function ComposeForm({
 							<ComposeToolbarEnd
 								busy={loading || loadingDraft}
 								deleting={deletingDraft}
-								kite={{ editorId: `${mode}-text`, mailboxId: selectedMailbox?.id, composer: kiteComposer }}
+								kite={{
+									editorId: `${mode}-text`,
+									mailboxId: selectedMailbox?.id,
+									composer: kiteComposer,
+									disabled: loadingDraft,
+								}}
 								onDelete={() => void deleteDraftAndClose()}
 							/>
 						}

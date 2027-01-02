@@ -12,6 +12,8 @@ import { parseExternalRawKey } from "@/lib/external-accounts/sync-utils";
 import { recordFetchedMessage } from "@/lib/external-accounts/two-way-store";
 import { createLogger } from "@/lib/logger.mjs";
 import { externalAuthenticationResults } from "@/lib/spam/authentication-results-utils";
+import { assertWholeSince } from "@/lib/backups/restore-job-store";
+import { foundOrGone } from "@/lib/storage/out-of-reach";
 import type { InboundQueueMessage, InboundQueueSource } from "@/lib/email/inbound";
 
 const logger = createLogger("external-sync");
@@ -55,29 +57,35 @@ async function noteOnAccount(env: CloudflareEnv, accountId: string, message: str
  * Mail store and the account's cursor moved back so a later check fetches it again; one whose account is gone is
  * removed. Then it is delivered exactly as received mail is, with a Message-ID check against the mailbox first; mail
  * from the provider's Spam folder always lands in Spam.
- * `finalAttempt` says the queue will not retry this delivery again, so a failure is noted on the account.
+ * `finalAttempt` says this delivery is not tried again, and `waiting` that the first quick tries are over and Kite goes
+ * on trying; a failure is noted on the account either way.
  */
 export async function processExternalInbound(
 	env: CloudflareEnv,
 	payload: InboundQueueMessage,
 	source: InboundQueueSource,
-	options: { finalAttempt?: boolean } = {},
+	options: { finalAttempt?: boolean; waiting?: boolean } = {},
 ): Promise<void> {
 	try {
 		await deliverExternal(env, payload, source);
 	} catch (error) {
-		if (options.finalAttempt && (await externalAccountTablesReady(env)))
-			await noteOnAccount(
-				env,
-				source.accountId,
-				"Kite could not deliver a synced message after several tries; it is still at the provider.",
-			).catch(() => undefined);
+		const note = options.finalAttempt
+			? "Kite could not deliver a synced message after several tries; it is still at the provider."
+			: options.waiting
+				? "Kite could not deliver a synced message yet and keeps trying; it is still at the provider."
+				: null;
+		// Never in the way of the error itself, which is what makes the queue try again.
+		if (note)
+			await externalAccountTablesReady(env)
+				.then((ready) => (ready ? noteOnAccount(env, source.accountId, note) : undefined))
+				.catch(() => undefined);
 		throw error;
 	}
 }
 
 async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage, source: InboundQueueSource) {
 	const key = payload.rawR2Key;
+	const since = Date.now();
 	if (!(await externalAccountTablesReady(env))) return;
 	const db = getDb(env);
 	const [account] = await db
@@ -95,7 +103,8 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 		.where(eq(externalAccounts.id, source.accountId))
 		.limit(1);
 	if (!account) {
-		// Removed after the message was fetched: nothing receives it any more (spec §6.7).
+		// Removed after the message was fetched: nothing receives it any more (spec §6.7). A restore empties the accounts too.
+		await assertWholeSince(env, since);
 		await env.BUCKET.delete(key);
 		return;
 	}
@@ -109,12 +118,13 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 	}
 	const refusal = await externalSyncRefusal(env, account);
 	if (refusal) {
+		await assertWholeSince(env, since);
 		logger.warn("external.sync.refused_at_delivery", { accountId: account.id, reason: refusal });
 		await rewindCursor(env, account.id, key);
 		await env.BUCKET.delete(key);
 		return;
 	}
-	const object = await env.BUCKET.get(key);
+	const object = await foundOrGone(env, key, () => env.BUCKET.get(key));
 	if (!object) {
 		console.error(`Missing R2 object: ${key}`);
 		return;
@@ -137,6 +147,7 @@ async function deliverExternal(env: CloudflareEnv, payload: InboundQueueMessage,
 			// The run wrote the key, so it says which folder the message came from; Spam-folder mail is filed as spam.
 			junk: parseExternalRawKey(key)?.role === "junk",
 		},
+		heldSince: payload.heldSince,
 	});
 	if (outcome.delivered) {
 		await recordFetchedMessage(env, { ...seen, messageId: outcome.messageId });

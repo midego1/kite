@@ -166,6 +166,8 @@ export function parseLastModified(value: string | null | undefined, now = Date.n
 export type ListedObject = { key: string; size: number; etag: string; uploaded: Date };
 
 export function parseListObjects(xml: string): { objects: ListedObject[]; truncated: boolean; cursor?: string } {
+	// An error document or a page of something in between names no files, which is not the same as holding none.
+	if (!/<ListBucketResult[\s>/]/.test(xml)) throw new Error("The storage did not answer with a list of files");
 	const objects = xmlBlocks(xml, "Contents").map((block) => ({
 		key: xmlTag(block, "Key") ?? "",
 		size: Number(xmlTag(block, "Size") ?? 0),
@@ -174,7 +176,8 @@ export function parseListObjects(xml: string): { objects: ListedObject[]; trunca
 	}));
 	const truncated = xmlTag(xml, "IsTruncated") === "true";
 	const cursor = truncated ? (xmlTag(xml, "NextContinuationToken") ?? undefined) : undefined;
-	return { objects, truncated: truncated && !!cursor, cursor };
+	if (truncated && !cursor) throw new Error("The storage said there is more but gave no continuation token");
+	return { objects, truncated, cursor };
 }
 
 export function parseListParts(xml: string): { partNumber: number; etag: string; size: number }[] {

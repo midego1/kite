@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { STORAGE_STATE, SUPPORT_ADDRESS } from "./support/constants";
-import { apiContext, deliverInbound, uniqueToken } from "./support/helpers";
+import {
+	apiContext,
+	askOneByOne,
+	deliverInbound,
+	openMessage,
+	uniqueToken,
+	waitForStartupScreen,
+} from "./support/helpers";
 
 // Gmail-style keys on the three-pane inbox: j/k between rows, Enter or o to open, j/k between emails in the
 // reader, e and # to archive and trash, x to select, r/a/f to reply, reply all and forward, / to search
@@ -38,6 +45,8 @@ function rowLink(page: Page, subject: string) {
 async function openInbox(page: Page, newest: string) {
 	await page.goto("/inbox");
 	await expect(rowLink(page, newest)).toBeVisible();
+	// The row is in the page under the startup screen too, where keys do nothing.
+	await waitForStartupScreen(page);
 }
 
 test("j and k move between rows, Enter opens, and j and k then move between emails", async ({ page }) => {
@@ -60,6 +69,213 @@ test("j and k move between rows, Enter opens, and j and k then move between emai
 	await expect(page.getByRole("heading", { level: 1, name: a })).toBeVisible();
 	await page.keyboard.press("k");
 	await expect(page.getByRole("heading", { level: 1, name: b })).toBeVisible();
+});
+
+test("a key pressed the moment the messages can be seen moves to the first one", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys first press"]);
+	// Presses j in the very task that first shows a row: the row is in the page and the startup screen has stopped
+	// covering it (it starts to fade; before that keys do nothing). A listener that comes later misses it.
+	await page.addInitScript(() => {
+		const observer = new MutationObserver(() => {
+			const screen = document.querySelector("[data-loading-overlay]");
+			if (!screen?.hasAttribute("aria-hidden") || !document.querySelector("[data-message-row]")) return;
+			observer.disconnect();
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+		});
+		observer.observe(document, { childList: true, subtree: true, attributeFilter: ["aria-hidden"] });
+	});
+	await openInbox(page, subject);
+	await expect(rowLink(page, subject)).toBeFocused();
+});
+
+test("under the startup screen keys do nothing to a reloaded message, and the first key after it works", async ({
+	page,
+}) => {
+	const [subject] = await deliverMany(["Keys under the screen"]);
+	await openInbox(page, subject);
+	await openMessage(page, subject);
+	const heading = page.getByRole("heading", { level: 1, name: subject });
+	await expect(heading).toBeVisible();
+	const messageUrl = page.url();
+
+	// A status request held open keeps the screen up while the message is drawn under it.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/migrations/pending", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.reload();
+	const screen = page.locator("[data-loading-overlay]");
+	await expect(heading).toBeVisible();
+	await expect(screen).toHaveCSS("opacity", "1");
+	await page.keyboard.press("#");
+	await page.keyboard.press("e");
+	// Select all: the one key the list hears ahead of the other listeners.
+	await page.keyboard.press("ControlOrMeta+a");
+	// A wrongly fired key would trash, archive or select; give it time to.
+	await page.waitForTimeout(1000);
+	// Still covered, so all three were pressed under the screen.
+	await expect(screen).toHaveCSS("opacity", "1");
+
+	release();
+	await waitForStartupScreen(page);
+	await expect(page).toHaveURL(messageUrl);
+	await expect(heading).toBeVisible();
+	await expect(rowLink(page, subject)).toBeVisible();
+	await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+
+	await page.keyboard.press("#");
+	await expect(rowLink(page, subject)).toHaveCount(0);
+});
+
+/** Holds the status request every signed-in page starts with, so the startup screen stays up until `release`. */
+async function holdStartupScreen(page: Page): Promise<() => void> {
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/migrations/pending", async (route) => {
+		await held;
+		await route.continue();
+	});
+	return release;
+}
+
+test("a key held down from under the startup screen does nothing until it is let go", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys held down"]);
+	await openInbox(page, subject);
+	await openMessage(page, subject);
+	const heading = page.getByRole("heading", { level: 1, name: subject });
+	await expect(heading).toBeVisible();
+
+	const release = await holdStartupScreen(page);
+	await page.reload();
+	await expect(heading).toBeVisible();
+	await expect(page.locator("[data-loading-overlay]")).toHaveCSS("opacity", "1");
+	await page.keyboard.down("e");
+	release();
+	await waitForStartupScreen(page);
+	// A second `down` of a key that is still down is the keyboard's own repeat.
+	await page.keyboard.down("e");
+	await page.keyboard.down("e");
+	// A wrongly fired key would archive; give it time to.
+	await page.waitForTimeout(1000);
+	await expect(heading).toBeVisible();
+	await expect(rowLink(page, subject)).toBeVisible();
+
+	await page.keyboard.up("e");
+	await page.keyboard.press("e");
+	await expect(rowLink(page, subject)).toHaveCount(0);
+});
+
+test("Space and Enter do not open or tick a focused control the startup screen hides", async ({ page }) => {
+	const release = await holdStartupScreen(page);
+	await page.goto("/settings/appearance");
+	const screen = page.locator("[data-loading-overlay]");
+	const style = page.getByRole("combobox", { name: "Style" });
+	await expect(style).toBeAttached();
+	await expect(screen).toHaveCSS("opacity", "1");
+	for (const key of ["Enter", "Space", "ArrowDown"]) {
+		await style.focus();
+		await page.keyboard.press(key);
+		await page.waitForTimeout(300);
+		await expect(page.getByRole("listbox"), key).toHaveCount(0);
+	}
+	release();
+	await waitForStartupScreen(page);
+	await style.focus();
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("listbox")).toBeVisible();
+});
+
+test("Settings shows no switch to click while a failed session check leaves the setting unknown", async ({ page }) => {
+	const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
+	await askOneByOne(page);
+	await page.route("**/api/auth/me", (route) => route.fulfill({ status: 503, body: "{}" }));
+	await page.goto("/settings/inbox");
+	await page.getByRole("button", { name: "Continue anyway" }).click();
+	await expect(toggle).toBeDisabled();
+	await expect(page.getByText("Failed to load shortcut settings")).toBeVisible();
+	// Said, and tied to the switch for screen readers.
+	await expect(toggle).toHaveAccessibleDescription(/Failed to load shortcut settings.*comes back by itself/);
+
+	// The next check succeeds and names the setting.
+	await page.unroute("**/api/auth/me");
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await expect(toggle).toBeEnabled();
+	await expect(toggle).toBeChecked();
+});
+
+test("Settings turns the keys off and on again for the next page", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys setting"]);
+	const toggle = page.getByRole("switch", { name: "Enable keyboard shortcuts" });
+	try {
+		await page.goto("/settings/inbox");
+		await expect(toggle).toBeChecked();
+		await toggle.click();
+		await expect(toggle).not.toBeChecked();
+		await expect(toggle).toBeEnabled();
+		// The startup screen has gone, so every listener the page binds is there.
+		await openInbox(page, subject);
+		await page.keyboard.press("j");
+		await page.waitForTimeout(500);
+		await expect(rowLink(page, subject)).not.toBeFocused();
+
+		await page.goto("/settings/inbox");
+		await expect(toggle).not.toBeChecked();
+		await toggle.click();
+		await expect(toggle).toBeChecked();
+		await expect(toggle).toBeEnabled();
+		await openInbox(page, subject);
+		await page.keyboard.press("j");
+		await expect(rowLink(page, subject)).toBeFocused();
+	} finally {
+		// Every spec shares this account.
+		const api = await apiContext(STORAGE_STATE);
+		const restored = await api.patch("/api/settings/shortcuts", { data: { enabled: true } });
+		expect(restored.ok()).toBe(true);
+		await api.dispose();
+	}
+});
+
+test("with the keys turned off, Continue anyway after a failed session check leaves them off", async ({ page }) => {
+	const [subject] = await deliverMany(["Keys without session"]);
+	const api = await apiContext(STORAGE_STATE);
+	const save = async (enabled: boolean) => {
+		const response = await api.patch("/api/settings/shortcuts", { data: { enabled } });
+		expect(response.ok(), await response.text()).toBe(true);
+	};
+	const row = rowLink(page, subject);
+	const keysDoNothing = async () => {
+		await row.focus();
+		await page.keyboard.press("x");
+		await page.keyboard.press("#");
+		await page.keyboard.press("e");
+		// A wrongly fired key would check, trash or archive the row; give it time to.
+		await page.waitForTimeout(1000);
+		await expect(row).toBeVisible();
+		await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+	};
+	await save(false);
+	try {
+		await askOneByOne(page);
+		await page.route("**/api/auth/me", (route) => route.fulfill({ status: 503, body: "{}" }));
+		await page.goto("/inbox");
+		await page.getByRole("button", { name: "Continue anyway" }).click();
+		await expect(row).toBeVisible();
+		// Under the screen keys do nothing for everybody, which would prove nothing about the setting.
+		await waitForStartupScreen(page);
+		await keysDoNothing();
+
+		// The next check succeeds and names the setting.
+		await page.unroute("**/api/auth/me");
+		const answered = page.waitForResponse((response) => response.url().endsWith("/api/auth/me"));
+		await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+		expect((await answered).status()).toBe(200);
+		await keysDoNothing();
+	} finally {
+		await save(true);
+		await api.dispose();
+	}
 });
 
 test("o opens the focused row and x selects it", async ({ page }) => {

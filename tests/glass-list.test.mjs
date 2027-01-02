@@ -93,19 +93,17 @@ test("a search counts its matches in the folder it looked in", () => {
 });
 
 test("the glass list starts at the design's width until someone sets one", () => {
-	// What the panes get beside the 260px rail and the gaps, in windows 1200, 1440, 1600 and 2560 pixels wide.
-	assert.equal(glassListWidth(904), 360);
-	assert.equal(glassListWidth(1144), 360);
-	assert.equal(glassListWidth(1304), 512);
-	assert.equal(glassListWidth(2264), 560);
-	const unset = { glass: true, below: false, hinged: false, chosen: false, saved: 360, compact: false, roomWidth: 512 };
+	// What the panes get beside the 80px strip and the gaps, in windows 1024, 1200, 1440, 1600 and 2560 pixels wide.
+	assert.equal(glassListWidth(908), 336);
+	assert.equal(glassListWidth(1084), 432);
+	assert.equal(glassListWidth(1324), 536);
+	assert.equal(glassListWidth(1484), 536);
+	assert.equal(glassListWidth(2444), 536);
+	const unset = { glass: true, below: false, hinged: false, chosen: false, saved: 360, roomWidth: 512 };
 	assert.equal(shownListWidth(unset), 512);
-	assert.equal(shownListWidth({ ...unset, compact: true }), 336);
 	// A width someone set stands, the classic default's included; so do a list above the reader, a hinge and classic.
-	for (const keeps of [{ chosen: true }, { glass: false }, { below: true }, { hinged: true }]) {
+	for (const keeps of [{ chosen: true }, { glass: false }, { below: true }, { hinged: true }])
 		assert.equal(shownListWidth({ ...unset, ...keeps }), 360);
-		assert.equal(shownListWidth({ ...unset, compact: true, ...keeps }), 360);
-	}
 });
 
 test("a size set by hand is told from one that was only written down", (t) => {

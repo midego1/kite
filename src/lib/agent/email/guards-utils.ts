@@ -91,3 +91,6 @@ export function stripQuotedReplyText(text: string): string {
 	}
 	return text.trim();
 }
+
+/** The largest request the assistant by email reads; a bigger one is refused unread. */
+export const MAX_REQUEST_BYTES = 1024 * 1024;

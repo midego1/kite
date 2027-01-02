@@ -39,9 +39,15 @@ export type ActivityMetadata = {
 	/** One-click unsubscribe: how the request ended and the sender's HTTP status (never the link). */
 	outcome?: string;
 	status?: number;
+	/** A provider's notice of mail that was refused after a restore. */
+	provider?: string;
 	/** App sign-ins: the app's name and, for a sign-out, why (`AppSignOutReason`). */
 	appName?: string;
 	reason?: string;
+	/** Drive files that stayed in their store: how many, which store, and whether the daily clean-up let go of them. */
+	files?: number;
+	storeId?: string;
+	cleanUp?: boolean;
 };
 
 export type ActivityIcon = "module" | "unsubscribe" | "signIn" | "signOut";
@@ -54,4 +60,6 @@ export type ActivityText = {
 	icon: ActivityIcon;
 	/** Rows about something other than a sign-in have no device, place or IP address to show. */
 	deviceless: boolean;
+	/** Who did it, where no user did. */
+	actorEmail?: string;
 };

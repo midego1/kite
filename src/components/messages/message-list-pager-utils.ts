@@ -20,6 +20,7 @@ export function buildListPager(input: ListPagerInput): MessageListPagerState {
 	const { offset, limit, shown, total, isLoading, nextCursor } = input;
 	return {
 		range: input.range,
+		several: offset > 0 || total > shown,
 		canPrevious: offset > 0 && !isLoading,
 		canNext: offset + shown < total && !isLoading,
 		previous: () => input.setOffset(Math.max(offset - limit, 0)),

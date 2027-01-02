@@ -110,12 +110,14 @@ export class Mailer {
 			);
 			if (!response.ok) {
 				const detail = await response.text().catch(() => "");
-				throw new Error(`Cloudflare Email Sending failed (${response.status}): ${detail.slice(0, 300)}`);
+				const error = new Error(`Cloudflare Email Sending failed (${response.status}): ${detail.slice(0, 300)}`);
+				throw Object.assign(error, { status: response.status });
 			}
 			return { messageId };
 		}
 
-		throw new Error("Outbound mail is not configured. Set SMTP_URL, or CF_ACCOUNT_ID and CF_TOKEN.");
+		const error = new Error("Outbound mail is not configured. Set SMTP_URL, or CF_ACCOUNT_ID and CF_TOKEN.");
+		throw Object.assign(error, { code: "E_NOT_CONFIGURED" });
 	}
 
 	/** Relay a raw RFC 5322 message unchanged, for forwarding rules. SMTP only. */

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { anthropicModelCatalog, getModelCapabilities } from "@ai-sdk/anthropic/internal";
 import { build } from "esbuild";
 import { makeBundleDirectory } from "./support/bundle-directory.mjs";
 
@@ -22,6 +23,7 @@ await build({
 			`export { generateTriageText } from ${JSON.stringify(source("../src/lib/agent/auto-read/triage-model.ts"))};`,
 			`export { classifyAiError } from ${JSON.stringify(source("../src/lib/agent/ai-error-utils.ts"))};`,
 			`export { explainCutOff, cutOffFacts } from ${JSON.stringify(source("../src/lib/agent/cut-off-utils.ts"))};`,
+			`export { claudeHasStructuredOutput } from ${JSON.stringify(source("../src/lib/agent/output-budget-utils.ts"))};`,
 		].join("\n"),
 		resolveDir: root,
 		loader: "ts",
@@ -189,4 +191,38 @@ test("module extensions widen the cap and the retry doubles it, and the reservat
 		fake.bodies.map((body) => body.max_tokens),
 		reserved,
 	);
+});
+
+test("a schema with many optional properties is still asked for as native structured output", async () => {
+	const fake = fakeAnthropic({ thinks: () => false });
+	const properties = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`field${i}`, { type: "string" }]));
+	const extension = { outputTokens: 200, schema: { type: "object", additionalProperties: false, properties } };
+	await generateTriageText(fake.provider("claude-sonnet-4-6"), prompt, options("claude-sonnet-4-6", { extension }));
+	assert.equal(fake.bodies[0].output_config?.format?.type, "json_schema");
+	assert.equal(fake.bodies[0].tools, undefined);
+});
+
+test("native structured output is asked for exactly where the AI SDK has it", () => {
+	const unlisted = [
+		"claude-opus-4-0",
+		"claude-sonnet-4-0",
+		"claude-opus-4-20250514",
+		"claude-sonnet-4-20250514",
+		"claude-opus-4-1-20250805",
+		"claude-haiku-4-5-20251001",
+		"claude-3-haiku-20240307",
+		"claude-sonnet-4-7",
+		"claude-opus-4-9",
+		"claude-sonnet-5-6",
+		"claude-next-9",
+		"us.anthropic.claude-sonnet-4-20250514-v1:0",
+		"anthropic.claude-sonnet-4-5-v1:0",
+		"claude-3-5-haiku-latest",
+		"claude-3-7-sonnet-20250219",
+		"claude-2.1",
+		"claude-instant-1.2",
+		"some-other-model",
+	];
+	for (const id of [...Object.keys(anthropicModelCatalog), ...unlisted])
+		assert.equal(kite.claudeHasStructuredOutput(id), getModelCapabilities(id).supportsStructuredOutput, id);
 });

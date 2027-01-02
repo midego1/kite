@@ -44,6 +44,11 @@ export function settleStepUp(id: number, proved: boolean) {
 	publish();
 }
 
+/** Closes the question: it was asked for an account this tab no longer shows. */
+export function cancelStepUp() {
+	if (open) settleStepUp(open.id, false);
+}
+
 export function subscribeToStepUp(listener: Listener): () => void {
 	listeners.add(listener);
 	listener(open ? { id: open.id, challenge: open.challenge } : null);

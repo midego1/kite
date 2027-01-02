@@ -47,18 +47,12 @@ function ListPager({ pager }: { pager: MessageListPagerState }) {
 	);
 }
 
-/** The glass design's surface for the line (glass-list.css). A child, since a container query cannot style its own box. */
-function BarSurface() {
-	return <span aria-hidden="true" data-list-bar-surface="" />;
-}
-
 const PAGER_BOX = "flex items-center bg-white px-5 text-sm text-neutral-500";
 
 /** No section label to share a row with: a slim row that stays at the top while the list scrolls. */
 function ListPagerRow({ pager }: { pager: MessageListPagerState }) {
 	return (
-		<div role="listitem" data-list-bar="" className={clsx(PAGER_BOX, "sticky top-0 z-20 h-8 justify-end")}>
-			<BarSurface />
+		<div role="listitem" className={clsx(PAGER_BOX, "sticky top-0 z-20 h-8 justify-end")}>
 			<ListPager pager={pager} />
 		</div>
 	);
@@ -95,8 +89,7 @@ export function ListSectionLabel({ section, withPager }: { section: ListSection;
  */
 function LabelledPagerRow({ pager, section }: { pager: MessageListPagerState; section: ListSection }) {
 	return (
-		<div role="listitem" data-list-bar="" className={clsx(PAGER_BOX, "sticky top-0 z-20 min-h-8 gap-2")}>
-			<BarSurface />
+		<div role="listitem" className={clsx(PAGER_BOX, "sticky top-0 z-20 min-h-8 gap-2")}>
 			<p aria-hidden="true" className="min-w-0 flex-1 truncate">
 				<SectionLabelText section={section} />
 			</p>
@@ -105,7 +98,10 @@ function LabelledPagerRow({ pager, section }: { pager: MessageListPagerState; se
 	);
 }
 
-/** The list's pager: in the row of the label that names every row, else a slim row of its own. */
+/**
+ * The classic list's pager: in the row of the label that names every row, else a slim row of its own. The glass list has
+ * its own under the rows (`GlassListPager`).
+ */
 export function PagerSlot({ pager, section }: { pager: MessageListPagerState; section: ListSection | undefined }) {
 	return section?.label ? <LabelledPagerRow pager={pager} section={section} /> : <ListPagerRow pager={pager} />;
 }

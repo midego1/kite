@@ -2,10 +2,22 @@ import { and, eq, inArray } from "drizzle-orm";
 import { inJsonArray } from "@/db/chunk-utils";
 import type { AppDatabase } from "@/db";
 import { domains, mailboxAliases, mailboxes } from "@/db/schema";
-import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import {
+	deleteEmailRoutingRuleForAddress,
+	ensureEmailRoutingRuleToWorker,
+	RoutedElsewhereError,
+} from "@/lib/cloudflare-api";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
+
+/** A failure to route a mailbox's mail. Its message names addresses and Cloudflare's answer, so it is for admins. */
+export class MailboxRoutingError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = "MailboxRoutingError";
+	}
+}
 
 export async function getMailboxAliasAddresses(db: AppDatabase, mailboxId: string): Promise<string[]> {
 	const aliases = await db
@@ -129,20 +141,26 @@ export async function getMailboxesDomainAddresses(
 	return result;
 }
 
+/**
+ * Makes the rules for a mailbox's addresses. With `keep`, an address whose mail a rule in Cloudflare sends elsewhere
+ * gets none and is returned; `keep.newDomain` is the hostname being added, if any.
+ */
 export async function ensureMailboxDomainRouting(
 	env: CloudflareEnv,
 	db: AppDatabase,
 	mailbox: MailboxDomainAddressInput,
 	changes?: CfEmailRoutingRuleChange[],
-): Promise<void> {
+	keep?: { newDomain?: string },
+): Promise<string[]> {
+	const kept: string[] = [];
 	const addresses = await getMailboxDomainAddresses(db, mailbox);
-	if (addresses.length === 0) return;
+	if (addresses.length === 0) return kept;
 	const [primaryDomain] = await db
 		.select({ userId: domains.userId })
 		.from(domains)
 		.where(eq(domains.id, mailbox.domainId))
 		.limit(1);
-	if (!primaryDomain) return;
+	if (!primaryDomain) return kept;
 	const availableDomains = await db
 		.select({ hostname: domains.hostname, zoneId: domains.zoneId, receivingProvider: domains.receivingProvider })
 		.from(domains)
@@ -155,12 +173,25 @@ export async function ensureMailboxDomainRouting(
 			const hostname = address.slice(address.lastIndexOf("@") + 1);
 			const domain = domainsByHostname.get(hostname);
 			// Worker routes only matter when Cloudflare is what receives this domain's mail.
-			if (domain && domain.receivingProvider === "cloudflare")
-				await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes);
+			if (!domain || domain.receivingProvider !== "cloudflare") return;
+			try {
+				await ensureEmailRoutingRuleToWorker(
+					env,
+					domain.zoneId,
+					address,
+					changes,
+					keep && { newDomain: hostname === keep.newDomain },
+				);
+			} catch (error) {
+				if (error instanceof RoutedElsewhereError) return void kept.push(address);
+				const message = error instanceof Error ? error.message : String(error);
+				throw new MailboxRoutingError(`Could not set up mail for ${address}: ${message}`, { cause: error });
+			}
 		}),
 	);
 	const failure = results.find((result) => result.status === "rejected");
 	if (failure?.status === "rejected") throw failure.reason;
+	return kept;
 }
 
 export async function removeMailboxDomainRouting(

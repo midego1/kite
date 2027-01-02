@@ -2,7 +2,10 @@ interface CloudflareEnv {
 	DB: D1Database;
 	EMAIL: SendEmail;
 	BUCKET: R2Bucket;
-	INBOUND_QUEUE: Queue<import("./src/lib/email/inbound").InboundQueueMessage>;
+	INBOUND_QUEUE: Queue<
+		| import("./src/lib/email/inbound").InboundQueueMessage
+		| import("./src/lib/email/provider-notice-utils").ProviderNotice
+	>;
 	// The agent queue also carries writing style backfills, background IMAP import jobs, connected-account syncs,
 	// connected-account authentication rechecks, Money Watch payment scans and its "Keep receipts" backfill.
 	AGENT_QUEUE?: Queue<
@@ -45,6 +48,8 @@ interface CloudflareEnv {
 		| import("./src/lib/storage/migration-utils").StorageMigrateMessage
 		| import("./src/lib/storage/cold-utils").StorageColdMessage
 		| import("./src/lib/email/attachment-storage-jobs-types").AttachmentStorageJobMessage
+		| import("./src/lib/email/object-deletes-utils").DeleteObjectsMessage
+		| import("./src/lib/spam/learn-later-utils").LearnRestMessage
 		| import("./src/lib/external-accounts/submit-utils").AppendSentMessage
 	>;
 	ASSETS: Fetcher;

@@ -5,7 +5,10 @@ import { runRestoreMaintenance } from "@/lib/backups/restore-job";
 import { failStaleBackups } from "@/lib/backups/service";
 import { runAgentMaintenance } from "@/lib/agent/maintenance";
 import { runTrashRetention } from "@/lib/email/trash-retention";
+import { resumeLeftBehindRequests } from "@/lib/agent/email/process";
+import { failOverdueSends } from "@/lib/email/outbound-queue";
 import { sweepOrphanedRawMail } from "@/lib/email/raw-sweeper";
+import { sweepHeldPlaces } from "@/lib/email/held-notices";
 import {
 	MAIL_CHANGES_FREQUENT_BUDGET_MS,
 	pruneMailChanges,
@@ -25,6 +28,8 @@ import { eraseIdleExternalCredentials } from "@/lib/external-accounts/retention"
 import { planExternalSync } from "@/lib/external-accounts/sync";
 import { drainDeleteTombstones, runEmbeddingDrainBatches } from "@/lib/semantic/indexer";
 import { runSemanticBackfillTick } from "@/lib/semantic/backfill";
+import { clearHalfWrittenFiles, findHalfWrittenFiles } from "./half-written-files";
+import { clearUnfinishedUploads } from "./unfinished-uploads";
 
 const logger = createLogger("node-scheduler");
 
@@ -52,6 +57,9 @@ export function startScheduler(env: CloudflareEnv) {
 				.catch((error) => logger.error("backup.stale_recover_failed", { error }))
 				.then(() => runOperationalAlerts(env, now))
 				.catch((error) => logger.error("alerts.evaluation_failed", { error }));
+			// Mail that still waits a day after its time, matching worker.ts.
+			failOverdueSends(env, now).catch((error) => logger.error("outbound.overdue_check_failed", { error }));
+			resumeLeftBehindRequests(env, now).catch((error) => logger.error("assistant_email.resume_failed", { error }));
 			runModuleCronTasks(env, "*/5 * * * *", now).catch((error) => logger.error("modules.cron_failed", { error }));
 			runStorageMigrationMaintenance(env, now).catch((error) =>
 				logger.error("storage.migration_maintenance_failed", { error }),
@@ -72,6 +80,10 @@ export function startScheduler(env: CloudflareEnv) {
 				logger.error("external.auth_recheck_maintenance_failed", { error }),
 			);
 			runRestoreMaintenance(env, now).catch((error) => logger.error("backup.restore_maintenance_failed", { error }));
+			// Only here: R2 clears its unfinished uploads itself.
+			clearUnfinishedUploads(env, now).catch((error) => logger.error("storage.unfinished_uploads_failed", { error }));
+			// Looks only at those the walk at night found.
+			clearHalfWrittenFiles(env, now).catch((error) => logger.error("storage.half_written_failed", { error }));
 		}
 		const day = now.toISOString().slice(0, 10);
 		if (now.getUTCHours() !== 2 || lastRunDay === day) return;
@@ -91,8 +103,12 @@ export function startScheduler(env: CloudflareEnv) {
 		);
 		// Orphaned raw MIME, matching worker.ts.
 		sweepOrphanedRawMail(env, now).catch((error) => logger.error("email.raw_sweep_failed", { error }));
+		// What notices held during a restore left behind, matching worker.ts.
+		sweepHeldPlaces(env).catch((error) => logger.error("inbound.places_sweep_failed", { error }));
 		// Cold storage, matching worker.ts.
 		runColdStorageSweep(env, now).catch((error) => logger.error("storage.cold_sweep_failed", { error }));
+		// Only here too. It goes through every folder of the storage, so once a day.
+		findHalfWrittenFiles(env, now).catch((error) => logger.error("storage.half_written_failed", { error }));
 	}, 60_000);
 	return () => clearInterval(timer);
 }

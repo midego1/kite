@@ -4,6 +4,7 @@ import type {
 	CfEmailRoutingRuleChange,
 	CfResponse,
 	CfSendingSubdomain,
+	CfZone,
 } from "@/lib/cloudflare-api.types";
 import {
 	formatCloudflareError,
@@ -11,6 +12,8 @@ import {
 	getCloudflareAuthHeaders,
 	getCloudflareAuthHint,
 	getEmailWorkerName,
+	goesElsewhere,
+	kiteWorkerNames,
 	LEGACY_EMAIL_WORKER_NAMES,
 	renameRouteForWorker,
 } from "@/lib/cloudflare-api-utils";
@@ -43,6 +46,22 @@ export async function cfRequest<T>(env: CloudflareEnv, path: string, init?: Requ
 
 export async function getZone(env: CloudflareEnv, zoneId: string): Promise<{ id: string; name: string }> {
 	return cfRequest<{ id: string; name: string }>(env, `/zones/${zoneId}`);
+}
+
+const ZONES_PER_PAGE = 50;
+const ZONE_PAGE_LIMIT = 40;
+/** As many zones as `listZones` reads; an account with more has zones that are not in the list. */
+export const ZONE_LIST_LIMIT = ZONES_PER_PAGE * ZONE_PAGE_LIMIT;
+
+/** Every zone the credentials can read, whatever its status, up to `ZONE_LIST_LIMIT`. */
+export async function listZones(env: CloudflareEnv, signal?: AbortSignal): Promise<CfZone[]> {
+	const zones: CfZone[] = [];
+	for (let page = 1; page <= ZONE_PAGE_LIMIT; page += 1) {
+		const batch = await cfRequest<CfZone[]>(env, `/zones?page=${page}&per_page=${ZONES_PER_PAGE}`, { signal });
+		zones.push(...(batch ?? []).map(({ id, name, status }) => ({ id, name, status })));
+		if (!batch || batch.length < ZONES_PER_PAGE) break;
+	}
+	return zones;
 }
 
 export async function findZoneByHostname(
@@ -156,19 +175,52 @@ function sendsToWorker(rule: CfEmailRoutingRule, workerNames: readonly string[])
 	);
 }
 
-function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: string, workerName: string): boolean {
-	const routesAddress = rule.matchers?.some(
+function isRuleForAddress(rule: CfEmailRoutingRule, normalizedAddress: string): boolean {
+	return !!rule.matchers?.some(
 		(matcher) =>
 			matcher.type === "literal" && matcher.field === "to" && matcher.value?.toLowerCase() === normalizedAddress,
 	);
-	return Boolean(routesAddress && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]));
 }
 
+function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: string, workerName: string): boolean {
+	return Boolean(
+		isRuleForAddress(rule, normalizedAddress) && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]),
+	);
+}
+
+/** The rules that bring mail for `address` to Kite. */
+export async function findEmailRoutingRulesForAddress(env: CloudflareEnv, zoneId: string, address: string) {
+	const normalized = address.toLowerCase();
+	const workerName = getEmailWorkerName();
+	return (await listEmailRoutingRules(env, zoneId)).filter((rule) =>
+		isWorkerRouteForAddress(rule, normalized, workerName),
+	);
+}
+
+/** Cloudflare itself said no. A lost or unreadable answer, or a server error, leaves open whether it did the work. */
+function isClearRefusal(error: unknown): boolean {
+	return error instanceof CloudflareApiError && error.status < 500;
+}
+
+/** No rule was made: an enabled one already sends the address's mail elsewhere, and it stays. */
+export class RoutedElsewhereError extends Error {
+	constructor(readonly address: string) {
+		super(`A rule in Cloudflare Email Routing already sends the mail of ${address} elsewhere`);
+		this.name = "RoutedElsewhereError";
+	}
+}
+
+/**
+ * Makes the rule that brings `address` to Kite, or repairs its own. With `keep`, an address whose mail an enabled rule
+ * sends elsewhere gets no second one (RoutedElsewhereError): Cloudflare runs only one of two, and not always ours.
+ * `keep.newDomain` also counts an earlier Worker name as elsewhere.
+ */
 export async function ensureEmailRoutingRuleToWorker(
 	env: CloudflareEnv,
 	zoneId: string,
 	address: string,
 	changes?: CfEmailRoutingRuleChange[],
+	keep?: { newDomain: boolean },
 ) {
 	if (zoneId === "manual") return;
 	const normalized = address.toLowerCase();
@@ -176,9 +228,17 @@ export async function ensureEmailRoutingRuleToWorker(
 	const rules = await listEmailRoutingRules(env, zoneId);
 	const existing = rules.find((rule) => isWorkerRouteForAddress(rule, normalized, workerName));
 
-	if (existing?.enabled && sendsToWorker(existing, [workerName])) return existing;
+	const current = rules.find(
+		(rule) => rule.enabled && isRuleForAddress(rule, normalized) && sendsToWorker(rule, [workerName]),
+	);
+	if (current) return current;
+	if (keep) {
+		const workers = kiteWorkerNames(env, { earlier: !keep.newDomain });
+		if (rules.some((rule) => isRuleForAddress(rule, normalized) && goesElsewhere(rule, workers)))
+			throw new RoutedElsewhereError(normalized);
+	}
 	if (existing?.id) {
-		changes?.push({ zoneId, ruleId: existing.id, previous: existing });
+		changes?.push({ zoneId, address: normalized, ruleId: existing.id, previous: existing });
 		return cfRequest<CfEmailRoutingRule>(env, `/zones/${zoneId}/email/routing/rules/${existing.id}`, {
 			method: "PUT",
 			body: JSON.stringify({
@@ -193,16 +253,25 @@ export async function ensureEmailRoutingRuleToWorker(
 		});
 	}
 
-	const created = await createEmailRoutingRuleToWorker(env, zoneId, normalized);
-	if (created.id) changes?.push({ zoneId, ruleId: created.id });
-	return created;
+	try {
+		const created = await createEmailRoutingRuleToWorker(env, zoneId, normalized);
+		changes?.push({ zoneId, address: normalized, ruleId: created.id });
+		return created;
+	} catch (error) {
+		if (!isClearRefusal(error)) changes?.push({ zoneId, address: normalized });
+		throw error;
+	}
 }
 
-/** Undo only the rules created or re-enabled by a failed provisioning attempt. */
+/**
+ * Undo only the rules created or re-enabled by a failed provisioning attempt. A change without a rule id is left
+ * alone: the caller has to find out first what became of it (`undoRoutingChanges` in mailboxes/provision-routing.ts).
+ */
 export async function rollbackEmailRoutingRuleChanges(env: CloudflareEnv, changes: CfEmailRoutingRuleChange[]) {
 	const results = await Promise.allSettled(
-		changes.map(({ zoneId, ruleId, previous }) =>
-			previous
+		changes.map(({ zoneId, ruleId, previous }) => {
+			if (!ruleId) return;
+			return previous
 				? cfRequest(env, `/zones/${zoneId}/email/routing/rules/${ruleId}`, {
 						method: "PUT",
 						body: JSON.stringify({
@@ -213,8 +282,8 @@ export async function rollbackEmailRoutingRuleChanges(env: CloudflareEnv, change
 							priority: previous.priority,
 						}),
 					})
-				: deleteEmailRoutingRule(env, zoneId, ruleId),
-		),
+				: deleteEmailRoutingRule(env, zoneId, ruleId);
+		}),
 	);
 	const failures = results.filter((result) => result.status === "rejected");
 	if (failures.length)

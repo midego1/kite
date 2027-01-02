@@ -4,6 +4,7 @@
 @import "./glass-ui.css";
 @import "./glass-shell.css";
 @import "./glass-list.css";
+@import "./glass-tabs.css";
 @import "./glass-reader.css";
 @import "./glass-compose.css";
 
@@ -1112,6 +1113,15 @@ html:has(#kite-boot-failure) .loader-frozen {
 .email-body p {
 	margin: 0 0 0.5rem;
 }
+/* A picture in the text being written sits in its line, as it does in the mail that is sent. */
+[data-compose-editor] .email-body img {
+	display: inline-block;
+}
+/* A picture with nothing to draw gets no empty box. A file that cannot be drawn is listed and sent all the same;
+   a picture no file of the message answers is not sent. */
+[data-compose-editor] img[data-kite-cid][src=""] {
+	display: none;
+}
 .email-quote-toggle {
 	margin-top: 1.4em;
 }
@@ -1602,6 +1612,15 @@ html[data-composer="page"] {
 html[data-composer="docked-aside"] {
 	--kite-toast-bottom: auto;
 	--kite-toast-top: calc(1rem + env(safe-area-inset-top));
+}
+
+/* Below this width the notices stand at the top of the screen, over an open composer: its Close button, and its own
+   notice with Try again. The notice of a closed message that is not saved waits until that composer is closed. */
+@media (max-width: 1023px) {
+	html:is([data-composer="docked"], [data-composer="docked-aside"], [data-composer="modal"]) [data-kept-notice],
+	[data-kept-notice][data-under-reply] {
+		display: none;
+	}
 }
 
 /* Letter spacing pulls Arabic's joined letters apart. */

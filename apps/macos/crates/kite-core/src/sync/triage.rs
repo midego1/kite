@@ -852,6 +852,7 @@ mod tests {
 				text: Some("the zebra body".into()),
 				attachments: Vec::new(),
 				auth_warning: None,
+				text_stands_in: false,
 			}])
 			.unwrap();
 		let unread_before = store.own_folders().unwrap()[0].unread;
@@ -916,6 +917,7 @@ mod tests {
 			text: Some(format!("body of {id}")),
 			attachments: vec![attachment(blob)],
 			auth_warning: None,
+			text_stands_in: false,
 		};
 		store.apply_bodies(&[body("e4", "blob-a")]).unwrap();
 		let a_key = store.message_state("e4").unwrap().unwrap().key;

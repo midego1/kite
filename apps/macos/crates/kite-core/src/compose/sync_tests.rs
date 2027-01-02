@@ -35,6 +35,8 @@ struct Kite {
 	keeps_message_id: bool,
 	/// The parent messages `Email/get` answers.
 	parents: Vec<Value>,
+	/// `Email/set` create leaves out a file whose upload is gone, as Kite did before it answered `blobNotFound`.
+	leaves_out_lost: bool,
 	/// `Email/set` create answers this SetError instead.
 	refuse: Option<Value>,
 	/// `Email/set` create answers `forbidden` for a draft from this address.
@@ -204,9 +206,19 @@ impl Kite {
 					not_created[key] = json!({ "type": "forbidden", "description": "You cannot send as this address" });
 					continue;
 				}
+				let lost: Vec<Value> = email["attachments"]
+					.as_array()
+					.into_iter()
+					.flatten()
+					.map(|part| part["blobId"].clone())
+					.filter(|id| !self.uploads.iter().any(|(blob, _)| *id == blob.as_str()))
+					.collect();
+				if !lost.is_empty() && !self.leaves_out_lost {
+					not_created[key] = json!({ "type": "blobNotFound", "notFound": lost });
+					continue;
+				}
 				self.next += 1;
 				let id = format!("srv-{}", self.next);
-				// Kite leaves out an upload it does not have.
 				let mut email = email.clone();
 				if let Some(parts) = email.get_mut("attachments").and_then(Value::as_array_mut) {
 					parts.retain(|part| self.uploads.iter().any(|(blob, _)| part["blobId"] == blob.as_str()));
@@ -1018,6 +1030,8 @@ fn answers_are_judged_by_their_own_call() {
 	assert_eq!(judge_save(&[method_error], 0), Saved::Refused("Kite does not let this app save drafts here.".into()));
 	let too_large = answer("Email/set", json!({ "notCreated": { "d": { "type": "tooLarge" } } }), "s");
 	assert_eq!(judge_save(&[too_large], 0), Saved::Refused("The draft is too large.".into()));
+	let lost = json!({ "notCreated": { "d": { "type": "blobNotFound", "notFound": ["up~1"] } } });
+	assert_eq!(judge_save(&[answer("Email/set", lost, "s")], 1), Saved::LostUpload);
 	assert_eq!(judge_save(&[], 0), Saved::Refused("Kite did not answer the save".into()));
 
 	let holds = |count: usize| {
@@ -1664,7 +1678,18 @@ fn a_file_is_uploaded_once_and_named_by_every_save() {
 /// again, so Kite ends with one complete copy.
 #[test]
 fn a_file_kite_lost_is_uploaded_again() {
-	let mut world = World::new("attach-lost", true);
+	lost_file_goes_up_again("attach-lost", false);
+}
+
+/// The same with a Kite from before it refused such a draft, which saves it without the file.
+#[test]
+fn a_file_an_older_kite_left_out_is_uploaded_again() {
+	lost_file_goes_up_again("attach-left-out", true);
+}
+
+fn lost_file_goes_up_again(name: &str, leaves_out_lost: bool) {
+	let mut world = World::new(name, true);
+	world.kite.lock().unwrap().leaves_out_lost = leaves_out_lost;
 	let draft = new_draft(&world);
 	attach(&world, &draft, "plan.pdf", b"%PDF-1");
 	world.type_text(&draft, "First");

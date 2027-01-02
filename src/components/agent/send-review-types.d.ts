@@ -25,6 +25,8 @@ export type AgentReviewResponse = {
 	status: string;
 	snapshot: ReviewSnapshot | null;
 	stale: boolean;
+	/** Why the draft cannot be sent as it is: the file that is lost. */
+	problem?: string | null;
 	unfamiliarRecipients?: string[];
 	error?: string;
 };

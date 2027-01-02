@@ -1,13 +1,15 @@
 import { cfRequest } from "@/lib/cloudflare-api";
+import { CloudflareApiError } from "@/lib/cloudflare-api-error";
 import type { CfEmailRoutingRule } from "@/lib/cloudflare-api.types";
 import { getEmailWorkerName } from "@/lib/cloudflare-api-utils";
 
+/** The zone's catch-all; null when it has none. */
 export async function getEmailRoutingCatchAll(env: CloudflareEnv, zoneId: string): Promise<CfEmailRoutingRule | null> {
 	try {
 		return await cfRequest<CfEmailRoutingRule>(env, `/zones/${zoneId}/email/routing/rules/catch_all`);
-	} catch {
-		// A zone without Email Routing has no catch-all to read; treat it as absent.
-		return null;
+	} catch (error) {
+		if (error instanceof CloudflareApiError && error.status === 404) return null;
+		throw error;
 	}
 }
 

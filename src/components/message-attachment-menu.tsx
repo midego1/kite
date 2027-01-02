@@ -48,6 +48,7 @@ export function MessageAttachmentMenu({
 					<button
 						type="button"
 						aria-label={t("More actions for {filename}", { filename })}
+						data-attachment-menu=""
 						className="absolute end-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
 					>
 						<MoreVertical className="h-4 w-4" />

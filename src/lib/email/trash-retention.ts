@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNotNull, lt } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, users } from "@/db/schema";
+import { databaseState } from "@/lib/backups/restore-job-store";
+import { mayCleanUp } from "@/lib/backups/restore-job-utils";
 import { permanentlyDeleteMessages } from "@/lib/email/permanent-delete";
 import {
 	TRASH_RETENTION_BATCH_SIZE,
@@ -11,7 +13,8 @@ import {
 /**
  * Permanently delete Trash and Spam messages that have been there longer than
  * their owner's retention setting. Runs from the scheduled handler; each run
- * removes at most one batch, so a large backlog drains over several runs.
+ * removes at most one batch, so a large backlog drains over several runs. Not during a restore of the database nor for a
+ * week after (`mayCleanUp`): mail that was in Trash when the backup was made may be in the Inbox of a newer one.
  */
 export async function runTrashRetention(env: CloudflareEnv, now = new Date()): Promise<number> {
 	const db = getDb(env);
@@ -37,6 +40,7 @@ export async function runTrashRetention(env: CloudflareEnv, now = new Date()): P
 			)
 			.limit(budget);
 		if (expired.length === 0) continue;
+		if (!mayCleanUp(await databaseState(env), now.getTime())) return deleted;
 		deleted += await permanentlyDeleteMessages(env, db, owner.id, expired, "retention");
 		budget -= expired.length;
 	}

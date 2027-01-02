@@ -10,6 +10,20 @@ const zone = (name, status = "active") => ({ id: `zone-${name}`, name, status, a
 const many = (count) => Array.from({ length: count }, (_, index) => zone(`d${String(index).padStart(4, "0")}.example`));
 const byName = (body) => Object.fromEntries(body.zones.map((item) => [item.name, item]));
 
+test("the whole list gets 20 seconds: a Cloudflare that is slower ends in an answer, not in a page that waits", async (t) => {
+	const cloudflare = fakeCloudflareZones(t, { zones: many(120) });
+	const { call } = await domainInstall(t, kite);
+	const limit = new AbortController();
+	const asked = t.mock.method(AbortSignal, "timeout", () => limit.signal);
+	// It runs out while the first page is on its way.
+	cloudflare.before = () => void limit.abort(new DOMException("Too slow", "TimeoutError"));
+	const { status, body } = await call(kite.available, "owner");
+	assert.equal(status, 502);
+	assert.equal(body.code, "ZONES_FAILED");
+	assert.deepEqual(asked.mock.calls[0].arguments, [20_000]);
+	assert.equal(cloudflare.calls.length, 1);
+});
+
 test("listZones reads every page and gives id, name and status only", async (t) => {
 	const cloudflare = fakeCloudflareZones(t, { zones: many(120) });
 	const zones = await kite.listZones({ CF_TOKEN: "token" });

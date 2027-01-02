@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { showAddProblemToast } from "./add-problem-toast";
 import { addDomain } from "./api";
 import type { DomainPreflight, ReceivingProvider, SendingProvider } from "./types";
 import { checkDomain } from "./utils";
@@ -13,7 +14,13 @@ export const ADD_DOMAIN_FORM_ID = "add-domain-form";
  * the name filled in and checked; nothing is added until the person confirms there.
  */
 export function useAddDomain(onAdded: () => void) {
-	const [open, setOpen] = useState(false);
+	const [open, setOpenState] = useState(false);
+	/** Whether the dialog is open now: an add under way still sees the state of the moment it was started. */
+	const isOpen = useRef(false);
+	const setOpen = (next: boolean) => {
+		isOpen.current = next;
+		setOpenState(next);
+	};
 	const [hostname, setHostname] = useState("");
 	const [check, setCheck] = useState<DomainPreflight | null>(null);
 	const [checking, setChecking] = useState(false);
@@ -48,6 +55,14 @@ export function useAddDomain(onAdded: () => void) {
 			reset("");
 			setOpen(false);
 			onAdded();
+			if (added.unroutedAddresses?.length)
+				showAddProblemToast(
+					`The domain was added, but Cloudflare did not accept the rule for these addresses, so they get no mail yet: ${added.unroutedAddresses.join(", ")}. To try again, open each of these mailboxes under Mailboxes and choose Save changes.`,
+				);
+		},
+		onError: (error) => {
+			// The dialog was closed while the add ran, so nobody would see it there. It may name MX records to put back.
+			if (!isOpen.current) showAddProblemToast(`${normalized} was not added. ${error.message}`);
 		},
 	});
 

@@ -1,5 +1,6 @@
 import { missingColumnFromError } from "@/lib/auth/user-lookup-utils";
 import { isCloudflareApiErrorCode } from "@/lib/cloudflare-api-error";
+import { CatchAllConflictError } from "@/lib/domains/catch-all-conflict";
 import { MxConflictError } from "@/lib/domains/mx-conflict";
 import type { DomainProvisioningError } from "@/lib/domains/types";
 
@@ -23,6 +24,10 @@ export function getDomainProvisioningError(
 
 	if (error instanceof MxConflictError) {
 		return { code: "MX_RECORDS_CONFLICT", message: error.message, status: 409, records: error.records };
+	}
+
+	if (error instanceof CatchAllConflictError) {
+		return { code: error.code, message: error.message, status: 409, conflict: error.conflict };
 	}
 
 	if (missingColumnFromError(error)) {

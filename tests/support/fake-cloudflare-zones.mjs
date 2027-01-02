@@ -6,15 +6,19 @@ const isForeignMx = (record) => !/\.mx\.cloudflare\.net\.?$/i.test(record.conten
 
 /**
  * Stands in for the Cloudflare API calls that list zones and set a domain up, in place of `fetch` for one test. It
- * keeps MX records, Email Routing, the catch-all and the sending subdomains per zone, and refuses what Cloudflare
+ * keeps MX records, Email Routing (`routing` names the zones that have it on), any kind of catch-all (none answers 404)
+ * and the sending subdomains per zone, and refuses what Cloudflare
  * refuses: routing (2008) and sending (2036) while another mail service's MX records are there. `before(call)` runs
  * ahead of each call: what it returns is the answer, and it can change the state as somebody else would.
  */
-export function fakeCloudflareZones(t, { zones = [], mx = [] } = {}) {
+export function fakeCloudflareZones(t, { zones = [], mx = [], routing: routed = [], catchAll = {}, rules = [] } = {}) {
 	const state = {
 		zones,
 		mx: mx.map((record, index) => ({ id: `mx-${index + 1}`, type: "MX", ttl: 1, ...record })),
-		routing: new Set(),
+		routing: new Set(routed),
+		/** The catch-all per zone id, and the other rules, which every zone here shares. */
+		catchAll: { ...catchAll },
+		rules: [...rules],
 		sending: [],
 		calls: [],
 		before: () => undefined,
@@ -34,12 +38,21 @@ export function fakeCloudflareZones(t, { zones = [], mx = [] } = {}) {
 	}
 
 	function routing(method, zone, rest, body) {
-		if (rest === "/rules/catch_all") return ok({ enabled: false, ...body });
-		if (rest.startsWith("/rules")) return ok([]);
+		if (rest === "/rules/catch_all") {
+			if (method === "PUT") state.catchAll[zone.id] = body;
+			const rule = state.catchAll[zone.id];
+			return rule ? ok(rule) : refuse(404, 2020, "Rule not found");
+		}
+		if (rest.startsWith("/rules")) {
+			if (method === "POST") state.rules.push({ id: `rule-${nextId++}`, ...body });
+			return ok(method === "POST" ? state.rules.at(-1) : state.rules);
+		}
 		if (rest === "") return ok({ enabled: state.routing.has(zone.id) });
 		if (method === "GET") return ok({ record: [], errors: [] });
 		if (method === "DELETE") {
 			state.routing.delete(zone.id);
+			// As Cloudflare does: the records it added to the root domain go, those of a subdomain are left.
+			state.mx = state.mx.filter((record) => record.name !== zone.name || isForeignMx(record));
 			return ok({});
 		}
 		const name = body?.name ?? zone.name;
@@ -106,6 +119,14 @@ export function fakeCloudflareZones(t, { zones = [], mx = [] } = {}) {
 /** The calls that change something at Cloudflare. */
 export const changes = (state) =>
 	state.calls.filter((call) => call.method !== "GET").map((call) => `${call.method} ${call.path}`);
+
+/** A catch-all or, with an address, a rule for that address. */
+export const routingRule = (actions, { address, enabled = true, name = "Set by hand" } = {}) => ({
+	name,
+	enabled,
+	actions,
+	matchers: [address ? { type: "literal", field: "to", value: address } : { type: "all" }],
+});
 
 /** The MX records on a name, as a person reads them. */
 export const mxOf = (state, name) =>

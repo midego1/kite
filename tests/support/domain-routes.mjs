@@ -20,6 +20,10 @@ export async function loadDomainRoutes() {
 				export { GET as available } from "./src/app/api/domains/available/route.ts";
 				export { POST as add } from "./src/app/api/domains/route.ts";
 				export { listZones, ZONE_LIST_LIMIT } from "./src/lib/cloudflare-api.ts";
+				export { POST as setupMx } from "./src/app/api/setup/domain/mx/route.ts";
+				export { ensureMailboxDomainRouting } from "./src/lib/mailboxes/domain-addresses.ts";
+				export { getDb } from "./src/db/index.ts";
+				export * from "./src/lib/domains/catch-all-utils.ts";
 				export { addDomainAsRequested } from "./src/lib/domains/service.ts";
 				export { getDomainProvisioningError } from "./src/lib/domains/errors.ts";
 				export { mayReplaceMx } from "./src/lib/domains/mx-conflict.ts";

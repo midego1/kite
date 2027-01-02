@@ -201,6 +201,7 @@
 		"src/lib/db/pending-columns-utils.ts",
 		"src/lib/domains/skip-dns-utils.ts",
 		"src/lib/domains/available-utils.ts",
+		"src/lib/domains/catch-all-utils.ts",
 		"src/lib/domains/owner-utils.ts",
 		"src/lib/domains/ownership-utils.ts",
 		"src/lib/build-version-utils.ts",

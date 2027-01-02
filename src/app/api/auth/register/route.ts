@@ -10,7 +10,7 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
 import { newId } from "@/lib/ids";
 import { firstRunRegisterSchema, PLUS_TAG_MESSAGE, refusedPlusTag } from "@/lib/validators";
 import { addDomainForUser, addSkippedDomainForUser } from "@/lib/domains/service";
-import { rollbackDomainProvisioning, withLostMx } from "@/lib/domains/rollback";
+import { rollbackDomainProvisioning, withLostRouting } from "@/lib/domains/rollback";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 import { ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
 import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
@@ -98,7 +98,8 @@ export async function POST(request: Request) {
 			: await addDomainForUser(env, userId, domainName, {
 					enableRouting: true,
 					enableSending: firstRunParsed.data.enableSending ?? true,
-					replaceMxRecords: firstRunParsed.data.replaceMxRecords,
+					replaceMxRecords: firstRunParsed.data.confirmedMxRecords,
+					replaceCatchAll: firstRunParsed.data.confirmedCatchAll,
 				});
 		const domain = added.domain;
 		changes = added.changes;
@@ -120,15 +121,18 @@ export async function POST(request: Request) {
 			useAllDomains: true,
 		});
 	} catch (err) {
-		const lostMx = changes ? await rollbackDomainProvisioning(env, changes) : [];
+		const lost = changes ? await rollbackDomainProvisioning(env, changes) : null;
 		try {
 			// The domain row cascades with the user.
 			await db.delete(users).where(eq(users.id, userId));
 		} catch (cleanupError) {
 			console.warn("Failed to remove the partial user after registration failure", cleanupError);
 		}
-		const failure = getDomainProvisioningError(withLostMx(err, lostMx), "Domain setup failed", 502);
-		return NextResponse.json({ error: failure.message, code: failure.code }, { status: failure.status });
+		const failure = getDomainProvisioningError(lost ? withLostRouting(err, lost) : err, "Domain setup failed", 502);
+		return NextResponse.json(
+			{ error: failure.message, code: failure.code, records: failure.records, ...failure.conflict },
+			{ status: failure.status },
+		);
 	}
 
 	await emitLifecycleEvent({ type: "user.created", userId });

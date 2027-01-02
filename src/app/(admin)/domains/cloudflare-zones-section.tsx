@@ -164,7 +164,7 @@ export function CloudflareZonesSection({ onAdd, adding }: { onAdd: AddZone; addi
 			{zones && zones.length > 0 && <ZoneList zones={zones} onAdd={onAdd} adding={adding} />}
 			{list?.truncated && (
 				<p className="text-sm text-neutral-500">
-					Only the first {list.zones.length} domains are shown. Add another one by typing its name in New domain.
+					Not every domain could be listed. Add a missing one by typing its name in New domain.
 				</p>
 			)}
 		</PageSection>

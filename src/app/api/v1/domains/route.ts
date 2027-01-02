@@ -55,7 +55,7 @@ export async function POST(request: Request) {
 	} catch (err) {
 		const failure = getDomainProvisioningError(err, "Failed to add domain");
 		return NextResponse.json(
-			{ error: failure.message, code: failure.code, records: failure.records },
+			{ error: failure.message, code: failure.code, records: failure.records, ...failure.conflict },
 			{ status: failure.status },
 		);
 	}

@@ -12,7 +12,7 @@ const kite = await loadDomainRoutes();
 const NAME = "shop.example";
 const OLD_MX = [
 	{ name: NAME, content: "ASPMX.L.mail.example.net", priority: 1 },
-	{ name: NAME, content: "alt1.aspmx.l.mail.example.net", priority: 5, comment: "backup" },
+	{ name: NAME, content: "alt1.aspmx.l.mail.example.net", priority: 5, comment: "backup", ttl: 300 },
 ];
 const SHOWN = OLD_MX.map(({ content, priority }) => ({ content, priority }));
 const OLD_LINES = ["1 ASPMX.L.mail.example.net", "5 alt1.aspmx.l.mail.example.net"];
@@ -97,7 +97,9 @@ test("a setup that fails after the records were deleted puts them back", async (
 		request.path.endsWith("/email/sending/subdomains") ? refuse(500, 1, "Broken") : undefined;
 	const { status } = await call(kite.add, "owner", { ...ADD, confirmedMxRecords: SHOWN });
 	assert.equal(status, 400);
-	for (const line of OLD_LINES) assert.ok(mxOf(cloudflare, NAME).includes(line), line);
+	assert.deepEqual(mxOf(cloudflare, NAME), OLD_LINES);
+	const backup = cloudflare.mx.find((record) => record.priority === 5);
+	assert.deepEqual([backup.ttl, backup.comment], [300, "backup"]);
 	assert.equal(cloudflare.routing.size, 0);
 	assert.deepEqual(hostnames(), []);
 });
@@ -108,9 +110,14 @@ test("records that cannot be put back are named, and the others still are put ba
 		if (request.path.endsWith("/email/sending/subdomains")) return refuse(500, 1, "Broken");
 		if (request.method === "POST" && request.body?.priority === 1) return refuse(500, 1, "Broken");
 	};
+	const logged = t.mock.method(console, "error", () => {});
 	const { body } = await call(kite.add, "owner", { ...ADD, confirmedMxRecords: SHOWN });
 	assert.match(body.error, /could not be put back.*: 1 ASPMX\.L\.mail\.example\.net$/);
-	assert.ok(mxOf(cloudflare, NAME).includes(OLD_LINES[1]));
+	assert.deepEqual(mxOf(cloudflare, NAME), [OLD_LINES[1]]);
+	// The answer may never be read, so the log keeps the record too, and nothing about the person.
+	const lines = logged.mock.calls.map((entry) => entry.arguments.join(" ")).join("\n");
+	assert.match(lines, /are gone: 1 ASPMX\.L\.mail\.example\.net/);
+	assert.doesNotMatch(lines, /owner/);
 });
 
 test("records that cannot be read stop the add before anything is changed", async (t) => {
@@ -169,4 +176,90 @@ test("the API's documented replaceMxRecords still replaces, and a list sent besi
 
 	await kite.addDomainAsRequested(env, "owner", { ...ADD, replaceMxRecords: true });
 	assert.deepEqual(mxOf(cloudflare, NAME), ["10 route1.mx.cloudflare.net"]);
+});
+
+test("with Email Routing already on, a failed setup removes only the MX records it added", async (t) => {
+	for (const hostname of [NAME, `mail.${NAME}`]) {
+		const own = { name: hostname, content: "route3.mx.cloudflare.net", priority: 30 };
+		const { cloudflare, call } = await setup(t, {
+			mx: [...OLD_MX.map((record) => ({ ...record, name: hostname })), own],
+			routing: ["zone-1"],
+		});
+		cloudflare.before = (request) =>
+			request.path.endsWith("/email/sending/subdomains") ? refuse(500, 1, "Broken") : undefined;
+		const { status } = await call(kite.add, "owner", { ...ADD, hostname, confirmedMxRecords: SHOWN });
+		assert.equal(status, 400);
+		assert.deepEqual(mxOf(cloudflare, hostname), [...OLD_LINES, "30 route3.mx.cloudflare.net"].sort());
+		assert.equal(cloudflare.routing.size, 1, "what was on stays on");
+	}
+});
+
+test("MX records of a subdomain that switching Email Routing off leaves are removed too, or named", async (t) => {
+	const hostname = `mail.${NAME}`;
+	for (const refused of [false, true]) {
+		const { cloudflare, call } = await setup(t, { mx: OLD_MX.map((record) => ({ ...record, name: hostname })) });
+		t.mock.method(console, "error", () => {});
+		cloudflare.before = (request, state) => {
+			if (request.path.endsWith("/email/sending/subdomains")) return refuse(500, 1, "Broken");
+			const record = state.mx.find((item) => request.path.endsWith(`/dns_records/${item.id}`));
+			if (refused && record?.content.endsWith("cloudflare.net")) return refuse(400, 1046, "Locked");
+		};
+		const { body } = await call(kite.add, "owner", { ...ADD, hostname, confirmedMxRecords: SHOWN });
+		assert.deepEqual(
+			mxOf(cloudflare, hostname),
+			[...OLD_LINES, ...(refused ? ["10 route1.mx.cloudflare.net"] : [])].sort(),
+		);
+		if (refused) assert.match(body.error, /could not be removed.*: 10 route1\.mx\.cloudflare\.net/);
+		else assert.doesNotMatch(body.error, /could not/);
+	}
+});
+
+test("a delete or an enable whose answer is lost is undone as well", async (t) => {
+	for (const lost of ["DELETE /dns_records/mx-1", "POST /email/routing/dns"]) {
+		const { cloudflare, call } = await setup(t);
+		cloudflare.before = (request, state) => {
+			if (!`${request.method} ${request.path.replace("/zones/zone-1", "")}`.startsWith(lost)) return;
+			if (request.method === "DELETE") state.mx = state.mx.filter((record) => record.id !== "mx-1");
+			else {
+				state.routing.add("zone-1");
+				state.mx.push({ id: "mx-cf", type: "MX", name: NAME, content: "route1.mx.cloudflare.net", priority: 10 });
+			}
+			throw new TypeError("fetch failed");
+		};
+		const { status, body } = await call(kite.add, "owner", { ...ADD, confirmedMxRecords: SHOWN });
+		assert.equal(status, 400);
+		assert.doesNotMatch(body.error, /could not be put back/);
+		assert.deepEqual(mxOf(cloudflare, NAME), OLD_LINES, lost);
+		assert.equal(cloudflare.routing.size, 0);
+	}
+});
+
+test("without Email Routing the confirmed records stay: nothing would receive the mail", async (t) => {
+	const { cloudflare, call } = await setup(t);
+	const body = { ...ADD, enableRouting: false, confirmedMxRecords: SHOWN };
+	assert.equal((await call(kite.add, "owner", body)).status, 409, "Cloudflare sending refuses beside them");
+	assert.equal((await call(kite.add, "owner", { ...body, sendingProvider: "none" })).status, 200);
+	assert.deepEqual(mxOf(cloudflare, NAME), OLD_LINES);
+});
+
+test("the first setup shows the records it will ask about", async (t) => {
+	const { env } = await setup(t);
+	env.DB.db.exec("DELETE FROM users");
+	const response = await kite.setupMx(
+		new Request("https://kite.test/api/setup/domain/mx", { method: "POST", body: JSON.stringify({ hostname: NAME }) }),
+	);
+	assert.deepEqual(await response.json(), { records: SHOWN });
+});
+
+test("when the MX records cannot be looked at afterwards, the answer says so and the old ones are still put back", async (t) => {
+	const { cloudflare, call } = await setup(t);
+	let broken = false;
+	cloudflare.before = (request) => {
+		if (request.path.endsWith("/email/sending/subdomains")) broken = true;
+		if (request.path.endsWith("/email/sending/subdomains")) return refuse(500, 1, "Broken");
+		if (broken && request.method === "GET" && request.path.endsWith("/dns_records")) return refuse(500, 1, "Broken");
+	};
+	const { body } = await call(kite.add, "owner", { ...ADD, confirmedMxRecords: SHOWN });
+	assert.match(body.error, /MX records of shop\.example could not be checked afterwards/);
+	assert.deepEqual(mxOf(cloudflare, NAME), OLD_LINES);
 });

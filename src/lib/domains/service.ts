@@ -1,8 +1,8 @@
 import { eq, and, ne } from "drizzle-orm";
 import { getDb } from "@/db";
-import { domains, mailboxes } from "@/db/schema";
+import { domains } from "@/db/schema";
 import { selectRow, selectRows, insertRow } from "@/lib/db/pending-columns";
-import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { routeAllDomainsMailboxes, rulesOnlyDomain } from "@/lib/domains/all-domains-routing";
 import { newId } from "@/lib/ids";
 import {
 	disableEmailRouting,
@@ -16,8 +16,9 @@ import {
 import { deleteEmailRoutingRulesForDomain } from "@/lib/domains/cloudflare-cleanup";
 import { isManualZone, provisionDomainOnCloudflare } from "@/lib/domains/provision";
 import { getManualDomainDns } from "@/lib/domains/manual-dns";
-import { rollbackDomainProvisioning, withLostMx } from "@/lib/domains/rollback";
+import { rollbackDomainProvisioning, withLostRouting } from "@/lib/domains/rollback";
 import { withoutMxReplacement } from "@/lib/domains/errors";
+import type { CatchAllReplacement } from "@/lib/domains/catch-all-types";
 import type { MxReplacement } from "@/lib/domains/mx-conflict-types";
 import type { DomainProvisioningChanges } from "@/lib/domains/types";
 import { findSendingSubdomain } from "@/lib/domains/sending-status";
@@ -50,28 +51,9 @@ type AddedDomain = {
 	domain: typeof domains.$inferSelect;
 	dns: DomainDnsView;
 	changes: DomainProvisioningChanges;
+	/** Addresses of all-domains mailboxes that get no mail on a new subdomain, because Cloudflare took no rule for them. */
+	unroutedAddresses: string[];
 };
-
-/** Points the owner's all-domains mailboxes at a domain that was just added. */
-async function routeAliasMailboxes(env: CloudflareEnv, userId: string): Promise<void> {
-	const db = getDb(env);
-	const aliasMailboxes = await db
-		.select({
-			id: mailboxes.id,
-			domainId: mailboxes.domainId,
-			localPart: mailboxes.localPart,
-			useAllDomains: mailboxes.useAllDomains,
-		})
-		.from(mailboxes)
-		.innerJoin(domains, eq(mailboxes.domainId, domains.id))
-		.where(and(eq(domains.userId, userId), eq(mailboxes.useAllDomains, true)));
-	const routingResults = await Promise.allSettled(
-		aliasMailboxes.map((mailbox) => ensureMailboxDomainRouting(env, db, mailbox)),
-	);
-	for (const result of routingResults) {
-		if (result.status === "rejected") console.warn("ensureMailboxDomainRouting", result.reason);
-	}
-}
 
 /**
  * Records a domain without looking it up on Cloudflare or changing any DNS: the manual
@@ -99,15 +81,18 @@ export async function addSkippedDomainForUser(
 
 	const values = skippedDomainValues(newId("dom"), userId, normalized);
 	await insertRow(db, domains, values);
-	await routeAliasMailboxes(env, userId);
+	await routeAllDomainsMailboxes(env, userId);
 	const domain = (await selectRow(db, domains, eq(domains.id, values.id)))!;
 	return {
 		domain,
 		dns: await getDomainDns(env, domain),
+		unroutedAddresses: [],
 		changes: {
 			zoneId: values.zoneId,
 			enabledEmailRouting: false,
 			createdSendingSubdomainTag: null,
+			routingMx: null,
+			replacedCatchAll: false,
 			previousCatchAll: null,
 			createdAddressRules: [],
 			deletedMxRecords: [],
@@ -124,6 +109,8 @@ export async function addDomainForUser(
 		enableSending?: boolean;
 		/** Consent to delete another mail service's MX records; a list counts only for exactly those. */
 		replaceMxRecords?: MxReplacement;
+		/** Consent to replace a catch-all that is in use; its actions count only while they are still the same. */
+		replaceCatchAll?: CatchAllReplacement;
 		receivingProvider?: "none" | "cloudflare" | "resend" | "ses";
 		sendingProvider?: "none" | "cloudflare" | "resend" | "ses";
 	},
@@ -155,17 +142,19 @@ export async function addDomainForUser(
 	const receivingProvider = options?.receivingProvider ?? "cloudflare";
 	// Cloudflare's sending subdomain is only provisioned when Cloudflare is the sender.
 	const requestedSending = options?.sendingProvider ?? (options?.enableSending === false ? "none" : "cloudflare");
+	const receivesHere = receivingProvider === "cloudflare" && (options?.enableRouting ?? true);
 	const provisioned = await provisionDomainOnCloudflare(env, hostname, {
 		...options,
 		enableSending: requestedSending === "cloudflare",
-		enableRouting: receivingProvider === "cloudflare" ? (options?.enableRouting ?? true) : false,
-		replaceMxRecords: receivingProvider === "cloudflare" ? options?.replaceMxRecords : false,
+		enableRouting: receivesHere,
+		replaceMxRecords: receivesHere ? options?.replaceMxRecords : false,
 	}).catch((error: unknown) => {
 		// Nothing would receive the domain's mail once its records were gone, so replacing them is not offered here.
-		throw receivingProvider === "cloudflare" ? error : withoutMxReplacement(error);
+		throw receivesHere ? error : withoutMxReplacement(error);
 	});
 	let insertedDomainId: string | null = null;
 	let domain: typeof domains.$inferSelect;
+	let unroutedAddresses: string[];
 
 	try {
 		const existing = await selectRow(db, domains, eq(domains.hostname, provisioned.hostname));
@@ -204,7 +193,7 @@ export async function addDomainForUser(
 			insertedDomainId = domainId;
 		}
 
-		await routeAliasMailboxes(env, userId);
+		unroutedAddresses = await routeAllDomainsMailboxes(env, userId, rulesOnlyDomain(env, provisioned, receivesHere));
 
 		const row = await selectRow(db, domains, eq(domains.id, domainId));
 		domain = row!;
@@ -212,7 +201,7 @@ export async function addDomainForUser(
 		// The zone was already provisioned above. Anything that fails after that —
 		// a hostname owned by another user, an unmigrated D1 schema — would otherwise
 		// strand Email Routing and the sending subdomain with nothing referencing them.
-		const lostMx = await rollbackDomainProvisioning(env, provisioned.changes);
+		const lost = await rollbackDomainProvisioning(env, provisioned.changes);
 		if (insertedDomainId) {
 			try {
 				await db.delete(domains).where(eq(domains.id, insertedDomainId));
@@ -220,7 +209,7 @@ export async function addDomainForUser(
 				console.warn("addDomainForUser: failed to remove partial domain row", cleanupError);
 			}
 		}
-		throw withLostMx(err, lostMx);
+		throw withLostRouting(err, lost);
 	}
 
 	// Read the DNS view outside the rollback scope: the domain is fully set up by
@@ -237,10 +226,13 @@ export async function addDomainForUser(
 			sendingEnabled: provisioned.sendingEnabled,
 		};
 	}
-	return { domain, dns, changes: provisioned.changes };
+	return { domain, dns, changes: provisioned.changes, unroutedAddresses };
 }
 
-/** Adds a domain the way the add-domain form or API asked: with DNS skipped, or fully provisioned. */
+/**
+ * Adds a domain the way the add-domain form or API asked: with DNS skipped, or fully provisioned. What is there is
+ * replaced only as the confirmed lists say, or whatever it is with `replaceMxRecords`, which the app's own route drops.
+ */
 export function addDomainAsRequested(
 	env: CloudflareEnv,
 	userId: string,
@@ -251,6 +243,7 @@ export function addDomainAsRequested(
 		enableRouting: input.enableRouting,
 		enableSending: input.enableSending,
 		replaceMxRecords: input.confirmedMxRecords ?? input.replaceMxRecords,
+		replaceCatchAll: input.confirmedCatchAll ?? input.replaceMxRecords,
 		receivingProvider: input.receivingProvider,
 		sendingProvider: input.sendingProvider,
 	});

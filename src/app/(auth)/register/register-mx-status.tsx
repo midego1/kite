@@ -1,16 +1,12 @@
-import { AlertTriangle, CheckCircle2, LoaderCircle } from "lucide-react";
+import { CheckCircle2, LoaderCircle } from "lucide-react";
+import { CatchAllNotice, MxRecordsNotice } from "@/components/domain-conflict-notices";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import type { RegisterMxStatusProps } from "./types";
+import type { DomainQuestions } from "./use-domain-questions";
 
-/** The existing-MX check of the account step, and the confirmation to replace another provider's records. */
-export function RegisterMxStatus({
-	checking,
-	recordsExist,
-	replaceRecords,
-	onReplaceRecordsChange,
-	onRetry,
-}: RegisterMxStatusProps) {
+/** The account step's check of the domain's MX records, and the questions about what setting it up would replace. */
+export function RegisterMxStatus({ questions, disabled }: { questions: DomainQuestions; disabled: boolean }) {
+	const { checking, mxRecords, catchAll, changed } = questions;
 	if (checking) {
 		return (
 			<div className="flex items-center gap-3 rounded-lg bg-neutral-50 px-4 py-3 text-sm text-neutral-600">
@@ -19,38 +15,41 @@ export function RegisterMxStatus({
 			</div>
 		);
 	}
-	if (recordsExist === false) {
+	if (mxRecords === null) {
 		return (
-			<div className="flex items-center gap-3 rounded-lg border border-[#22c55e]/25 bg-[#22c55e]/10 text-[#166534] dark:text-[#86c99d] px-4 py-3 text-sm">
-				<CheckCircle2 className="h-4 w-4" />
-				No existing MX records found
-			</div>
-		);
-	}
-	if (recordsExist === null) {
-		return (
-			<Button type="button" variant="outline" className="h-10 w-full [@media(pointer:coarse)]:h-11" onClick={onRetry}>
+			<Button
+				type="button"
+				variant="outline"
+				className="h-10 w-full [@media(pointer:coarse)]:h-11"
+				onClick={questions.retry}
+			>
 				Check MX records again
 			</Button>
 		);
 	}
-	return (
-		<label className="auth-caution flex cursor-pointer items-start gap-3 rounded-lg border border-[#f59e0b]/25 bg-[#f59e0b]/10 text-[#8a4b0a] dark:text-[#d4a35a] px-4 py-4">
-			<Checkbox
-				checked={replaceRecords}
-				onChange={(event) => onReplaceRecordsChange(event.target.checked)}
-				className="mt-1"
-			/>
-			<span>
-				<span className="flex items-center gap-2 text-sm font-medium">
-					<AlertTriangle className="h-4 w-4" />
-					Replace existing MX records
-				</span>
-				<span className="mt-1 block text-xs leading-5">
-					This deletes the current mail provider&apos;s MX records and replaces them with Cloudflare Email Routing. The
-					previous provider will stop receiving mail.
-				</span>
-			</span>
+	const agree = (label: string, checked: boolean, onChange: (checked: boolean) => void) => (
+		<label className="flex cursor-pointer items-center gap-3 text-sm font-medium">
+			<Checkbox checked={checked} onChange={(event) => onChange(event.target.checked)} disabled={disabled} />
+			{label}
 		</label>
+	);
+	return (
+		<>
+			{mxRecords.length === 0 ? (
+				<div className="flex items-center gap-3 rounded-lg border border-[#22c55e]/25 bg-[#22c55e]/10 text-[#166534] dark:text-[#86c99d] px-4 py-3 text-sm">
+					<CheckCircle2 className="h-4 w-4" />
+					No existing MX records found
+				</div>
+			) : (
+				<MxRecordsNotice records={mxRecords} changed={changed && !catchAll}>
+					{agree("Replace existing MX records", questions.replaceMx, questions.setReplaceMx)}
+				</MxRecordsNotice>
+			)}
+			{catchAll && (
+				<CatchAllNotice conflict={catchAll} changed={changed}>
+					{agree("Replace the existing catch-all", questions.replaceCatchAll, questions.setReplaceCatchAll)}
+				</CatchAllNotice>
+			)}
+		</>
 	);
 }

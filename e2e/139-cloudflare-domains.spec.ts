@@ -1,12 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+	catchAllConflict,
 	cloudflareZone as zone,
 	fakeCloudflareDomains,
 	type FakeCloudflareDomains,
 	zoneList,
 } from "./support/cloudflare-domains";
-import { DOMAIN } from "./support/constants";
+import { BASE_URL, DOMAIN } from "./support/constants";
 import { waitForStartupScreen } from "./support/helpers";
+import { withoutAdmins } from "./support/setup";
 
 // Admin → Domains, "In Cloudflare, not added yet". Cloudflare is faked in the browser, so no domain is added and no DNS
 // is touched; tests/domain-cloudflare-zones.test.mjs and domain-mx-confirmation.test.mjs hold the server's side.
@@ -129,7 +131,9 @@ test("other MX records are shown and replaced only after a yes, and asked about 
 	// No leaves everything as it is, and the dialog stays usable from the keyboard.
 	await question.getByRole("button", { name: "Cancel" }).click();
 	await expect(question).toBeHidden();
-	await expect(dialog.getByRole("status")).toHaveText(/The domain was not added\. Its MX records were left/);
+	await expect(dialog.getByRole("status")).toHaveText(
+		"The domain was not added, and nothing was changed in Cloudflare.",
+	);
 	await expect(page.locator("#add-domain-form")).toBeFocused();
 	expect(cloudflare.adds).toHaveLength(1);
 
@@ -144,6 +148,148 @@ test("other MX records are shown and replaced only after a yes, and asked about 
 	await question.getByRole("button", { name: "Replace records" }).click();
 	await expect(dialog).toBeHidden();
 	expect(cloudflare.adds.map((body) => body.confirmedMxRecords)).toEqual([undefined, undefined, first, second]);
+});
+
+test("a catch-all in use is shown and replaced only after a yes to exactly what it does", async ({ page }) => {
+	const cloudflare = await openDomains(page);
+	const forward = [{ type: "forward", value: ["<i>orders@example.net</i>"] }];
+	const worker = [{ type: "worker", value: ["ticket-worker"] }];
+	let current = forward;
+	cloudflare.onAdd = (body, route) =>
+		JSON.stringify(body.confirmedCatchAll) === JSON.stringify(current)
+			? route.fulfill({ json: { id: "dom-demo" } })
+			: route.fulfill({ status: 409, json: catchAllConflict(current) });
+	await page.getByRole("button", { name: "Add bakery.example" }).click();
+	const dialog = addDialog(page);
+	const question = page.getByRole("alertdialog");
+	await dialog.getByRole("button", { name: "Add domain" }).click();
+	await expect(question).toContainText("Replace the existing catch-all?");
+	await expect(question).toContainText("Forward to <i>orders@example.net</i>");
+	await expect(question).toContainText("info@bakery.example: Forward to team@example.net");
+	await page.keyboard.press("Escape");
+	await expect(question).toBeHidden();
+	await expect(dialog.getByRole("status")).toHaveText(
+		"The domain was not added, and nothing was changed in Cloudflare.",
+	);
+	expect(cloudflare.adds).toHaveLength(1);
+
+	await dialog.getByRole("button", { name: "Add domain" }).click();
+	await expect(question).toContainText("Replace the existing catch-all?");
+	current = worker;
+	await question.getByRole("button", { name: "Replace catch-all" }).click();
+	await expect(question).toContainText("The catch-all has changed. Replace this one?");
+	await expect(question).toContainText("Send to the Worker ticket-worker");
+	await question.getByRole("button", { name: "Replace catch-all" }).click();
+	await expect(dialog).toBeHidden();
+	expect(cloudflare.adds.map((body) => body.confirmedCatchAll)).toEqual([undefined, undefined, forward, worker]);
+});
+
+test("an add that fails after its dialog was closed says so on the page until it is dismissed", async ({ page }) => {
+	const cloudflare = await openDomains(page);
+	let answer = () => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	cloudflare.onAdd = async (_body, route) => {
+		await held;
+		await route.fulfill({ status: 400, json: { error: "These MX records were deleted: 1 mx.example.net" } });
+	};
+	await page.getByRole("button", { name: "Add bakery.example" }).click();
+	await addDialog(page).getByRole("button", { name: "Add domain" }).click();
+	await expect.poll(() => cloudflare.adds.length).toBe(1);
+	await page.keyboard.press("Escape");
+	await expect(addDialog(page)).toBeHidden();
+	answer();
+	const notice = page.getByRole("alert").filter({ hasText: "bakery.example was not added." });
+	await expect(notice).toContainText("1 mx.example.net");
+	// Starting on another domain does not take it away.
+	await page.getByRole("button", { name: "Add studio.example" }).click();
+	await expect(addDialog(page)).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(notice).toBeVisible();
+	await notice.getByRole("button", { name: "Dismiss" }).click();
+	await expect(notice).toHaveCount(0);
+});
+
+test("addresses that get no mail on a new subdomain are named after the add", async ({ page }) => {
+	const cloudflare = await openDomains(page);
+	cloudflare.onAdd = (_body, route) =>
+		route.fulfill({ json: { id: "dom-demo", unroutedAddresses: ["hello@kite.bakery.example"] } });
+	await page.getByRole("button", { name: "Add bakery.example" }).click();
+	await addDialog(page).getByRole("button", { name: "Add domain" }).click();
+	await expect(addDialog(page)).toBeHidden();
+	const notice = page.getByRole("alert").filter({ hasText: "hello@kite.bakery.example" });
+	await expect(notice).toContainText("they get no mail yet");
+	await notice.getByRole("button", { name: "Dismiss" }).click();
+	await expect(notice).toHaveCount(0);
+});
+
+test("the first setup shows the MX records and the catch-all, and sends exactly what was ticked", async ({
+	browser,
+}) => {
+	const context = await browser.newContext({ baseURL: BASE_URL, storageState: { cookies: [], origins: [] } });
+	const page = await context.newPage();
+	const hostname = "bakery.example";
+	const first = [{ content: "mx1.example.net", priority: 1 }];
+	const second = [{ content: "mx2.example.net", priority: 2 }];
+	const forward = [{ type: "forward", value: ["orders@example.net"] }];
+	const sent: Record<string, unknown>[] = [];
+	const answers = [
+		{ status: 409, json: { error: "MX", code: "MX_RECORDS_CONFLICT", records: second } },
+		{ status: 409, json: catchAllConflict(forward) },
+		{ status: 400, json: { error: "Stopped by the e2e test" } },
+	];
+	await page.route("**/api/setup/prepare", (route) => route.fulfill({ json: { checks: [], migrated: false } }));
+	await page.route("**/api/setup/status", (route) =>
+		route.fulfill({
+			json: {
+				hasAdminAccount: false,
+				hasPrimaryDomain: true,
+				primaryDomain: { hostname, sendingRequested: true },
+				telemetry: { forcedOff: true, endpoint: null },
+			},
+		}),
+	);
+	await page.route("**/api/setup/domain/mx", (route) => route.fulfill({ json: { records: first } }));
+	// The registration never reaches the server: this database already has its owner.
+	await page.route("**/api/auth/register", async (route) => {
+		sent.push(route.request().postDataJSON());
+		await route.fulfill(answers[sent.length - 1]);
+	});
+	try {
+		await withoutAdmins(() => page.goto("/setup"));
+		await page.getByRole("button", { name: "Continue" }).click();
+		const records = page.getByRole("list", { name: "Existing MX records" });
+		await expect(records.getByRole("listitem")).toHaveText(["1 mx1.example.net"]);
+		const create = page.getByRole("button", { name: "Create account" });
+		await expect(create).toBeDisabled();
+		await page.getByLabel("Username").fill("owner");
+		await page.getByLabel("Password").fill("owner-password-123");
+		await page.getByLabel("Recovery email").fill("owner@example.net");
+		const replaceMx = page.getByRole("checkbox", { name: "Replace existing MX records" });
+		await replaceMx.click();
+		await create.click();
+
+		await expect(page.getByText("The MX records have changed.")).toBeVisible();
+		await expect(records.getByRole("listitem")).toHaveText(["2 mx2.example.net"]);
+		await expect(replaceMx).not.toBeChecked();
+		await replaceMx.click();
+		await create.click();
+
+		await expect(page.getByText("Forward to orders@example.net")).toBeVisible();
+		await expect(page.getByRole("list", { name: "Addresses with a rule of their own" })).toContainText(
+			"info@bakery.example: Forward to team@example.net",
+		);
+		await expect(create).toBeDisabled();
+		await page.getByRole("checkbox", { name: "Replace the existing catch-all" }).click();
+		await create.click();
+		await expect(page.getByText("Stopped by the e2e test")).toBeVisible();
+		expect(sent.map((body) => [body.confirmedMxRecords, body.confirmedCatchAll])).toEqual([
+			[first, undefined],
+			[second, undefined],
+			[second, forward],
+		]);
+	} finally {
+		await context.close();
+	}
 });
 
 test("a slow, refused or failing Cloudflare leaves the connected domains alone", async ({ page }) => {
@@ -187,7 +333,7 @@ test("more than eight domains can be searched", async ({ page }) => {
 	await expect(rows(page)).toHaveCount(50);
 	await section(page).getByRole("button", { name: "Show 10 more" }).click();
 	await expect(rows(page)).toHaveCount(60);
-	await expect(section(page)).toContainText("Only the first 60 domains are shown.");
+	await expect(section(page)).toContainText("Not every domain could be listed.");
 
 	const search = page.getByRole("searchbox", { name: "Search domains in Cloudflare" });
 	await search.fill("SHOP42");

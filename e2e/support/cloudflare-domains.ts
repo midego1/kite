@@ -1,4 +1,5 @@
 import type { Page, Route } from "@playwright/test";
+import type { RoutingActionView } from "../../src/lib/domains/catch-all-types";
 import type { AvailableZonesResponse, CloudflareZoneView } from "../../src/lib/domains/available-types";
 
 /**
@@ -28,6 +29,16 @@ export const zoneList = (...zones: CloudflareZoneView[]): Extract<AvailableZones
 	available: true,
 	zones,
 	truncated: false,
+});
+
+/** A refused add: the domain's catch-all sends mail elsewhere, and one address has a rule of its own. */
+export const catchAllConflict = (catchAll: RoutingActionView[], zoneName = "bakery.example") => ({
+	error: `${zoneName} already has a catch-all in Cloudflare Email Routing.`,
+	code: "CATCH_ALL_CONFLICT",
+	zone: zoneName,
+	catchAll,
+	rules: [{ address: `info@${zoneName}`, actions: [{ type: "forward", value: ["team@example.net"] }] }],
+	moreRules: 0,
 });
 
 export async function fakeCloudflareDomains(

@@ -21,7 +21,7 @@ With Cloudflare credentials, **Admin → Domains** lists the domains on the Clou
 
 **New domain** asks which service receives the domain's mail (**Receive mail with**) and which sends it (**Send mail with**), each a dropdown of Cloudflare, Resend, Amazon SES or Not selected. Cloudflare Email Routing and the Cloudflare sending subdomain are only enabled on the zone for the Cloudflare choice. For Resend or SES the domain is added without touching either; finish from the domain page once the credentials are in. The same choices are available over the API as `receivingProvider` and `sendingProvider` (see [API](api.md#domain-management)).
 
-If the domain still has another mail service's MX records and you choose Cloudflare to receive, Kite shows those records and asks before it replaces them. See [MX records and switching receiving provider](#mx-records-and-switching-receiving-provider).
+If the domain still has another mail service's MX records and you choose Cloudflare to receive, Kite shows those records and asks before it replaces them. If Cloudflare Email Routing is already on for the domain and its catch-all sends mail to another address or Worker, Kite shows that too and asks first. See [MX records and switching receiving provider](#mx-records-and-switching-receiving-provider).
 
 ### Skipping DNS setup
 
@@ -76,6 +76,8 @@ Each message is read from your own bucket, handed to the normal inbound pipeline
 ## MX records and switching receiving provider
 
 Only one service can own a domain's MX records. When a provider's Setup finds MX records for something else (including Cloudflare Email Routing's), it stops and shows them, and replaces them only after you confirm. Confirming means the previous service stops receiving mail for that domain. Adding a domain that receives through Cloudflare works the same way, and there Kite asks again when the records changed after they were shown.
+
+A domain on Cloudflare Email Routing has one catch-all, which gets the mail for every address without a rule of its own. When you add a domain whose catch-all forwards mail or runs another Worker, Kite says what it does now and replaces it only after you confirm exactly that. Rules for single addresses stay as they are: the question lists the addresses whose mail keeps going elsewhere, and Kite gets that mail only once you remove the rule in Cloudflare. Adding a subdomain leaves the main domain's catch-all alone; if Cloudflare refuses a rule for one of your mailboxes there, Kite names the address that gets no mail yet. If adding the domain fails after this, Kite puts back the MX records and the catch-all, and names anything it could not put back.
 
 Per-address routes to the Kite Worker are only created for domains that receive through Cloudflare, and are recreated when you set Cloudflare up again.
 

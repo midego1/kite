@@ -104,7 +104,7 @@ export function AddDomainDialog({ add }: { add: AddDomainState }) {
 					{add.error && <AddDomainError error={add.error} skipDns={add.skipDns} />}
 					{add.declined && (
 						<p role="status" className="text-sm text-neutral-600">
-							The domain was not added. Its MX records were left as they are.
+							The domain was not added, and nothing was changed in Cloudflare.
 						</p>
 					)}
 					<Button onClick={add.submit} disabled={!add.hostname || (add.checking && !add.skipDns) || add.pending}>

@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowRight, CheckCircle2, LoaderCircle, MailPlus, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useKeyChanged } from "@/hooks/use-synced-state";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +12,6 @@ import { Switch } from "@/components/ui/switch";
 import { TurnstileField } from "@/components/auth/turnstile";
 import {
 	getSetupStatus,
-	checkExistingMx,
 	prepareSetup,
 	readSetupToken,
 	saveSetupToken,
@@ -23,7 +21,7 @@ import {
 import type { DomainPreflight, DomainSetupResult, SetupRequirementCheck } from "./types";
 import { SkipDnsSwitch } from "@/components/skip-dns-switch";
 import { isDomainHostname } from "@/lib/domains/skip-dns-utils";
-import { mxCheckBlocksSubmit } from "./mx-status-utils";
+import { useDomainQuestions } from "./use-domain-questions";
 import { RegisterMxStatus } from "./register-mx-status";
 import { UsageStatisticsSetup } from "./usage-statistics-setup";
 import { setupUsageStatisticsChoice } from "@/lib/telemetry/notice-utils";
@@ -45,10 +43,6 @@ export function RegisterClient() {
 	const [databaseMigrated, setDatabaseMigrated] = useState(false);
 	const [preparationComplete, setPreparationComplete] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [mxChecking, setMxChecking] = useState(true);
-	const [mxRecordsExist, setMxRecordsExist] = useState<boolean | null>(null);
-	const [replaceMxRecords, setReplaceMxRecords] = useState(false);
-	const [mxCheckRevision, setMxCheckRevision] = useState(0);
 	const [loading, setLoading] = useState(false);
 	const [turnstileReset, setTurnstileReset] = useState(0);
 	const [setupTokenNeeded, setSetupTokenNeeded] = useState(false);
@@ -64,38 +58,7 @@ export function RegisterClient() {
 
 	const accountDomain = setupDomain ?? primaryDomain;
 
-	const mxCheckKey = JSON.stringify([step, accountDomain, mxCheckRevision]);
-	if (useKeyChanged(mxCheckKey) && step === 3 && accountDomain && !skipDns) {
-		setMxChecking(true);
-		setMxRecordsExist(null);
-		setReplaceMxRecords(false);
-		setError(null);
-	}
-
-	useEffect(() => {
-		if (step !== 3 || !accountDomain || skipDns) return;
-
-		let active = true;
-		void checkExistingMx(accountDomain)
-			.then(({ ok, data }) => {
-				if (!active) return;
-				setMxChecking(false);
-				if (!ok || data.hasExistingMx === undefined) {
-					setError(typeof data.error === "string" ? data.error : "Could not check existing MX records");
-					return;
-				}
-				setMxRecordsExist(data.hasExistingMx);
-			})
-			.catch((error: unknown) => {
-				if (!active) return;
-				setMxChecking(false);
-				setError(error instanceof Error ? error.message : "Could not check existing MX records");
-			});
-
-		return () => {
-			active = false;
-		};
-	}, [step, accountDomain, mxCheckRevision, skipDns]);
+	const questions = useDomainQuestions({ domain: accountDomain, active: step === 3 && !skipDns, onError: setError });
 
 	async function runPreparation() {
 		setLoading(true);
@@ -198,21 +161,14 @@ export function RegisterClient() {
 			firstRun: true,
 			domain,
 			enableSending: setupDomain ? setupEnableSending : (primaryDomainSendingRequested ?? undefined),
-			replaceMxRecords,
+			...questions.agreed,
 			skipDns: !!setupDomain && skipDns,
 			usageStatistics: setupUsageStatisticsChoice(telemetry, usageStatistics),
 		});
 		setLoading(false);
 		if (!ok) {
-			if (data.code === "MX_RECORDS_CONFLICT") {
-				setMxRecordsExist(true);
-				setReplaceMxRecords(false);
-				setError(null);
-				setTurnstileReset((value) => value + 1);
-				return;
-			}
-			setError(typeof data.error === "string" ? data.error : "Registration failed");
 			setTurnstileReset((value) => value + 1);
+			if (!questions.ask(data)) setError(typeof data.error === "string" ? data.error : "Registration failed");
 			return;
 		}
 		window.location.assign(data.redirect ?? "/login");
@@ -444,15 +400,7 @@ export function RegisterClient() {
 				</form>
 			) : (
 				<form method="post" onSubmit={onSubmit} className="space-y-5">
-					{!skipDns && (
-						<RegisterMxStatus
-							checking={mxChecking}
-							recordsExist={mxRecordsExist}
-							replaceRecords={replaceMxRecords}
-							onReplaceRecordsChange={setReplaceMxRecords}
-							onRetry={() => setMxCheckRevision((value) => value + 1)}
-						/>
-					)}
+					{!skipDns && <RegisterMxStatus questions={questions} disabled={loading} />}
 					<div className="space-y-2">
 						<Label htmlFor="username">Username</Label>
 						<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 relative">
@@ -507,15 +455,7 @@ export function RegisterClient() {
 						type="submit"
 						className="h-10 w-full mt-8"
 						disabled={
-							loading ||
-							mxCheckBlocksSubmit({
-								skipDns,
-								checking: mxChecking,
-								recordsExist: mxRecordsExist,
-								replaceRecords: replaceMxRecords,
-							}) ||
-							hasAdminAccount === null ||
-							hasPrimaryDomain === null
+							loading || (!skipDns && questions.blocked) || hasAdminAccount === null || hasPrimaryDomain === null
 						}
 					>
 						{loading ? "Creating..." : "Create account"}

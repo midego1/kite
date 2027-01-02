@@ -34,7 +34,10 @@ export async function removeMxRecords(
 	await deleteMxRecords(env, zoneId, await listConflictingMxRecords(env, zoneId, hostname), deleted);
 }
 
-/** Deletes exactly these records, noting each in `deleted` once it is gone so that a rollback can put it back. */
+/**
+ * Deletes exactly these records, noting each in `deleted` so that a rollback can put it back. When a delete fails, its
+ * answer may be all that was lost: unless the record is seen to be there still, it counts as deleted.
+ */
 export async function deleteMxRecords(
 	env: CloudflareEnv,
 	zoneId: string,
@@ -43,7 +46,13 @@ export async function deleteMxRecords(
 ): Promise<void> {
 	for (const record of records) {
 		if (!record.id) throw new Error("Cloudflare returned an MX record without an id");
-		await deleteDnsRecord(env, zoneId, record.id);
+		try {
+			await deleteDnsRecord(env, zoneId, record.id);
+		} catch (error) {
+			const now = await listMxRecords(env, zoneId, record.name ?? "").catch(() => []);
+			if (!now.some((item) => item.id === record.id)) deleted.push(record);
+			throw error;
+		}
 		deleted.push(record);
 	}
 }
@@ -73,12 +82,35 @@ export async function replaceableMxRecords(
 	return records;
 }
 
-export async function hasConflictingMxRecords(env: CloudflareEnv, zoneId: string, hostname: string): Promise<boolean> {
+/** The ids of Email Routing's own MX records on `hostname`. */
+export async function cloudflareMxIds(env: CloudflareEnv, zoneId: string, hostname: string): Promise<string[]> {
 	const records = await listMxRecords(env, zoneId, hostname);
-	return records.some((record) => !isCloudflareEmailRoutingMx(record));
+	return records.filter(isCloudflareEmailRoutingMx).flatMap((record) => record.id ?? []);
 }
 
-/** Puts deleted records back, each on its own, and returns the ones that could not be. */
+/**
+ * Deletes Email Routing's MX records that `hostname` did not have `before`, so that they do not stay beside the ones a
+ * rollback puts back. Returns those that are still there.
+ */
+export async function removeNewCloudflareMx(
+	env: CloudflareEnv,
+	zoneId: string,
+	{ hostname, before }: { hostname: string; before: string[] },
+): Promise<CfDnsRecord[]> {
+	const left: CfDnsRecord[] = [];
+	for (const record of await listMxRecords(env, zoneId, hostname)) {
+		if (!record.id || !isCloudflareEmailRoutingMx(record) || before.includes(record.id)) continue;
+		try {
+			await deleteDnsRecord(env, zoneId, record.id);
+		} catch (error) {
+			console.warn("removeNewCloudflareMx: could not remove an MX record", error);
+			left.push(record);
+		}
+	}
+	return left;
+}
+
+/** Puts deleted records back, each on its own, and returns the ones that are not there afterwards. */
 export async function restoreMxRecords(
 	env: CloudflareEnv,
 	zoneId: string,
@@ -93,5 +125,10 @@ export async function restoreMxRecords(
 			lost.push(record);
 		}
 	}
-	return lost;
+	if (lost.length === 0) return lost;
+	// Refused or unanswered does not mean absent: one whose delete never happened is a duplicate to Cloudflare.
+	const now = await listMxRecords(env, zoneId, lost[0].name ?? "").catch(() => []);
+	return lost.filter(
+		(record) => !now.some((item) => item.content === record.content && item.priority === record.priority),
+	);
 }

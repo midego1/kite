@@ -47,7 +47,8 @@ export async function GET(request: NextRequest) {
 /**
  * Adds a domain. Another mail service's MX records are never deleted unasked: 409 MX_CONFLICT names them, and only a
  * retry with exactly those in `confirmedMxRecords` replaces them. `replaceMxRecords` alone is not enough here, since
- * it says nothing about what the person saw.
+ * it says nothing about what the person saw. A catch-all in use goes the same way: 409 CATCH_ALL_CONFLICT says what it
+ * does, and only `confirmedCatchAll` with exactly that replaces it.
  */
 export async function POST(request: Request) {
 	const env = getEnv();
@@ -68,7 +69,7 @@ export async function POST(request: Request) {
 			return NextResponse.json({ error: err.message, code: err.code, records: err.records }, { status: 409 });
 		const failure = getDomainProvisioningError(err, "Failed to add domain");
 		return NextResponse.json(
-			{ error: failure.message, code: failure.code, records: failure.records },
+			{ error: failure.message, code: failure.code, records: failure.records, ...failure.conflict },
 			{ status: failure.status },
 		);
 	}

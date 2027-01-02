@@ -1,5 +1,6 @@
 import { clearClientSessionKey } from "@/lib/auth/client";
 import { SETUP_TOKEN_HEADER } from "@/lib/auth/setup-token-utils";
+import type { DomainConfirmation } from "@/lib/domains/catch-all-types";
 import type { DomainSetupResult, MxCheckResult, RegisterResult, SetupPreparationResult, SetupStatus } from "./types";
 
 const SETUP_TOKEN_STORAGE_KEY = "kite-setup-token";
@@ -73,10 +74,9 @@ export async function submitRegistration(
 		firstRun: boolean;
 		domain: string;
 		enableSending?: boolean;
-		replaceMxRecords?: boolean;
 		skipDns?: boolean;
 		usageStatistics?: boolean;
-	},
+	} & DomainConfirmation,
 ): Promise<{ ok: boolean; data: RegisterResult }> {
 	const res = await fetch("/api/auth/register", {
 		method: "POST",
@@ -86,7 +86,8 @@ export async function submitRegistration(
 				? {
 						domain: payload.domain,
 						enableSending: payload.enableSending,
-						replaceMxRecords: payload.replaceMxRecords,
+						confirmedMxRecords: payload.confirmedMxRecords,
+						confirmedCatchAll: payload.confirmedCatchAll,
 						skipDns: payload.skipDns || undefined,
 						usageStatistics: payload.usageStatistics,
 						username: form.get("username"),

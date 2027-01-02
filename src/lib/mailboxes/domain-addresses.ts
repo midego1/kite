@@ -7,6 +7,14 @@ import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
 
+/** A failure to route a mailbox's mail. Its message names addresses and Cloudflare's answer, so it is for admins. */
+export class MailboxRoutingError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = "MailboxRoutingError";
+	}
+}
+
 export async function getMailboxAliasAddresses(db: AppDatabase, mailboxId: string): Promise<string[]> {
 	const aliases = await db
 		.select({ localPart: mailboxAliases.localPart, hostname: domains.hostname })
@@ -155,8 +163,13 @@ export async function ensureMailboxDomainRouting(
 			const hostname = address.slice(address.lastIndexOf("@") + 1);
 			const domain = domainsByHostname.get(hostname);
 			// Worker routes only matter when Cloudflare is what receives this domain's mail.
-			if (domain && domain.receivingProvider === "cloudflare")
+			if (!domain || domain.receivingProvider !== "cloudflare") return;
+			try {
 				await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				throw new MailboxRoutingError(`Could not set up mail for ${address}: ${message}`, { cause: error });
+			}
 		}),
 	);
 	const failure = results.find((result) => result.status === "rejected");

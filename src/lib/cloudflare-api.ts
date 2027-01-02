@@ -181,6 +181,20 @@ function isWorkerRouteForAddress(rule: CfEmailRoutingRule, normalizedAddress: st
 	return Boolean(routesAddress && sendsToWorker(rule, [workerName, ...LEGACY_EMAIL_WORKER_NAMES]));
 }
 
+/** The rules that bring mail for `address` to Kite. */
+export async function findEmailRoutingRulesForAddress(env: CloudflareEnv, zoneId: string, address: string) {
+	const normalized = address.toLowerCase();
+	const workerName = getEmailWorkerName();
+	return (await listEmailRoutingRules(env, zoneId)).filter((rule) =>
+		isWorkerRouteForAddress(rule, normalized, workerName),
+	);
+}
+
+/** Cloudflare itself said no. A lost or unreadable answer, or a server error, leaves open whether it did the work. */
+function isClearRefusal(error: unknown): boolean {
+	return error instanceof CloudflareApiError && error.status < 500;
+}
+
 export async function ensureEmailRoutingRuleToWorker(
 	env: CloudflareEnv,
 	zoneId: string,
@@ -195,7 +209,7 @@ export async function ensureEmailRoutingRuleToWorker(
 
 	if (existing?.enabled && sendsToWorker(existing, [workerName])) return existing;
 	if (existing?.id) {
-		changes?.push({ zoneId, ruleId: existing.id, previous: existing });
+		changes?.push({ zoneId, address: normalized, ruleId: existing.id, previous: existing });
 		return cfRequest<CfEmailRoutingRule>(env, `/zones/${zoneId}/email/routing/rules/${existing.id}`, {
 			method: "PUT",
 			body: JSON.stringify({
@@ -210,16 +224,25 @@ export async function ensureEmailRoutingRuleToWorker(
 		});
 	}
 
-	const created = await createEmailRoutingRuleToWorker(env, zoneId, normalized);
-	if (created.id) changes?.push({ zoneId, ruleId: created.id });
-	return created;
+	try {
+		const created = await createEmailRoutingRuleToWorker(env, zoneId, normalized);
+		changes?.push({ zoneId, address: normalized, ruleId: created.id });
+		return created;
+	} catch (error) {
+		if (!isClearRefusal(error)) changes?.push({ zoneId, address: normalized });
+		throw error;
+	}
 }
 
-/** Undo only the rules created or re-enabled by a failed provisioning attempt. */
+/**
+ * Undo only the rules created or re-enabled by a failed provisioning attempt. A change without a rule id is left
+ * alone: the caller has to find out first what became of it (`undoRoutingChanges` in mailboxes/provision-routing.ts).
+ */
 export async function rollbackEmailRoutingRuleChanges(env: CloudflareEnv, changes: CfEmailRoutingRuleChange[]) {
 	const results = await Promise.allSettled(
-		changes.map(({ zoneId, ruleId, previous }) =>
-			previous
+		changes.map(({ zoneId, ruleId, previous }) => {
+			if (!ruleId) return;
+			return previous
 				? cfRequest(env, `/zones/${zoneId}/email/routing/rules/${ruleId}`, {
 						method: "PUT",
 						body: JSON.stringify({
@@ -230,8 +253,8 @@ export async function rollbackEmailRoutingRuleChanges(env: CloudflareEnv, change
 							priority: previous.priority,
 						}),
 					})
-				: deleteEmailRoutingRule(env, zoneId, ruleId),
-		),
+				: deleteEmailRoutingRule(env, zoneId, ruleId);
+		}),
 	);
 	const failures = results.filter((result) => result.status === "rejected");
 	if (failures.length)

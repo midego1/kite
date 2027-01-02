@@ -6,7 +6,8 @@ import { mailboxes, users } from "@/db/schema";
 import { authenticateAdminApiKey } from "@/lib/api/admin-auth";
 import { updateMailboxSchema } from "@/lib/validators";
 import { getMailboxUpdateValues } from "@/app/api/mailboxes/[id]/utils";
-import { ensureMailboxDomainRouting, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { MailboxRoutingError, removeMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
+import { saveMailboxSettings } from "@/lib/mailboxes/provision-routing";
 import type { AdminMailboxRouteParams } from "./types";
 import { deleteMailboxWithContents } from "@/lib/mailboxes/delete";
 
@@ -47,23 +48,12 @@ export async function PATCH(request: Request, { params }: AdminMailboxRouteParam
 	const parsed = updateMailboxSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	const db = getDb(access.env);
-	if (parsed.data.useAllDomains === true) {
-		try {
-			await ensureMailboxDomainRouting(access.env, db, {
-				id: access.mailbox!.id,
-				domainId: access.mailbox!.domainId,
-				localPart: access.mailbox!.localPart,
-				useAllDomains: true,
-			});
-		} catch (error) {
-			return NextResponse.json(
-				{ error: error instanceof Error ? error.message : "Failed to configure inbound routing" },
-				{ status: 502 },
-			);
-		}
+	try {
+		await saveMailboxSettings(access.env, db, access.mailbox!, getMailboxUpdateValues(parsed.data));
+	} catch (error) {
+		if (!(error instanceof MailboxRoutingError)) throw error;
+		return NextResponse.json({ error: error.message }, { status: 502 });
 	}
-	const values = getMailboxUpdateValues(parsed.data);
-	if (Object.keys(values).length) await db.update(mailboxes).set(values).where(eq(mailboxes.id, access.mailbox!.id));
 	return NextResponse.json({ ok: true });
 }
 

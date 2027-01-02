@@ -728,6 +728,19 @@ async function openCloudflareDomains(page: Page): Promise<Page> {
 	return page;
 }
 
+/** Admin → Mailboxes → New mailbox, filled in, with Use all domains left off as it starts. */
+async function openNewMailbox(page: Page): Promise<Locator> {
+	await page.goto("/mailboxes?inbox=classic");
+	await page.getByRole("button", { name: "New mailbox" }).click();
+	const dialog = page.getByRole("dialog", { name: "Create mailbox" });
+	await dialog.getByLabel("Name").fill("Support");
+	await dialog.getByLabel("Email address").fill("help");
+	await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
+	await expect(dialog.getByRole("checkbox", { name: "Use all domains" })).not.toBeChecked();
+	await expect(page.locator("[data-startup-status]")).toHaveCount(0);
+	return dialog;
+}
+
 const SHOTS: Shot[] = [
 	{
 		// Admin → Domains: the Cloudflare account's domains that are not in Kite yet.
@@ -735,6 +748,13 @@ const SHOTS: Shot[] = [
 		theme: "light",
 		viewport: { width: 1280, height: 800 },
 		open: openCloudflareDomains,
+	},
+	{
+		// Admin → Mailboxes: a new mailbox gets its own address unless Use all domains is turned on.
+		name: "2027-01-02-new-mailbox-domains",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openNewMailbox,
 	},
 	{
 		name: "2026-12-31-draft-two-versions",

@@ -229,6 +229,8 @@ export const mailboxSchema = z.object({
 	localPart: z.string().min(1).max(64).refine(hasNoPlusTag, PLUS_TAG_MESSAGE),
 	displayName: z.string().optional(),
 	type: z.enum(["personal", "shared"]).optional(),
+	/** Left out: the dashboard keeps the mailbox to its own domain, the admin API and MCP use all domains as before. */
+	useAllDomains: z.boolean().optional(),
 });
 
 export const updateManagedAccountSchema = z.object({

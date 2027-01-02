@@ -55,6 +55,8 @@ test("an admin shares a team mailbox with one account and not another", async ({
 		await dialog.getByLabel("Name").fill(sharedName);
 		await dialog.getByLabel("Email address").fill(sharedLocalPart);
 		await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
+		// A new mailbox stays on its own domain unless this is turned on.
+		await expect(dialog.getByRole("checkbox", { name: "Use all domains" })).not.toBeChecked();
 		await dialog.getByRole("button", { name: "Create mailbox" }).click();
 		await expect(page).toHaveURL(/\/mailboxes\/mbx_/);
 		await expect(page.getByText("Shared access")).toBeVisible();
@@ -115,4 +117,30 @@ test("an admin shares a team mailbox with one account and not another", async ({
 		await api.dispose();
 	});
 	await admin.dispose();
+});
+
+test("Use all domains can be switched on while creating a mailbox", async ({ page }) => {
+	const token = uniqueToken("a");
+	await page.goto("/mailboxes");
+	await page.getByRole("button", { name: "New mailbox" }).click();
+	const dialog = page.getByRole("dialog", { name: "Create mailbox" });
+	// Creating a shared inbox opens its page.
+	await chooseOption(dialog.getByLabel("Type"), { label: "Shared inbox" });
+	await dialog.getByLabel("Name").fill(`All ${token}`);
+	await dialog.getByLabel("Email address").fill(`all${token}`);
+	await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
+	const useAllDomains = dialog.getByRole("checkbox", { name: "Use all domains" });
+	await expect(useAllDomains).not.toBeChecked();
+	await dialog.getByText("Use all domains", { exact: true }).click();
+	await expect(useAllDomains).toBeChecked();
+	await dialog.getByRole("button", { name: "Create mailbox" }).click();
+
+	// Ask the server too: the page's own checkbox starts out checked while it loads.
+	await expect(page).toHaveURL(/\/mailboxes\/mbx_/);
+	const id = page.url().match(/\/mailboxes\/(mbx_[^/?#]+)/)![1];
+	const stored = (await (await page.request.get(`/api/mailboxes/${id}`)).json()) as {
+		mailbox: { useAllDomains: boolean };
+	};
+	expect(stored.mailbox.useAllDomains).toBe(true);
+	await expect(page.getByRole("checkbox", { name: "Use all domains" })).toBeChecked();
 });

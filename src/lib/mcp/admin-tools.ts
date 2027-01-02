@@ -162,7 +162,7 @@ export function registerAdminMcpTools(
 			"manage_mailboxes",
 			{
 				description:
-					"List, inspect, create, update, or delete mailboxes. These actions manage mailbox configuration, not message content. Actions: list, get, create, update, delete. Pass id for get, update, or delete and data for create or update.",
+					"List, inspect, create, update, or delete mailboxes. These actions manage mailbox configuration, not message content. Actions: list, get, create, update, delete. Pass id for get, update, or delete and data for create or update. For create, data accepts domainId, localPart, displayName?, type?, ownerUserId?, and useAllDomains? (defaults to true for compatibility). Set useAllDomains to false to assign only the one address.",
 				inputSchema: adminInput,
 				annotations: coreToolAnnotations("manage_mailboxes"),
 			},

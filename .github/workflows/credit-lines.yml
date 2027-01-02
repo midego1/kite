@@ -1,0 +1,36 @@
+name: Credit lines
+
+# Keeps credit lines for AI tools out of the pull requests midego1 opens (scripts/credit-lines-check.mjs); every other
+# author's pass at once. A workflow of its own, so that editing only the title or text (`edited`) runs this check and
+# not the whole CI.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: credit-lines-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  credit-lines:
+    name: Credit lines
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # Every commit between the base and the head, but of the files only the scripts.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # CI checks out GitHub's merge commit: its first parent is the base, its second the pull request's head.
+      # origin/main too, so that a pull request into another branch is not failed by what main already holds.
+      - name: Check the commits, title and text
+        run: node scripts/credit-lines-check.mjs HEAD^1 HEAD^2 origin/main

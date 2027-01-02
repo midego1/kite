@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { AccountAliasesProps } from "./types";
-import { SETTING_ROW_CLASS } from "@/components/ui/page-utils";
+import { ADDRESS_DOMAIN_CLASS, ADDRESS_NAME_CLASS, SETTING_ROW_CLASS } from "@/components/ui/page-utils";
 
 export function AccountAliases({
 	domains,
@@ -41,7 +41,7 @@ export function AccountAliases({
 				</div>
 				{aliases.map((alias, index) => (
 					<div key={alias.id} className="flex items-center gap-2">
-						<div className="ui-field-box flex min-w-0 flex-1 items-center gap-1 rounded-md border border-neutral-200 bg-white">
+						<div className="ui-field-box flex h-10 min-w-0 flex-1 items-center overflow-hidden rounded-md border border-neutral-200 bg-white">
 							<Input
 								aria-label={`Alias ${index + 1} username`}
 								value={alias.localPart}
@@ -51,7 +51,7 @@ export function AccountAliases({
 									)
 								}
 								placeholder="username"
-								className="min-w-0 flex-1 rounded-none border-0 shadow-none"
+								className={ADDRESS_NAME_CLASS}
 								pattern="[a-zA-Z0-9._%+\-]+"
 								maxLength={64}
 								required
@@ -65,8 +65,8 @@ export function AccountAliases({
 										aliases.map((item) => (item.id === alias.id ? { ...item, domainId: event.target.value } : item)),
 									)
 								}
-								containerClassName="min-w-0 flex-1 self-stretch rounded-none border-0 px-0"
-								className="min-w-0 bg-transparent px-2 text-sm"
+								containerClassName={ADDRESS_DOMAIN_CLASS}
+								className="bg-transparent px-3 text-sm"
 								required
 							>
 								{availableDomains.map((domain) => (

@@ -1,5 +1,7 @@
 import { authFetch } from "@/lib/auth/client";
 import { clearMailboxesCache } from "@/components/mailbox-provider-utils";
+import { showLastingProblem } from "@/components/lasting-problem-toast";
+import { keptRulesNote } from "@/lib/domains/catch-all-utils";
 import type { MailboxAliasesResponse, MailboxDetail, MailboxDetailResponse, SharedInboxAccessResponse } from "./types";
 
 export function getMailboxAddress(mailbox: Pick<MailboxDetail, "localPart" | "hostname">): string {
@@ -33,6 +35,8 @@ export async function updateMailboxSettings(
 	}
 
 	clearMailboxesCache();
+	const note = keptRulesNote(json.keptAddresses);
+	if (note) showLastingProblem(note, { warning: true });
 	return json.mailbox;
 }
 

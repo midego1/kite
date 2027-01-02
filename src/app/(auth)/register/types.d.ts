@@ -1,3 +1,10 @@
+import type {
+	AddedDomainRouting,
+	CatchAllConflict,
+	DomainConflictAnswer,
+	RulesElsewhere,
+} from "@/lib/domains/catch-all-types";
+import type { MxRecordView } from "@/lib/domains/mx-conflict-types";
 import type { SetupTelemetryStatus } from "@/lib/telemetry/types";
 
 export type SetupStatus = {
@@ -35,24 +42,22 @@ export type DomainSetupResult = {
 };
 
 export type MxCheckResult = {
-	hasExistingMx?: boolean;
+	records?: MxRecordView[];
+	wakingRules?: RulesElsewhere;
 	error?: string;
 };
 
 export type MxCheckState = {
 	skipDns: boolean;
 	checking: boolean;
-	recordsExist: boolean | null;
+	records: MxRecordView[] | null;
 	replaceRecords: boolean;
-};
-
-export type RegisterMxStatusProps = Omit<MxCheckState, "skipDns"> & {
-	onReplaceRecordsChange: (replace: boolean) => void;
-	onRetry: () => void;
+	catchAll: CatchAllConflict | null;
+	replaceCatchAll: boolean;
 };
 
 export type RegisterResult = {
 	redirect?: string;
 	error?: string;
-	code?: "MX_RECORDS_CONFLICT";
-};
+} & DomainConflictAnswer &
+	AddedDomainRouting;

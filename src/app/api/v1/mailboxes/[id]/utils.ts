@@ -48,13 +48,14 @@ export async function PATCH(request: Request, { params }: AdminMailboxRouteParam
 	const parsed = updateMailboxSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	const db = getDb(access.env);
+	let keptAddresses: string[];
 	try {
-		await saveMailboxSettings(access.env, db, access.mailbox!, getMailboxUpdateValues(parsed.data));
+		keptAddresses = await saveMailboxSettings(access.env, db, access.mailbox!, getMailboxUpdateValues(parsed.data));
 	} catch (error) {
 		if (!(error instanceof MailboxRoutingError)) throw error;
 		return NextResponse.json({ error: error.message }, { status: 502 });
 	}
-	return NextResponse.json({ ok: true });
+	return NextResponse.json({ ok: true, ...(keptAddresses.length > 0 ? { keptAddresses } : {}) });
 }
 
 export async function DELETE(request: Request, { params }: AdminMailboxRouteParams) {

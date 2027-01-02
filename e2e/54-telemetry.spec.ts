@@ -108,7 +108,7 @@ test("the first-run setup explains usage statistics and its switch is on until t
 			},
 		}),
 	);
-	await page.route("**/api/setup/domain/mx", (route) => route.fulfill({ json: { hasExistingMx: false } }));
+	await page.route("**/api/setup/domain/mx", (route) => route.fulfill({ json: { records: [] } }));
 	// The registration never reaches the server: this database already has its owner.
 	await page.route("**/api/auth/register", async (route) => {
 		registrations.push(route.request().postDataJSON());

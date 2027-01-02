@@ -16,6 +16,7 @@ import {
 	waitForMessage,
 	waitForStartupScreen,
 } from "../../e2e/support/helpers";
+import { cloudflareZone, fakeCloudflareDomains, zoneList } from "../../e2e/support/cloudflare-domains";
 import { widenGlassRail } from "../../e2e/support/nav";
 import { turnScreenerOff } from "../../e2e/support/screener";
 import { chooseOption } from "../../e2e/support/select";
@@ -711,6 +712,22 @@ async function openTwoVersions(page: Page): Promise<Page> {
 	return page;
 }
 
+/** Admin → Domains with invented domains on a faked Cloudflare account; nothing reaches Cloudflare. */
+async function openCloudflareDomains(page: Page): Promise<Page> {
+	await fakeCloudflareDomains(
+		page,
+		zoneList(
+			cloudflareZone("bakery.example"),
+			cloudflareZone("studio.example", "available", ["mail.studio.example"]),
+			cloudflareZone("travel.example"),
+			cloudflareZone("newshop.example", "pending"),
+		),
+	);
+	await page.goto("/domains?inbox=classic");
+	await expect(page.getByRole("button", { name: "Add bakery.example" })).toBeVisible();
+	return page;
+}
+
 /** Admin → Mailboxes → New mailbox, filled in, with Use all domains left off as it starts. */
 async function openNewMailbox(page: Page): Promise<Locator> {
 	await page.goto("/mailboxes?inbox=classic");
@@ -725,6 +742,13 @@ async function openNewMailbox(page: Page): Promise<Locator> {
 }
 
 const SHOTS: Shot[] = [
+	{
+		// Admin → Domains: the Cloudflare account's domains that are not in Kite yet.
+		name: "2027-01-02-cloudflare-domains",
+		theme: "light",
+		viewport: { width: 1280, height: 800 },
+		open: openCloudflareDomains,
+	},
 	{
 		// Admin → Mailboxes: a new mailbox gets its own address unless Use all domains is turned on.
 		name: "2027-01-02-new-mailbox-domains",

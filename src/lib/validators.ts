@@ -79,10 +79,23 @@ export function refusedPlusTag(error: z.ZodError): boolean {
 	return error.issues.some((issue) => issue.message === PLUS_TAG_MESSAGE);
 }
 
+/** The MX records a person agreed to replace; refused unless they are still exactly the ones there. */
+const confirmedMxRecordsSchema = z
+	.array(z.object({ content: z.string().max(1024), priority: z.number().int().min(0).max(65535) }))
+	.max(200)
+	.optional();
+
+/** What the catch-all did when the person agreed to replace it; refused unless it still does exactly that. */
+const confirmedCatchAllSchema = z
+	.array(z.object({ type: z.string().max(40), value: z.array(z.string().max(1024)).max(100).default([]) }))
+	.max(20)
+	.optional();
+
 export const firstRunRegisterSchema = z.object({
 	domain: z.string().min(3),
 	enableSending: z.boolean().optional(),
-	replaceMxRecords: z.boolean().optional(),
+	confirmedMxRecords: confirmedMxRecordsSchema,
+	confirmedCatchAll: confirmedCatchAllSchema,
 	skipDns: z.boolean().optional(),
 	/** The setup page's "Usage statistics" switch; without it the install stays undecided and gets the notice. */
 	usageStatistics: z.boolean().optional(),
@@ -116,6 +129,9 @@ export const addDomainSchema = z.object({
 	enableRouting: z.boolean().optional(),
 	enableSending: z.boolean().optional(),
 	replaceMxRecords: z.boolean().optional(),
+	/** The other service's MX records the person saw and agreed to delete; refused unless they are still the same. */
+	confirmedMxRecords: confirmedMxRecordsSchema,
+	confirmedCatchAll: confirmedCatchAllSchema,
 	/** Record the domain without checking or changing DNS; a dashboard warning shows until it is marked done. */
 	skipDns: z.boolean().optional(),
 	/** Which service sends mail for the domain; derived from `enableSending` when omitted. */

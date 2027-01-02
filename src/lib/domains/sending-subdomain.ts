@@ -1,8 +1,9 @@
 import { createSendingSubdomain, listSendingSubdomains } from "@/lib/cloudflare-api";
 import { CloudflareApiError, isCloudflareApiErrorCode } from "@/lib/cloudflare-api-error";
 import type { CfDnsRecord, CfSendingSubdomain } from "@/lib/cloudflare-api.types";
-import { listConflictingMxRecords, removeMxRecords } from "@/lib/domains/mx-records";
-import { MxConflictError } from "@/lib/domains/receiving-dns";
+import { deleteMxRecords, listConflictingMxRecords } from "@/lib/domains/mx-records";
+import { MxConflictError, mayReplaceMx, mxRecordViews } from "@/lib/domains/mx-conflict";
+import type { MxReplacement } from "@/lib/domains/mx-conflict-types";
 import { findSendingSubdomain } from "@/lib/domains/sending-status";
 
 /**
@@ -25,14 +26,14 @@ function isSendingUnauthorized(error: unknown): boolean {
 /**
  * Returns the zone's sending subdomain for `hostname`, creating it when missing.
  * When Cloudflare refuses because of another service's MX records, this throws
- * MxConflictError unless `replaceMx` is set, in which case it deletes them (pushing
+ * MxConflictError unless `replaceMx` covers them (`mayReplaceMx`), in which case it deletes them (pushing
  * them onto `deletedMx` so a rollback can restore them) and tries again.
  */
 export async function ensureSendingSubdomain(
 	env: CloudflareEnv,
 	zoneId: string,
 	hostname: string,
-	options: { replaceMx?: boolean; deletedMx?: CfDnsRecord[] } = {},
+	options: { replaceMx?: MxReplacement; deletedMx?: CfDnsRecord[] } = {},
 ): Promise<{ subdomain: CfSendingSubdomain; created: boolean }> {
 	const existing = findSendingSubdomain(hostname, await listSendingSubdomains(env, zoneId));
 	if (existing) return { subdomain: existing, created: false };
@@ -44,13 +45,9 @@ export async function ensureSendingSubdomain(
 		const conflicting = await listConflictingMxRecords(env, zoneId, hostname).catch(() => []);
 		// No foreign MX: the 401 really is about credentials, so keep Cloudflare's error.
 		if (conflicting.length === 0) throw error;
-		if (!options.replaceMx) {
-			throw new MxConflictError(
-				conflicting.map((record) => ({ content: record.content ?? "", priority: record.priority ?? 0 })),
-				SENDING_MX_CONFLICT_MESSAGE,
-			);
-		}
-		await removeMxRecords(env, zoneId, hostname, options.deletedMx ?? []);
+		if (!mayReplaceMx(conflicting, options.replaceMx))
+			throw new MxConflictError(mxRecordViews(conflicting), SENDING_MX_CONFLICT_MESSAGE);
+		await deleteMxRecords(env, zoneId, conflicting, options.deletedMx ?? []);
 		return { subdomain: await createSendingSubdomain(env, zoneId, hostname), created: true };
 	}
 }

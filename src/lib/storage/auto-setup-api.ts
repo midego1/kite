@@ -1,6 +1,7 @@
 import { storageJson } from "./admin-api";
 import type { R2SetupResult } from "./auto-setup";
 import { recordStorageAttempt } from "./test-limit";
+import { allowListing } from "@/lib/api/listing-limit";
 import { createLogger } from "@/lib/logger.mjs";
 
 const log = createLogger("storage");
@@ -32,16 +33,9 @@ export function autoSetupResponse(result: R2SetupResult): Response {
 	return storageJson(body, status);
 }
 
-/**
- * The bucket picker asks Cloudflare on every open, so each admin gets the login limiter's budget under its own key.
- * Reading a list changes nothing, so a limiter that errors lets the request through, and says so in the log.
- */
+/** The bucket picker asks Cloudflare on every open, so each admin has a budget for it. */
 export async function allowR2Listing(env: CloudflareEnv, userId: string): Promise<boolean> {
-	if (!env.LOGIN_RATE_LIMIT) return true;
-	try {
-		return (await env.LOGIN_RATE_LIMIT.limit({ key: `storage-r2-buckets:${userId}` })).success;
-	} catch (error) {
-		log.warn("storage.r2_listing_limiter_unavailable", { error });
-		return true;
-	}
+	return allowListing(env, `storage-r2-buckets:${userId}`, (error) =>
+		log.warn("storage.r2_listing_limiter_unavailable", { error }),
+	);
 }

@@ -124,6 +124,8 @@ test("Use all domains can be switched on while creating a mailbox", async ({ pag
 	await page.goto("/mailboxes");
 	await page.getByRole("button", { name: "New mailbox" }).click();
 	const dialog = page.getByRole("dialog", { name: "Create mailbox" });
+	// Creating a shared inbox opens its page.
+	await chooseOption(dialog.getByLabel("Type"), { label: "Shared inbox" });
 	await dialog.getByLabel("Name").fill(`All ${token}`);
 	await dialog.getByLabel("Email address").fill(`all${token}`);
 	await chooseOption(dialog.getByRole("combobox", { name: "Domain" }), { label: DOMAIN });
